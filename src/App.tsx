@@ -18,7 +18,7 @@ import { SearchPage } from './pages/SearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function NanogramRouter() {
-  const { user } = useAuth();
+  const { user, authLoading } = useAuth();
   const [pathname, setPathname] = useState(() => window.location.pathname || '/');
   const [createMode, setCreateMode] = useState<CreateMode | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -136,6 +136,20 @@ function NanogramRouter() {
   // Hidden Admin Panel routes (never linked from public navigation)
   if (pathname === '/marnmin/login' || pathname === '/marnmin') {
     return <AdminPage onNavigate={navigate} />;
+  }
+
+  // Wait for persistent session restoration before showing login screen
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3">
+          <div className="w-12 h-12 rounded-2xl ng-ring-gradient flex items-center justify-center font-display text-2xl font-bold text-white shadow-lg animate-pulse">
+            N
+          </div>
+          <span className="font-display text-lg font-bold tracking-tight">Nanogram</span>
+        </div>
+      </div>
+    );
   }
 
   // Strict Authentication Entry Point for unauthenticated visitors

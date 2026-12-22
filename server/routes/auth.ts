@@ -1,6 +1,13 @@
-import { Router } from 'express';
+import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { ENV_ADMIN, OTP_TTL_MS, SESSION_TTL_MS, SUPPORT_EMAIL } from '../config.ts';
+import {
+  ENV_ADMIN,
+  OTP_TTL_MS,
+  SESSION_COOKIE_NAME,
+  SESSION_MAX_AGE_SECONDS,
+  SESSION_TTL_MS,
+  SUPPORT_EMAIL,
+} from '../config.ts';
 import { getDb } from '../db.ts';
 import { sendOtpEmail, type OtpPurpose } from '../email.ts';
 import { recordActivityLog } from '../logger.ts';
@@ -106,6 +113,27 @@ async function issueOtpChallenge(params: {
     deliveredVia: emailResult.deliveredVia,
     devPreviewCode: emailResult.devPreviewCode,
   };
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+function setPersistentSessionCookie(req: Request, res: Response, token: string): void {
+  const securePart = isHttpsRequest(req) ? 'Secure; SameSite=None; Partitioned; ' : 'SameSite=Lax; ';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${SESSION_MAX_AGE_SECONDS}; HttpOnly; ${securePart}`.trim()
+  );
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const securePart = isHttpsRequest(req) ? 'Secure; SameSite=None; Partitioned; ' : 'SameSite=Lax; ';
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; ${securePart}`.trim()
+  );
 }
 
 function createSession(userId: number, role: 'user' | 'admin') {
@@ -276,6 +304,7 @@ router.post('/register', (req, res) => {
     ipAddress: ip,
   });
 
+  setPersistentSessionCookie(req, res, session.token);
   res.status(201).json({
     token: session.token,
     user: formatPublicUser(user),
@@ -364,6 +393,7 @@ router.post('/login', (req, res) => {
     ipAddress: ip,
   });
 
+  setPersistentSessionCookie(req, res, session.token);
   res.json({
     token: session.token,
     user: formatPublicUser(user),
@@ -672,6 +702,7 @@ router.post('/logout', requireAuth, (req: AuthedRequest, res) => {
     actorUsername: req.user!.username,
     ipAddress: getClientIp(req),
   });
+  clearSessionCookie(req, res);
   res.json({ ok: true });
 });
 

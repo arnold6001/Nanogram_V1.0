@@ -31,6 +31,9 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  if (!useAdminToken) {
+    headers.set('X-Requested-With', 'Nanogram');
+  }
 
   let finalBody: BodyInit | undefined;
   if (body instanceof FormData) {
@@ -44,6 +47,7 @@ export async function apiRequest<T>(path: string, options: ApiRequestOptions = {
     ...rest,
     headers,
     body: finalBody,
+    credentials: useAdminToken ? 'omit' : 'include',
   });
 
   const contentType = res.headers.get('content-type') || '';

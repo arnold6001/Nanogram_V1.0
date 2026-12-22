@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import { ENV_ADMIN, HAS_ENV_ADMIN } from './config.ts';
+import { ENV_ADMIN, HAS_ENV_ADMIN, SESSION_COOKIE_NAME } from './config.ts';
 import { getDb } from './db.ts';
 import { constantTimeEqual, hashToken } from './security.ts';
 
@@ -34,10 +34,55 @@ function extractBearerToken(req: Request): string | null {
   return token.length > 0 ? token : null;
 }
 
+function extractCookieToken(req: Request): string | null {
+  const cookieHeader = req.headers.cookie;
+  if (!cookieHeader) return null;
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const idx = pair.indexOf('=');
+    if (idx === -1) continue;
+    const key = pair.slice(0, idx).trim();
+    if (key !== SESSION_COOKIE_NAME) continue;
+    const val = decodeURIComponent(pair.slice(idx + 1).trim());
+    return val.length > 0 ? val : null;
+  }
+  return null;
+}
+
+function passesCookieCsrfCheck(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  const requestedWith = req.headers['x-requested-with'];
+  if (typeof requestedWith === 'string' && requestedWith.trim().length > 0) {
+    return true;
+  }
+  const origin = req.headers.origin;
+  const host = (req.headers['x-forwarded-host'] || req.headers.host || '') as string;
+  if (typeof origin === 'string' && host) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const expectedHost = host.split(',')[0].trim().toLowerCase();
+      return originHost === expectedHost;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
-  const token = extractBearerToken(req);
+  const bearerToken = extractBearerToken(req);
+  const cookieToken = bearerToken ? null : extractCookieToken(req);
+  const token = bearerToken || cookieToken;
   if (!token) {
     res.status(401).json({ error: 'Authentication required.' });
+    return;
+  }
+
+  if (cookieToken && !passesCookieCsrfCheck(req)) {
+    res.status(403).json({ error: 'Cross-site request blocked.' });
     return;
   }
 
@@ -56,6 +101,11 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
 
   if (!row || row.expires_at < Date.now()) {
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    return;
+  }
+
+  if (cookieToken && row.session_role === 'admin') {
+    res.status(401).json({ error: 'Authentication required.' });
     return;
   }
 
@@ -87,6 +137,12 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
 }
 
 export function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  // Admin console strictly requires an explicit Bearer token (never auto-restored from cookies)
+  if (!extractBearerToken(req)) {
+    res.status(401).json({ error: 'Administrator authentication required.' });
+    return;
+  }
+
   requireAuth(req, res, () => {
     if (!req.user || req.user.role !== 'admin' || req.sessionRole !== 'admin') {
       res.status(403).json({ error: 'Administrator access required.' });

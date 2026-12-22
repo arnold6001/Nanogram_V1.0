@@ -124,7 +124,9 @@ export const HAS_ENV_ADMIN = Boolean(ENV_ADMIN.password && (ENV_ADMIN.username |
 export const SUPPORT_EMAIL = (process.env.SUPPORT_EMAIL || 'arnoldkipruto193@gmail.com').trim();
 
 export const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
-export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+export const SESSION_MAX_AGE_SECONDS = 10 * 365 * 24 * 60 * 60; // 10 years — persists until explicit logout
+export const SESSION_TTL_MS = SESSION_MAX_AGE_SECONDS * 1000;
+export const SESSION_COOKIE_NAME = 'ng_session';
 export const CHRONICLE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const PORT =
   process.env.NODE_ENV === 'production'
