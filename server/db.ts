@@ -146,6 +146,30 @@ function initializeSchema(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_chronicles_expires ON chronicles(expires_at DESC);
 
+    CREATE TABLE IF NOT EXISTS chronicle_reactions (
+      chronicle_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (chronicle_id, user_id),
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chronicle_reactions_chronicle ON chronicle_reactions(chronicle_id);
+
+    CREATE TABLE IF NOT EXISTS chronicle_comments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      chronicle_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chronicle_comments_chronicle ON chronicle_comments(chronicle_id, created_at ASC);
+
     CREATE TABLE IF NOT EXISTS likes (
       user_id INTEGER NOT NULL,
       post_id INTEGER NOT NULL,
@@ -401,9 +425,9 @@ function seedInitialCommunity(db: Database.Database): void {
   console.log('[Nanogram DB] SQLite database initialized automatically');
   console.log(`[Nanogram DB] File: ${activeDbPath}`);
   if (HAS_ENV_ADMIN) {
-    console.log('[Nanogram DB] Admin login configured via environment variables at /marnmin/login');
+    console.log('[Nanogram DB] Owner administrator login configured via environment variables.');
   } else {
-    console.log('[Nanogram DB] Admin setup ready: visit /marnmin/login to claim the first admin password.');
+    console.log('[Nanogram DB] Owner administrator setup is ready for one-time claiming.');
   }
   console.log('======================================================\n');
 }

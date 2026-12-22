@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { OTP_TTL_MS, SESSION_TTL_MS } from '../config.ts';
+import { ENV_ADMIN, OTP_TTL_MS, SESSION_TTL_MS } from '../config.ts';
 import { getDb } from '../db.ts';
 import { sendOtpEmail, type OtpPurpose } from '../email.ts';
 import { recordActivityLog } from '../logger.ts';
@@ -221,6 +221,15 @@ router.post('/register', (req, res) => {
     return;
   }
 
+  if (ENV_ADMIN.email && email === ENV_ADMIN.email) {
+    res.status(409).json({ error: 'An account with this email already exists.' });
+    return;
+  }
+  if (ENV_ADMIN.username && username === ENV_ADMIN.username) {
+    res.status(409).json({ error: 'That username is already taken.' });
+    return;
+  }
+
   const db = getDb();
   const existingEmail = db.prepare('SELECT id FROM users WHERE LOWER(email) = ?').get(email);
   if (existingEmail) {
@@ -311,12 +320,12 @@ router.post('/login', (req, res) => {
     `).get(identifier, identifier, normalizedPhone) as typeof user;
   }
 
-  if (!user || !verifyPassword(parsed.data.password, user.password_hash)) {
+  if (!user || user.role === 'admin' || !verifyPassword(parsed.data.password, user.password_hash)) {
     recordActivityLog({
       level: 'warning',
       category: 'auth',
       action: 'login_failed',
-      actorUsername: identifier,
+      actorUsername: user?.role === 'admin' ? 'redacted' : identifier,
       details: 'Invalid credentials.',
       ipAddress: ip,
     });
@@ -409,11 +418,11 @@ router.post('/forgot-password', async (req, res) => {
   const ip = getClientIp(req);
   const email = parsed.data.email.trim().toLowerCase();
   const db = getDb();
-  const user = db.prepare('SELECT id, username, email, is_banned FROM users WHERE LOWER(email) = ?').get(email) as
-    | { id: number; username: string; email: string; is_banned: number }
+  const user = db.prepare('SELECT id, username, email, role, is_banned FROM users WHERE LOWER(email) = ?').get(email) as
+    | { id: number; username: string; email: string; role: string; is_banned: number }
     | undefined;
 
-  if (!user) {
+  if (!user || user.role === 'admin' || (ENV_ADMIN.email && email === ENV_ADMIN.email)) {
     res.status(404).json({ error: 'No account found with that email address.' });
     return;
   }

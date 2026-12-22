@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
+import { ENV_ADMIN, HAS_ENV_ADMIN } from './config.ts';
 import { getDb } from './db.ts';
-import { hashToken } from './security.ts';
+import { constantTimeEqual, hashToken } from './security.ts';
 
 export interface AuthUser {
   id: number;
@@ -91,6 +92,18 @@ export function requireAdmin(req: AuthedRequest, res: Response, next: NextFuncti
       res.status(403).json({ error: 'Administrator access required.' });
       return;
     }
+
+    if (HAS_ENV_ADMIN) {
+      const userMatches =
+        !ENV_ADMIN.username || constantTimeEqual(req.user.username.toLowerCase(), ENV_ADMIN.username);
+      const emailMatches =
+        !ENV_ADMIN.email || constantTimeEqual(req.user.email.toLowerCase(), ENV_ADMIN.email);
+      if (!userMatches || !emailMatches) {
+        res.status(403).json({ error: 'Administrator access required.' });
+        return;
+      }
+    }
+
     next();
   });
 }

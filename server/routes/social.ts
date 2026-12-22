@@ -668,14 +668,48 @@ router.post('/posts/:id/share', requireAuth, (req: AuthedRequest, res) => {
   res.json({ sharesCount: updated.shares_count });
 });
 
+const ALLOWED_CHRONICLE_REACTIONS = ['❤️', '🔥', '😂', '😮', '👏', '😢'] as const;
+
+const chronicleReactionSchema = z.object({
+  emoji: z.enum(ALLOWED_CHRONICLE_REACTIONS),
+});
+
+const chronicleCommentSchema = z.object({
+  body: z.string().trim().min(1, 'Write a comment first.').max(400),
+});
+
+function getChronicleReactionSummary(chronicleId: number, viewerId: number) {
+  const db = getDb();
+  const breakdownRows = db.prepare(`
+    SELECT emoji, COUNT(*) AS cnt
+    FROM chronicle_reactions
+    WHERE chronicle_id = ?
+    GROUP BY emoji
+    ORDER BY cnt DESC, emoji ASC
+  `).all(chronicleId) as Array<{ emoji: string; cnt: number }>;
+
+  const mine = db.prepare(`
+    SELECT emoji FROM chronicle_reactions WHERE chronicle_id = ? AND user_id = ?
+  `).get(chronicleId, viewerId) as { emoji: string } | undefined;
+
+  const reactionsCount = breakdownRows.reduce((sum, r) => sum + r.cnt, 0);
+  return {
+    myReaction: mine?.emoji ?? null,
+    reactionsCount,
+    reactionBreakdown: breakdownRows.map((r) => ({ emoji: r.emoji, count: r.cnt })),
+  };
+}
+
 // GET /api/chronicles (Only active 24h Chronicles grouped by user)
-router.get('/chronicles', requireAuth, (_req, res) => {
+router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
   const now = Date.now();
+  const viewerId = req.user!.id;
 
   const rows = db.prepare(`
     SELECT c.id, c.user_id, c.caption, c.media_url, c.media_kind, c.expires_at, c.created_at,
-           u.username, u.display_name, u.avatar_url, u.has_badge
+           u.username, u.display_name, u.avatar_url, u.has_badge,
+           (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count
     FROM chronicles c
     JOIN users u ON u.id = c.user_id
     WHERE c.expires_at > ? AND u.is_banned = 0
@@ -684,6 +718,7 @@ router.get('/chronicles', requireAuth, (_req, res) => {
     id: number; user_id: number; caption: string; media_url: string;
     media_kind: 'image' | 'video'; expires_at: number; created_at: number;
     username: string; display_name: string; avatar_url: string; has_badge: number;
+    comments_count: number;
   }>;
 
   const grouped = new Map<
@@ -693,11 +728,14 @@ router.get('/chronicles', requireAuth, (_req, res) => {
       items: Array<{
         id: number; caption: string; mediaUrl: string; mediaKind: 'image' | 'video';
         expiresAt: number; createdAt: number;
+        reactionsCount: number; commentsCount: number; myReaction: string | null;
+        reactionBreakdown: Array<{ emoji: string; count: number }>;
       }>;
     }
   >();
 
   for (const row of rows) {
+    const reactions = getChronicleReactionSummary(row.id, viewerId);
     if (!grouped.has(row.user_id)) {
       grouped.set(row.user_id, {
         user: {
@@ -717,6 +755,10 @@ router.get('/chronicles', requireAuth, (_req, res) => {
       mediaKind: row.media_kind,
       expiresAt: row.expires_at,
       createdAt: row.created_at,
+      reactionsCount: reactions.reactionsCount,
+      commentsCount: row.comments_count,
+      myReaction: reactions.myReaction,
+      reactionBreakdown: reactions.reactionBreakdown,
     });
   }
 
@@ -760,8 +802,211 @@ router.post('/chronicles', requireAuth, uploadChronicleMedia.single('media'), (r
       mediaKind,
       expiresAt,
       createdAt: now,
+      reactionsCount: 0,
+      commentsCount: 0,
+      myReaction: null,
+      reactionBreakdown: [],
     },
   });
+});
+
+// POST /api/chronicles/:id/react (toggle or switch emoji reaction)
+router.post('/chronicles/:id/react', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  const parsed = chronicleReactionSchema.safeParse(req.body);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Choose a valid reaction.' });
+    return;
+  }
+
+  const db = getDb();
+  const chronicle = db.prepare(`
+    SELECT c.id, c.user_id, c.expires_at
+    FROM chronicles c
+    JOIN users u ON u.id = c.user_id
+    WHERE c.id = ? AND u.is_banned = 0
+  `).get(chronicleId) as { id: number; user_id: number; expires_at: number } | undefined;
+
+  if (!chronicle || chronicle.expires_at <= Date.now()) {
+    res.status(404).json({ error: 'This Chronicle is no longer active.' });
+    return;
+  }
+
+  const existing = db.prepare(`
+    SELECT emoji FROM chronicle_reactions WHERE chronicle_id = ? AND user_id = ?
+  `).get(chronicleId, req.user!.id) as { emoji: string } | undefined;
+
+  const emoji = parsed.data.emoji;
+  if (existing && existing.emoji === emoji) {
+    db.prepare('DELETE FROM chronicle_reactions WHERE chronicle_id = ? AND user_id = ?').run(chronicleId, req.user!.id);
+  } else {
+    db.prepare(`
+      INSERT INTO chronicle_reactions (chronicle_id, user_id, emoji, created_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(chronicle_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at
+    `).run(chronicleId, req.user!.id, emoji, Date.now());
+
+    createAndPushNotification({
+      recipientId: chronicle.user_id,
+      actorId: req.user!.id,
+      type: 'like',
+      title: `@${req.user!.username} reacted ${emoji} to your Chronicle`,
+      body: 'Open Nanogram to check your active Chronicle.',
+      targetUrl: '/',
+    });
+  }
+
+  const summary = getChronicleReactionSummary(chronicleId, req.user!.id);
+  res.json(summary);
+});
+
+// GET /api/chronicles/:id/comments
+router.get('/chronicles/:id/comments', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const chronicle = db.prepare(`
+    SELECT c.id, c.user_id, c.expires_at
+    FROM chronicles c
+    JOIN users u ON u.id = c.user_id
+    WHERE c.id = ? AND u.is_banned = 0
+  `).get(chronicleId) as { id: number; user_id: number; expires_at: number } | undefined;
+
+  if (!chronicle || chronicle.expires_at <= Date.now()) {
+    res.status(404).json({ error: 'This Chronicle is no longer active.' });
+    return;
+  }
+
+  const rows = db.prepare(`
+    SELECT cc.id, cc.chronicle_id, cc.body, cc.created_at,
+           u.id AS user_id, u.username, u.display_name, u.avatar_url, u.has_badge
+    FROM chronicle_comments cc
+    JOIN users u ON u.id = cc.user_id
+    WHERE cc.chronicle_id = ? AND u.is_banned = 0
+    ORDER BY cc.created_at ASC
+    LIMIT 200
+  `).all(chronicleId) as Array<{
+    id: number; chronicle_id: number; body: string; created_at: number;
+    user_id: number; username: string; display_name: string; avatar_url: string; has_badge: number;
+  }>;
+
+  const viewerId = req.user!.id;
+  res.json({
+    comments: rows.map((r) => ({
+      id: r.id,
+      chronicleId: r.chronicle_id,
+      body: r.body,
+      createdAt: r.created_at,
+      canDelete: r.user_id === viewerId || chronicle.user_id === viewerId,
+      author: {
+        id: r.user_id,
+        username: r.username,
+        displayName: r.display_name,
+        avatarUrl: r.avatar_url,
+        hasBadge: r.has_badge === 1,
+      },
+    })),
+  });
+});
+
+// POST /api/chronicles/:id/comments
+router.post('/chronicles/:id/comments', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  const parsed = chronicleCommentSchema.safeParse(req.body);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0 || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Invalid Chronicle ID.' : parsed.error.issues[0]?.message });
+    return;
+  }
+
+  const db = getDb();
+  const chronicle = db.prepare(`
+    SELECT c.id, c.user_id, c.expires_at
+    FROM chronicles c
+    JOIN users u ON u.id = c.user_id
+    WHERE c.id = ? AND u.is_banned = 0
+  `).get(chronicleId) as { id: number; user_id: number; expires_at: number } | undefined;
+
+  if (!chronicle || chronicle.expires_at <= Date.now()) {
+    res.status(404).json({ error: 'This Chronicle is no longer active.' });
+    return;
+  }
+
+  const now = Date.now();
+  const info = db.prepare(`
+    INSERT INTO chronicle_comments (chronicle_id, user_id, body, created_at)
+    VALUES (?, ?, ?, ?)
+  `).run(chronicleId, req.user!.id, parsed.data.body, now);
+
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM chronicle_comments WHERE chronicle_id = ?').get(chronicleId) as {
+    cnt: number;
+  };
+
+  createAndPushNotification({
+    recipientId: chronicle.user_id,
+    actorId: req.user!.id,
+    type: 'comment',
+    title: `@${req.user!.username} commented on your Chronicle`,
+    body: parsed.data.body.slice(0, 120),
+    targetUrl: '/',
+  });
+
+  res.status(201).json({
+    comment: {
+      id: Number(info.lastInsertRowid),
+      chronicleId,
+      body: parsed.data.body,
+      createdAt: now,
+      canDelete: true,
+      author: {
+        id: req.user!.id,
+        username: req.user!.username,
+        displayName: req.user!.display_name,
+        avatarUrl: req.user!.avatar_url,
+        hasBadge: req.user!.has_badge === 1,
+      },
+    },
+    commentsCount: countRow.cnt,
+  });
+});
+
+// DELETE /api/chronicles/:id/comments/:commentId
+router.delete('/chronicles/:id/comments/:commentId', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  const commentId = Number(req.params.commentId);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0 || !Number.isInteger(commentId) || commentId <= 0) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+
+  const db = getDb();
+  const row = db.prepare(`
+    SELECT cc.id, cc.user_id AS comment_author_id, c.user_id AS chronicle_owner_id
+    FROM chronicle_comments cc
+    JOIN chronicles c ON c.id = cc.chronicle_id
+    WHERE cc.id = ? AND cc.chronicle_id = ?
+  `).get(commentId, chronicleId) as
+    | { id: number; comment_author_id: number; chronicle_owner_id: number }
+    | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Comment not found.' });
+    return;
+  }
+
+  if (row.comment_author_id !== req.user!.id && row.chronicle_owner_id !== req.user!.id) {
+    res.status(403).json({ error: 'You cannot delete this comment.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM chronicle_comments WHERE id = ?').run(commentId);
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM chronicle_comments WHERE chronicle_id = ?').get(chronicleId) as {
+    cnt: number;
+  };
+  res.json({ ok: true, commentsCount: countRow.cnt });
 });
 
 export default router;

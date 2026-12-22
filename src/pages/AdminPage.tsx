@@ -8,8 +8,6 @@ import {
   LogOut,
   Search,
   Shield,
-  ShieldCheck,
-  ShieldOff,
   Trash2,
   Users,
   Video,
@@ -24,7 +22,6 @@ import type { AdminLogRow, AdminUserRow } from '../types';
 interface AdminStats {
   totalUsers: number;
   verifiedBadges: number;
-  adminCount: number;
   bannedUsers: number;
   totalPosts: number;
   totalInsights: number;
@@ -61,11 +58,10 @@ interface AdminPageProps {
 export function AdminPage({ onNavigate }: AdminPageProps) {
   const [authed, setAuthed] = useState(Boolean(getAdminToken()));
   const [setupRequired, setSetupRequired] = useState(false);
-  const [usesEnv, setUsesEnv] = useState(false);
   const [smtpConfigured, setSmtpConfigured] = useState(false);
 
   // Login / First-run setup form
-  const [username, setUsername] = useState('marnmin');
+  const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState('');
@@ -87,13 +83,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [logLevel, setLogLevel] = useState('all');
 
   useEffect(() => {
-    apiRequest<{ setupRequired: boolean; usesEnvCredentials: boolean; smtpConfigured: boolean }>(
-      '/api/admin/status'
-    )
+    apiRequest<{ setupRequired: boolean }>('/api/admin/status')
       .then((res) => {
         setSetupRequired(res.setupRequired);
-        setUsesEnv(res.usesEnvCredentials);
-        setSmtpConfigured(res.smtpConfigured);
       })
       .catch(() => {});
   }, []);
@@ -171,11 +163,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         '/api/admin/login',
         {
           method: 'POST',
-          body: { identifier: username.trim(), password },
+          body: { username: username.trim(), email: email.trim(), password },
         }
       );
       setAdminToken(res.token);
       setCurrentAdmin({ id: res.admin.id, username: res.admin.username });
+      setPassword('');
       setAuthed(true);
       onNavigate('/marnmin');
     } catch (err) {
@@ -204,30 +197,6 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         next
           ? `Verified blue badge granted to @${target.username}.`
           : `Verified badge removed from @${target.username}.`
-      );
-      await loadDashboard();
-    } catch (err) {
-      showNotice('error', (err as Error).message);
-    } finally {
-      setBusyUserId(null);
-    }
-  };
-
-  const toggleRole = async (target: AdminUserRow) => {
-    setBusyUserId(target.id);
-    setNotice(null);
-    try {
-      const nextRole = target.role === 'admin' ? 'user' : 'admin';
-      await apiRequest(`/api/admin/users/${target.id}/role`, {
-        method: 'PATCH',
-        useAdminToken: true,
-        body: { role: nextRole },
-      });
-      showNotice(
-        'ok',
-        nextRole === 'admin'
-          ? `@${target.username} now has administrator authority for /marnmin/login.`
-          : `Administrator authority revoked from @${target.username}.`
       );
       await loadDashboard();
     } catch (err) {
@@ -340,10 +309,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </h1>
             <p className="text-sm ng-muted">
               {setupRequired
-                ? 'Set the first administrator password once to lock and activate the /marnmin console.'
-                : usesEnv
-                  ? 'Credentials are verified against environment configuration.'
-                  : 'Sign in with your administrator username or email and password.'}
+                ? 'Choose your private owner username, email, and strong password once to lock this console.'
+                : 'Owner access only. Enter your private username, email, and password.'}
             </p>
           </div>
 
@@ -356,46 +323,47 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </div>
           )}
 
-          <form onSubmit={setupRequired ? handleSetup : handleLogin} className="space-y-4">
+          <form onSubmit={setupRequired ? handleSetup : handleLogin} autoComplete="off" className="space-y-4">
             <div className="space-y-1">
-              <label className="text-xs font-semibold ng-muted">
-                {setupRequired ? 'Admin Username' : 'Username or Email'}
-              </label>
+              <label className="text-xs font-semibold ng-muted">Admin Username</label>
               <input
                 type="text"
                 required
+                autoComplete="off"
                 value={username}
                 onChange={(e) => setUsername(e.target.value)}
+                placeholder={setupRequired ? 'Choose a private username' : 'Enter admin username'}
                 className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
                 style={{ color: 'var(--ng-text)' }}
               />
             </div>
 
-            {setupRequired && (
-              <div className="space-y-1">
-                <label className="text-xs font-semibold ng-muted">Admin Email</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="admin@yourdomain.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                  style={{ color: 'var(--ng-text)' }}
-                />
-              </div>
-            )}
+            <div className="space-y-1">
+              <label className="text-xs font-semibold ng-muted">Admin Email</label>
+              <input
+                type="email"
+                required
+                autoComplete="off"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder={setupRequired ? 'Enter your private admin email' : 'Enter admin email'}
+                className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
+                style={{ color: 'var(--ng-text)' }}
+              />
+            </div>
 
             <div className="space-y-1">
               <label className="text-xs font-semibold ng-muted">
-                {setupRequired ? 'Choose Strong Password (min 8 chars)' : 'Password'}
+                {setupRequired ? 'Choose Strong Password (min 8 chars)' : 'Admin Password'}
               </label>
               <input
                 type="password"
                 required
+                autoComplete="new-password"
                 minLength={setupRequired ? 8 : 1}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                placeholder={setupRequired ? 'At least 8 characters' : 'Enter admin password'}
                 className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
                 style={{ color: 'var(--ng-text)' }}
               />
@@ -406,7 +374,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               disabled={authBusy}
               className="w-full py-3 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50 min-h-[46px]"
             >
-              {authBusy ? 'Authenticating...' : setupRequired ? 'Claim & Open Dashboard' : 'Sign In'}
+              {authBusy ? 'Authenticating...' : setupRequired ? 'Claim & Lock Console' : 'Sign In'}
             </button>
           </form>
 
@@ -514,7 +482,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 onClick={() => setTab('users')}
                 className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary"
               >
-                Manage Badges & Admins
+                Manage Verified Badges
               </button>
             </div>
 
@@ -522,12 +490,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               {[
                 { label: 'Total Users', value: stats.totalUsers },
                 { label: 'Verified Badges', value: stats.verifiedBadges },
-                { label: 'Administrators', value: stats.adminCount },
                 { label: 'Restricted Accounts', value: stats.bannedUsers },
                 { label: 'Feed Posts', value: stats.totalPosts },
                 { label: 'Insights Videos', value: stats.totalInsights },
                 { label: 'Active Chronicles', value: stats.activeChronicles },
                 { label: 'Direct Messages', value: stats.totalMessages },
+                { label: 'Logged Events', value: stats.totalLogs },
               ].map((metric) => (
                 <div key={metric.label} className="ng-surface border rounded-2xl p-4 space-y-1">
                   <div className="text-xs ng-muted">{metric.label}</div>
@@ -542,9 +510,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           <div className="space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <h1 className="font-display text-2xl font-bold">User Authorities & Badges</h1>
+                <h1 className="font-display text-2xl font-bold">Users & Verified Badges</h1>
                 <p className="text-sm ng-muted">
-                  Award blue verified badges, grant or revoke administrator authority, manage sessions, and moderate accounts.
+                  Award blue verified badges, manage active sessions, and moderate accounts. Only you hold administrator access.
                 </p>
               </div>
               <div className="relative w-full sm:w-64">
@@ -646,29 +614,6 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                               {u.hasBadge ? 'Remove Badge' : 'Give Badge'}
                             </button>
 
-                            {!isSelf && (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => toggleRole(u)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border ng-border text-xs font-semibold disabled:opacity-45 whitespace-nowrap"
-                                style={{
-                                  color: u.role === 'admin' ? 'var(--ng-warn)' : 'var(--ng-text)',
-                                }}
-                              >
-                                {u.role === 'admin' ? (
-                                  <>
-                                    <ShieldOff className="w-3.5 h-3.5" />
-                                    Remove Admin
-                                  </>
-                                ) : (
-                                  <>
-                                    <ShieldCheck className="w-3.5 h-3.5" />
-                                    Make Admin
-                                  </>
-                                )}
-                              </button>
-                            )}
 
                             <button
                               type="button"

@@ -5,7 +5,7 @@ import { ChronicleViewer } from '../components/ChronicleViewer';
 import { PostCard } from '../components/PostCard';
 import { RightRail } from '../components/RightRail';
 import { apiRequest } from '../lib/api';
-import type { ChronicleGroup, PostItem } from '../types';
+import type { ChronicleGroup, ChronicleItem, PostItem } from '../types';
 
 interface FeedPageProps {
   refreshKey: number;
@@ -113,6 +113,20 @@ export function FeedPage({ refreshKey, onNavigate, onOpenCreate }: FeedPageProps
           initialGroupIndex={activeChronicleIdx}
           onClose={() => setActiveChronicleIdx(null)}
           onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
+          onUpdateItem={(userId: number, itemId: number, patch: Partial<ChronicleItem>) => {
+            setChronicles((prev) =>
+              prev.map((group) =>
+                group.user.id !== userId
+                  ? group
+                  : {
+                      ...group,
+                      items: group.items.map((item) =>
+                        item.id === itemId ? { ...item, ...patch } : item
+                      ),
+                    }
+              )
+            );
+          }}
         />
       )}
     </div>

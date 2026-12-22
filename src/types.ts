@@ -64,6 +64,26 @@ export interface CommentItem {
   };
 }
 
+export interface ChronicleReactionBreakdown {
+  emoji: string;
+  count: number;
+}
+
+export interface ChronicleCommentItem {
+  id: number;
+  chronicleId: number;
+  body: string;
+  createdAt: number;
+  canDelete?: boolean;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  };
+}
+
 export interface ChronicleItem {
   id: number;
   caption: string;
@@ -71,6 +91,10 @@ export interface ChronicleItem {
   mediaKind: 'image' | 'video';
   expiresAt: number;
   createdAt: number;
+  reactionsCount?: number;
+  commentsCount?: number;
+  myReaction?: string | null;
+  reactionBreakdown?: ChronicleReactionBreakdown[];
 }
 
 export interface ChronicleGroup {
