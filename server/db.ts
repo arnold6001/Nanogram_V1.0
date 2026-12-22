@@ -1,0 +1,409 @@
+import Database from 'better-sqlite3';
+import fs from 'fs';
+import path from 'path';
+import {
+  CHRONICLE_TTL_MS,
+  DB_PATH,
+  FALLBACK_BASE_DIR,
+  HAS_ENV_ADMIN,
+  ensureDirectories,
+} from './config';
+
+let dbInstance: Database.Database | null = null;
+let activeDbPath = DB_PATH;
+
+function openSqliteSafely(targetPath: string): Database.Database {
+  if (targetPath !== ':memory:') {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  }
+  const db = new Database(targetPath);
+  // Use portable DELETE journal mode to avoid -wal/-shm sidecar lock failures on container/overlay filesystems.
+  db.pragma('journal_mode = DELETE');
+  db.pragma('foreign_keys = ON');
+  // Quick read/write probe to confirm the file is actually usable
+  db.prepare('SELECT 1').get();
+  return db;
+}
+
+export function getDb(): Database.Database {
+  if (!dbInstance) {
+    ensureDirectories();
+    const candidates = [
+      DB_PATH,
+      path.join(FALLBACK_BASE_DIR, 'data', 'nanogram.db'),
+      ':memory:',
+    ];
+
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      try {
+        dbInstance = openSqliteSafely(candidate);
+        activeDbPath = candidate;
+        if (candidate !== DB_PATH) {
+          console.warn(`[Nanogram DB] Primary DB path unavailable (${DB_PATH}); using fallback: ${candidate}`);
+        }
+        break;
+      } catch (err) {
+        lastError = err;
+        console.warn(`[Nanogram DB] Failed to open "${candidate}": ${(err as Error).message}`);
+      }
+    }
+
+    if (!dbInstance) {
+      throw lastError instanceof Error ? lastError : new Error('Unable to open SQLite database.');
+    }
+
+    initializeSchema(dbInstance);
+    seedInitialCommunity(dbInstance);
+  }
+  return dbInstance;
+}
+
+function initializeSchema(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      username TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      phone_number TEXT NOT NULL DEFAULT '',
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      bio TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user', 'admin')),
+      is_verified INTEGER NOT NULL DEFAULT 0,
+      has_badge INTEGER NOT NULL DEFAULT 0,
+      is_private INTEGER NOT NULL DEFAULT 0,
+      show_activity INTEGER NOT NULL DEFAULT 1,
+      is_banned INTEGER NOT NULL DEFAULT 0,
+      theme_preference TEXT NOT NULL DEFAULT 'light',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_users_search ON users(username, display_name, is_verified);
+
+    CREATE TABLE IF NOT EXISTS otp_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      email TEXT NOT NULL,
+      purpose TEXT NOT NULL CHECK(purpose IN ('register_verify', 'login_2fa', 'password_reset')),
+      challenge_token_hash TEXT NOT NULL UNIQUE,
+      code_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_otp_challenge ON otp_codes(challenge_token_hash);
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      role TEXT NOT NULL CHECK(role IN ('user', 'admin')),
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+
+    CREATE TABLE IF NOT EXISTS nantags (
+      follower_id INTEGER NOT NULL,
+      following_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (follower_id, following_id),
+      FOREIGN KEY (follower_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (following_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS posts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      post_type TEXT NOT NULL DEFAULT 'post' CHECK(post_type IN ('post', 'insight')),
+      caption TEXT NOT NULL DEFAULT '',
+      media_url TEXT NOT NULL,
+      media_kind TEXT NOT NULL DEFAULT 'image' CHECK(media_kind IN ('image', 'video')),
+      shares_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_posts_type_created ON posts(post_type, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS chronicles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      caption TEXT NOT NULL DEFAULT '',
+      media_url TEXT NOT NULL,
+      media_kind TEXT NOT NULL DEFAULT 'image' CHECK(media_kind IN ('image', 'video')),
+      expires_at INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chronicles_expires ON chronicles(expires_at DESC);
+
+    CREATE TABLE IF NOT EXISTS likes (
+      user_id INTEGER NOT NULL,
+      post_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, post_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS comments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sender_id INTEGER NOT NULL,
+      receiver_id INTEGER NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      shared_post_id INTEGER,
+      read_at INTEGER,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (shared_post_id) REFERENCES posts(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, receiver_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS activity_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      level TEXT NOT NULL DEFAULT 'info' CHECK(level IN ('info', 'warning', 'error')),
+      category TEXT NOT NULL,
+      action TEXT NOT NULL,
+      actor_username TEXT,
+      target_label TEXT,
+      details TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS app_config (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      recipient_id INTEGER NOT NULL,
+      actor_id INTEGER,
+      type TEXT NOT NULL CHECK(type IN ('message', 'like', 'comment', 'nantag', 'share', 'badge', 'admin', 'system')),
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      target_url TEXT NOT NULL DEFAULT '/',
+      post_id INTEGER,
+      read_at INTEGER,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (recipient_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications(recipient_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      endpoint TEXT NOT NULL UNIQUE,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id);
+  `);
+
+  const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  if (!userCols.some((c) => c.name === 'phone_number')) {
+    db.exec("ALTER TABLE users ADD COLUMN phone_number TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.some((c) => c.name === 'is_private')) {
+    db.exec('ALTER TABLE users ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!userCols.some((c) => c.name === 'show_activity')) {
+    db.exec('ALTER TABLE users ADD COLUMN show_activity INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!userCols.some((c) => c.name === 'has_badge')) {
+    db.exec('ALTER TABLE users ADD COLUMN has_badge INTEGER NOT NULL DEFAULT 0');
+  }
+}
+
+function seedInitialCommunity(db: Database.Database): void {
+  const existingUsers = db.prepare('SELECT COUNT(*) as count FROM users').get() as { count: number };
+  if (existingUsers.count > 0) {
+    return;
+  }
+
+  const now = Date.now();
+  const hour = 60 * 60 * 1000;
+
+  const insertUser = db.prepare(`
+    INSERT INTO users (username, email, display_name, password_hash, bio, avatar_url, role, is_verified, is_banned, theme_preference, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'user', 1, 0, 'light', ?)
+  `);
+
+  const mayaId = Number(
+    insertUser.run(
+      'maya.chen',
+      'maya.chen@community.nanogram',
+      'Maya Chen',
+      'locked-showcase-profile',
+      'Documentary photographer chasing morning shadows, quiet coffee counters, and coastal fog on 35mm.',
+      '/src/assets/images/avatar_maya_1797926376310.jpg',
+      now - 72 * hour
+    ).lastInsertRowid
+  );
+
+  const marcusId = Number(
+    insertUser.run(
+      'marcus.hale',
+      'marcus.hale@community.nanogram',
+      'Marcus Hale',
+      'locked-showcase-profile',
+      'Architect & spatial designer. Documenting concrete, timber light wells, and rain-soaked streets.',
+      '/src/assets/images/avatar_marcus_1797926376319.jpg',
+      now - 48 * hour
+    ).lastInsertRowid
+  );
+
+  const insertNantag = db.prepare(`
+    INSERT OR IGNORE INTO nantags (follower_id, following_id, created_at) VALUES (?, ?, ?)
+  `);
+  insertNantag.run(mayaId, marcusId, now - 40 * hour);
+  insertNantag.run(marcusId, mayaId, now - 38 * hour);
+
+  const insertPost = db.prepare(`
+    INSERT INTO posts (user_id, post_type, caption, media_url, media_kind, shares_count, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const post1 = Number(
+    insertPost.run(
+      mayaId,
+      'post',
+      'First pour-over in Kyoto right as the morning grid hit the hinoki counter. Worth waking up at 6 AM.',
+      '/src/assets/images/feed_tokyo_cafe_1797926375871.jpg',
+      'image',
+      4,
+      now - 5 * hour
+    ).lastInsertRowid
+  );
+
+  const post2 = Number(
+    insertPost.run(
+      marcusId,
+      'post',
+      'Diagonal noon light slicing across board-formed concrete and warm oak in the courtyard gallery.',
+      '/src/assets/images/feed_architecture_glass_1797926376389.jpg',
+      'image',
+      7,
+      now - 11 * hour
+    ).lastInsertRowid
+  );
+
+  const post3 = Number(
+    insertPost.run(
+      mayaId,
+      'post',
+      'Low mist rolling over the headlands along the coastal trail just before dusk.',
+      '/src/assets/images/feed_coastal_drive_1797926375618.jpg',
+      'image',
+      12,
+      now - 22 * hour
+    ).lastInsertRowid
+  );
+
+  const insight1 = Number(
+    insertPost.run(
+      marcusId,
+      'insight',
+      'After-rain cobblestones reflecting warm cafe windows. Evening walks always slow the tempo down.',
+      '/src/assets/images/insight_night_street_1797926374871.jpg',
+      'image',
+      9,
+      now - 3 * hour
+    ).lastInsertRowid
+  );
+
+  const insight2 = Number(
+    insertPost.run(
+      mayaId,
+      'insight',
+      'Pacific ridge trail golden hour study — fog layer drifting past the cliffs.',
+      '/src/assets/images/feed_coastal_drive_1797926375618.jpg',
+      'image',
+      6,
+      now - 9 * hour
+    ).lastInsertRowid
+  );
+
+  const insertChronicle = db.prepare(`
+    INSERT INTO chronicles (user_id, caption, media_url, media_kind, expires_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+
+  insertChronicle.run(
+    mayaId,
+    'Morning pour-over & warm shutters in Kyoto.',
+    '/src/assets/images/feed_tokyo_cafe_1797926375871.jpg',
+    'image',
+    now + CHRONICLE_TTL_MS - 2 * hour,
+    now - 2 * hour
+  );
+
+  insertChronicle.run(
+    marcusId,
+    'Courtyard shadow study before closing.',
+    '/src/assets/images/feed_architecture_glass_1797926376389.jpg',
+    'image',
+    now + CHRONICLE_TTL_MS - 1 * hour,
+    now - 1 * hour
+  );
+
+  const insertLike = db.prepare('INSERT OR IGNORE INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)');
+  insertLike.run(marcusId, post1, now - 4 * hour);
+  insertLike.run(mayaId, post2, now - 8 * hour);
+  insertLike.run(marcusId, post3, now - 16 * hour);
+  insertLike.run(mayaId, insight1, now - 2 * hour);
+  insertLike.run(marcusId, insight2, now - 7 * hour);
+
+  const insertComment = db.prepare('INSERT INTO comments (post_id, user_id, body, created_at) VALUES (?, ?, ?, ?)');
+  insertComment.run(post1, marcusId, 'Those window slat shadows across the wood are unreal.', now - 4 * hour);
+  insertComment.run(post2, mayaId, 'The olive tree balances the concrete geometry so cleanly.', now - 7 * hour);
+  insertComment.run(insight1, mayaId, 'Love the warm tungsten reflection on the wet stone.', now - 90 * 60 * 1000);
+
+  db.prepare(`
+    INSERT INTO activity_logs (level, category, action, actor_username, target_label, details, ip_address, created_at)
+    VALUES ('info', 'system', 'database_initialized', 'system', 'nanogram.db', ?, '127.0.0.1', ?)
+  `).run('Auto-initialized SQLite tables and initial showcase community.', now);
+
+  console.log('\n======================================================');
+  console.log('[Nanogram DB] SQLite database initialized automatically');
+  console.log(`[Nanogram DB] File: ${activeDbPath}`);
+  if (HAS_ENV_ADMIN) {
+    console.log('[Nanogram DB] Admin login configured via environment variables at /marnmin/login');
+  } else {
+    console.log('[Nanogram DB] Admin setup ready: visit /marnmin/login to claim the first admin password.');
+  }
+  console.log('======================================================\n');
+}

@@ -1,0 +1,186 @@
+export type ThemeMode = 'light' | 'dark';
+
+export interface AuthUser {
+  id: number;
+  username: string;
+  email: string;
+  phoneNumber?: string;
+  displayName: string;
+  bio: string;
+  avatarUrl: string;
+  role?: 'user' | 'admin';
+  isVerified: boolean;
+  hasBadge?: boolean;
+  isPrivate?: boolean;
+  showActivity?: boolean;
+  themePreference: ThemeMode;
+  createdAt: number;
+}
+
+export interface UserSummary {
+  id: number;
+  username: string;
+  displayName: string;
+  bio?: string;
+  avatarUrl: string;
+  hasBadge?: boolean;
+  nantaggersCount?: number;
+  isNantagged: boolean;
+  isSelf?: boolean;
+}
+
+export interface PostItem {
+  id: number;
+  postType: 'post' | 'insight';
+  caption: string;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video';
+  sharesCount: number;
+  likesCount: number;
+  commentsCount: number;
+  isLiked: boolean;
+  createdAt: number;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+    isNantagged: boolean;
+  };
+}
+
+export interface CommentItem {
+  id: number;
+  postId: number;
+  body: string;
+  createdAt: number;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  };
+}
+
+export interface ChronicleItem {
+  id: number;
+  caption: string;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video';
+  expiresAt: number;
+  createdAt: number;
+}
+
+export interface ChronicleGroup {
+  user: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  };
+  items: ChronicleItem[];
+}
+
+export interface UserProfile {
+  id: number;
+  username: string;
+  displayName: string;
+  bio: string;
+  avatarUrl: string;
+  hasBadge?: boolean;
+  createdAt: number;
+  nantagCount: number;
+  nantaggersCount: number;
+  postsCount: number;
+  insightsCount: number;
+  isNantagged: boolean;
+  isSelf: boolean;
+}
+
+export interface ConversationItem {
+  peer: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  };
+  lastMessage: {
+    id: number;
+    fromSelf: boolean;
+    body: string;
+    createdAt: number;
+  };
+  unreadCount: number;
+}
+
+export interface DirectMessage {
+  id: number;
+  fromSelf: boolean;
+  body: string;
+  createdAt: number;
+  sharedPost: {
+    id: number;
+    postType: 'post' | 'insight';
+    caption: string;
+    mediaUrl: string;
+    mediaKind: 'image' | 'video';
+    authorUsername: string;
+    authorAvatarUrl: string;
+  } | null;
+}
+
+export interface AdminUserRow {
+  id: number;
+  username: string;
+  email: string;
+  phoneNumber?: string;
+  displayName: string;
+  avatarUrl: string;
+  role: 'user' | 'admin';
+  isVerified: boolean;
+  hasBadge: boolean;
+  isBanned: boolean;
+  postsCount: number;
+  chroniclesCount: number;
+  createdAt: number;
+}
+
+export interface AdminLogRow {
+  id: number;
+  level: 'info' | 'warning' | 'error';
+  category: string;
+  action: string;
+  actorUsername: string | null;
+  targetLabel: string | null;
+  details: string;
+  ipAddress: string;
+  createdAt: number;
+}
+
+export interface NotificationItem {
+  id: number;
+  type: 'message' | 'like' | 'comment' | 'nantag' | 'share' | 'badge' | 'admin' | 'system';
+  title: string;
+  body: string;
+  targetUrl: string;
+  readAt: number | null;
+  createdAt: number;
+  actor: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  } | null;
+  postPreview: {
+    id: number;
+    mediaUrl: string;
+    mediaKind: 'image' | 'video';
+    postType: 'post' | 'insight';
+  } | null;
+}
+

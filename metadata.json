@@ -1,0 +1,6 @@
+{
+  "name": "Nanogram",
+  "description": "Nanogram is a modern social platform featuring Chronicles, Insights vertical videos, Nantag following, direct messaging, 2-step email OTP verification, and four customizable theme packs.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

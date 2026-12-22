@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="ngGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#feda75" />
+      <stop offset="28%" stop-color="#fa7e1e" />
+      <stop offset="56%" stop-color="#d62976" />
+      <stop offset="82%" stop-color="#962fbf" />
+      <stop offset="100%" stop-color="#4f5bd5" />
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="512" height="512" rx="116" fill="url(#ngGrad)" />
+  <rect x="116" y="116" width="280" height="280" rx="76" fill="none" stroke="#ffffff" stroke-width="34" />
+  <path
+    d="M196 332V180h32l88 104V180h32v152h-32l-88-104v104h-32z"
+    fill="#ffffff"
+  />
+</svg>
