@@ -56,7 +56,34 @@ export const DB_PATH = (() => {
   return path.join(FALLBACK_BASE_DIR, 'data', 'nanogram.db');
 })();
 
-export const UPLOADS_DIR = path.resolve(WRITABLE_BASE, 'uploads');
+export const UPLOADS_DIR = (() => {
+  const envUploads = (process.env.UPLOADS_DIR || '').trim();
+  if (envUploads) {
+    const resolved = path.isAbsolute(envUploads) ? envUploads : path.resolve(WRITABLE_BASE, envUploads);
+    if (isDirectoryWritable(resolved)) {
+      return resolved;
+    }
+    console.warn(`[Nanogram Config] UPLOADS_DIR "${resolved}" is not writable. Falling back to ${path.join(FALLBACK_BASE_DIR, 'uploads')}`);
+    return path.join(FALLBACK_BASE_DIR, 'uploads');
+  }
+  // If DATABASE_PATH points to a custom absolute path (e.g. a Render Persistent Disk at /var/data/nanogram.db),
+  // automatically store uploads beside it at /var/data/uploads so media survives redeploys too.
+  const envDb = (process.env.DATABASE_PATH || '').trim();
+  if (envDb && path.isAbsolute(envDb)) {
+    const sibling = path.join(path.dirname(DB_PATH), 'uploads');
+    if (isDirectoryWritable(sibling)) {
+      return sibling;
+    }
+  }
+  return path.resolve(WRITABLE_BASE, 'uploads');
+})();
+
+export const IS_CUSTOM_PERSISTENT_PATH = Boolean(
+  (process.env.DATABASE_PATH || '').trim() &&
+    path.isAbsolute((process.env.DATABASE_PATH || '').trim()) &&
+    !DB_PATH.startsWith(FALLBACK_BASE_DIR)
+);
+
 export const UPLOAD_SUBDIRS = {
   avatars: path.join(UPLOADS_DIR, 'avatars'),
   posts: path.join(UPLOADS_DIR, 'posts'),
@@ -93,6 +120,8 @@ export const ENV_ADMIN = {
 };
 
 export const HAS_ENV_ADMIN = Boolean(ENV_ADMIN.password && (ENV_ADMIN.username || ENV_ADMIN.email));
+
+export const SUPPORT_EMAIL = (process.env.SUPPORT_EMAIL || 'arnoldkipruto193@gmail.com').trim();
 
 export const OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days

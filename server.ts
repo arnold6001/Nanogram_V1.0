@@ -20,6 +20,7 @@ async function startServer() {
 
   const app = express();
   app.set('trust proxy', 1);
+  app.use('/api/admin/restore', express.json({ limit: '25mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   app.use((_req, res, next) => {

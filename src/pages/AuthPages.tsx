@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react';
-import { ArrowLeft, Eye, EyeOff, KeyRound, Mail, RefreshCw } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, Check, Copy, Eye, EyeOff, Mail } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import type { AuthUser } from '../types';
@@ -23,23 +23,28 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
-  // Forgot / Reset password fields
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [otpCode, setOtpCode] = useState('');
-  const [challengeToken, setChallengeToken] = useState('');
-  const [targetEmail, setTargetEmail] = useState('');
-  const [devPreviewCode, setDevPreviewCode] = useState<string | null>(null);
+  // Forgot password recovery request fields
+  const [supportEmail, setSupportEmail] = useState('arnoldkipruto193@gmail.com');
+  const [recoveryIdentifier, setRecoveryIdentifier] = useState('');
+  const [recoveryNote, setRecoveryNote] = useState('');
+  const [copiedEmail, setCopiedEmail] = useState(false);
 
   const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
+  useEffect(() => {
+    apiRequest<{ email: string }>('/api/auth/support-contact')
+      .then((res) => {
+        if (res.email) setSupportEmail(res.email);
+      })
+      .catch(() => {});
+  }, []);
+
   const switchMode = (next: AuthMode, path?: string) => {
     setMode(next);
     setError('');
     setStatusMessage('');
-    setOtpCode('');
     if (path) onNavigate(path);
   };
 
@@ -91,25 +96,26 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     }
   };
 
-  const handleForgot = async (e: FormEvent) => {
+  const handleRequestReset = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError('');
+    setStatusMessage('');
     try {
-      const res = await apiRequest<{
-        email: string;
-        message: string;
-        challengeToken: string;
-        devPreviewCode?: string;
-      }>('/api/auth/forgot-password', {
-        method: 'POST',
-        body: { email: email.trim() },
-      });
-      setChallengeToken(res.challengeToken);
-      setTargetEmail(res.email);
-      setDevPreviewCode(res.devPreviewCode || null);
+      const res = await apiRequest<{ message: string; supportEmail?: string }>(
+        '/api/auth/request-password-reset',
+        {
+          method: 'POST',
+          body: {
+            contactEmail: email.trim(),
+            identifier: recoveryIdentifier.trim(),
+            note: recoveryNote.trim(),
+          },
+        }
+      );
+      if (res.supportEmail) setSupportEmail(res.supportEmail);
       setStatusMessage(res.message);
-      setMode('reset');
+      setRecoveryNote('');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -117,58 +123,13 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     }
   };
 
-  const handleResendOtp = async () => {
-    if (!challengeToken || busy) return;
-    setBusy(true);
-    setError('');
+  const handleCopySupportEmail = async () => {
     try {
-      const res = await apiRequest<{
-        message: string;
-        challengeToken: string;
-        devPreviewCode?: string;
-      }>('/api/auth/resend-otp', {
-        method: 'POST',
-        body: { challengeToken },
-      });
-      setChallengeToken(res.challengeToken);
-      setDevPreviewCode(res.devPreviewCode || null);
-      setStatusMessage(res.message);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleReset = async (e: FormEvent) => {
-    e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
-    }
-    setBusy(true);
-    setError('');
-    try {
-      const res = await apiRequest<{ message: string }>('/api/auth/reset-password', {
-        method: 'POST',
-        body: {
-          challengeToken,
-          code: otpCode.trim(),
-          newPassword,
-        },
-      });
-      setStatusMessage(res.message);
-      setDevPreviewCode(null);
-      setPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setOtpCode('');
-      setMode('login');
-      onNavigate('/login');
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
+      await navigator.clipboard.writeText(supportEmail);
+      setCopiedEmail(true);
+      window.setTimeout(() => setCopiedEmail(false), 2000);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -269,31 +230,17 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                   {mode === 'login' && 'Log in to Nanogram'}
                   {mode === 'register' && 'Create your account'}
                   {mode === 'forgot' && 'Forgot password?'}
-                  {mode === 'reset' && 'Create new password'}
                 </h2>
                 <p className="text-xs sm:text-sm text-white/70 leading-relaxed">
                   {mode === 'login' && 'Choose Email, Username, or Phone below to sign in.'}
                   {mode === 'register' && 'Enter your phone number, username, email, and password — you’re all set.'}
-                  {mode === 'forgot' && 'Enter your registered email and we’ll send a 6-digit reset code.'}
-                  {mode === 'reset' && `Verify the code sent to ${targetEmail} and choose a new password.`}
+                  {mode === 'forgot' && 'Contact the Nanogram administrator to receive a new temporary password.'}
                 </p>
               </div>
 
               {statusMessage && (
                 <div className="text-xs px-4 py-2.5 rounded-xl bg-emerald-500/20 border border-emerald-400/35 text-emerald-100">
                   {statusMessage}
-                </div>
-              )}
-
-              {devPreviewCode && mode === 'reset' && (
-                <div className="text-xs px-4 py-3 rounded-xl bg-amber-400/18 border border-amber-300/35 text-amber-100 space-y-1">
-                  <div className="font-semibold">Console Mode (SMTP not configured)</div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-amber-100/80">Your 6-digit reset code:</span>
-                    <span className="font-mono-num text-lg font-bold tracking-[0.2em] text-white">
-                      {devPreviewCode}
-                    </span>
-                  </div>
                 </div>
               )}
 
@@ -528,30 +475,93 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                 </form>
               )}
 
-              {/* FORGOT PASSWORD */}
+              {/* FORGOT PASSWORD — Contact Administrator */}
               {mode === 'forgot' && (
-                <form onSubmit={handleForgot} className="space-y-4">
-                  <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                      <Mail className="w-4 h-4 text-sky-300" />
-                      Registered Email
-                    </label>
-                    <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@example.com"
-                      className="w-full px-4 py-3 rounded-xl ng-glass-input text-sm outline-none min-h-[46px]"
-                    />
+                <div className="space-y-4">
+                  <div className="rounded-2xl bg-white/10 border border-white/20 p-4 space-y-3 text-white">
+                    <div className="flex items-start gap-2.5">
+                      <Mail className="w-5 h-5 text-sky-300 shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-xs font-semibold text-white">
+                          Email the administrator for password recovery
+                        </div>
+                        <p className="text-xs text-white/75 leading-relaxed">
+                          Send an email from your registered address so the admin can verify your account and send you a new temporary password.
+                        </p>
+                        <div className="text-sm font-mono-num font-semibold text-sky-200 break-all pt-0.5">
+                          {supportEmail}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={handleCopySupportEmail}
+                        className="py-2 px-3 rounded-xl bg-white/12 border border-white/20 text-xs font-semibold text-white flex items-center justify-center gap-1.5 hover:bg-white/20 min-h-[38px]"
+                      >
+                        {copiedEmail ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                        {copiedEmail ? 'Copied!' : 'Copy email'}
+                      </button>
+                      <a
+                        href={`mailto:${supportEmail}?subject=${encodeURIComponent('Nanogram Password Reset Request')}&body=${encodeURIComponent('Hi Arnold,\n\nPlease help me reset my Nanogram password.\nMy username or phone number is: ')}`}
+                        className="py-2 px-3 rounded-xl bg-[#0095f6] text-xs font-semibold text-white flex items-center justify-center gap-1.5 hover:bg-[#1aa1ff] min-h-[38px]"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Send email
+                      </a>
+                    </div>
                   </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full py-3 rounded-xl text-sm font-semibold ng-glass-btn disabled:opacity-50 min-h-[48px]"
-                  >
-                    {busy ? 'Sending code...' : 'Send reset code'}
-                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1 bg-white/15" />
+                    <span className="text-[11px] font-medium text-white/55">OR REQUEST IN-APP</span>
+                    <div className="h-px flex-1 bg-white/15" />
+                  </div>
+
+                  <form onSubmit={handleRequestReset} className="space-y-3">
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-white/80">Your Email</label>
+                      <input
+                        type="email"
+                        required
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="you@example.com"
+                        className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-white/80">Username or Phone Number</label>
+                      <input
+                        type="text"
+                        required
+                        value={recoveryIdentifier}
+                        onChange={(e) => setRecoveryIdentifier(e.target.value)}
+                        placeholder="alex.rivera or +254..."
+                        className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-white/80">Short note (optional)</label>
+                      <input
+                        type="text"
+                        maxLength={300}
+                        value={recoveryNote}
+                        onChange={(e) => setRecoveryNote(e.target.value)}
+                        placeholder="Any detail to confirm it's you"
+                        className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="w-full py-3 rounded-xl text-sm font-semibold ng-glass-btn disabled:opacity-50 min-h-[46px]"
+                    >
+                      {busy ? 'Sending request...' : 'Send reset request to admin'}
+                    </button>
+                  </form>
+
                   <button
                     type="button"
                     onClick={() => switchMode('login', '/login')}
@@ -560,77 +570,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                     <ArrowLeft className="w-3.5 h-3.5" />
                     Back to log in
                   </button>
-                </form>
-              )}
-
-              {/* RESET PASSWORD */}
-              {mode === 'reset' && (
-                <form onSubmit={handleReset} className="space-y-3.5">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
-                      <KeyRound className="w-4 h-4 text-sky-300" />
-                      6-Digit Reset Code
-                    </label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      required
-                      maxLength={6}
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                      placeholder="000000"
-                      className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-center font-mono-num text-xl tracking-[0.4em] outline-none min-h-[50px]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-white/80">New Password</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="At least 6 characters"
-                      className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-white/80">Confirm Password</label>
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={confirmPassword}
-                      onChange={(e) => setConfirmPassword(e.target.value)}
-                      placeholder="Repeat new password"
-                      className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="w-full py-3 rounded-xl text-sm font-semibold ng-glass-btn disabled:opacity-50 min-h-[48px]"
-                  >
-                    {busy ? 'Updating...' : 'Reset password'}
-                  </button>
-                  <div className="flex items-center justify-between text-xs pt-1">
-                    <button
-                      type="button"
-                      onClick={() => switchMode('login', '/login')}
-                      className="text-white/70 hover:text-white"
-                    >
-                      Back to log in
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleResendOtp}
-                      className="flex items-center gap-1 font-semibold text-white hover:underline"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Resend code
-                    </button>
-                  </div>
-                </form>
+                </div>
               )}
             </div>
           </div>

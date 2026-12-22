@@ -11,6 +11,10 @@ services:
         value: production
       - key: DATABASE_PATH
         value: data/nanogram.db
+      - key: UPLOADS_DIR
+        value: uploads
+      - key: SUPPORT_EMAIL
+        value: arnoldkipruto193@gmail.com
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT
@@ -34,4 +38,4 @@ services:
       - key: VAPID_PRIVATE_KEY
         sync: false
       - key: VAPID_SUBJECT
-        value: mailto:support@nanogram.app
+        value: mailto:arnoldkipruto193@gmail.com

@@ -3,14 +3,22 @@ import {
   Activity,
   BadgeCheck,
   Ban,
+  Check,
   CheckCircle2,
+  Copy,
+  Database,
+  Download,
   KeyRound,
   LogOut,
+  Mail,
+  RefreshCw,
   Search,
   Shield,
   Trash2,
+  Upload,
   Users,
   Video,
+  X,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
@@ -28,6 +36,30 @@ interface AdminStats {
   activeChronicles: number;
   totalMessages: number;
   totalLogs: number;
+  pendingResets?: number;
+}
+
+interface AdminStorageInfo {
+  dbPath: string;
+  uploadsPath: string;
+  isCustomPersistentPath: boolean;
+}
+
+interface AdminPasswordRequest {
+  id: number;
+  userId: number | null;
+  contactEmail: string;
+  identifier: string;
+  note: string;
+  status: 'pending' | 'resolved';
+  createdAt: number;
+  resolvedAt: number | null;
+  matchedUser: {
+    id: number;
+    username: string;
+    displayName: string;
+    email: string;
+  } | null;
 }
 
 interface AdminContentPost {
@@ -68,10 +100,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [authBusy, setAuthBusy] = useState(false);
 
   // Dashboard state
-  const [tab, setTab] = useState<'overview' | 'users' | 'content' | 'logs'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'resets' | 'content' | 'backup' | 'logs'>('overview');
   const [stats, setStats] = useState<AdminStats | null>(null);
+  const [storageInfo, setStorageInfo] = useState<AdminStorageInfo | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<{ id: number; username: string } | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
+  const [resetRequests, setResetRequests] = useState<AdminPasswordRequest[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -81,6 +115,18 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [logs, setLogs] = useState<AdminLogRow[]>([]);
   const [logCategory, setLogCategory] = useState('all');
   const [logLevel, setLogLevel] = useState('all');
+
+  // Password reset modal state
+  const [resetModalTarget, setResetModalTarget] = useState<{ id: number; username: string; email: string } | null>(null);
+  const [customResetPassword, setCustomResetPassword] = useState('');
+  const [resetBusy, setResetBusy] = useState(false);
+  const [issuedReset, setIssuedReset] = useState<{ username: string; email: string; temporaryPassword: string } | null>(null);
+  const [copiedTempPassword, setCopiedTempPassword] = useState(false);
+
+  // Backup / Restore state
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     apiRequest<{ setupRequired: boolean }>('/api/admin/status')
@@ -93,15 +139,17 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const loadDashboard = useCallback(async () => {
     if (!getAdminToken()) return;
     try {
-      const [overviewRes, usersRes, contentRes, logsRes] = await Promise.all([
+      const [overviewRes, usersRes, resetsRes, contentRes, logsRes] = await Promise.all([
         apiRequest<{
           stats: AdminStats;
           smtpConfigured: boolean;
+          storageInfo?: AdminStorageInfo;
           currentAdmin?: { id: number; username: string };
         }>('/api/admin/overview', {
           useAdminToken: true,
         }),
         apiRequest<{ users: AdminUserRow[] }>('/api/admin/users', { useAdminToken: true }),
+        apiRequest<{ requests: AdminPasswordRequest[] }>('/api/admin/password-requests', { useAdminToken: true }),
         apiRequest<{ posts: AdminContentPost[]; chronicles: AdminChronicle[] }>(
           '/api/admin/content',
           { useAdminToken: true }
@@ -113,8 +161,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       ]);
       setStats(overviewRes.stats);
       setSmtpConfigured(overviewRes.smtpConfigured);
+      if (overviewRes.storageInfo) setStorageInfo(overviewRes.storageInfo);
       if (overviewRes.currentAdmin) setCurrentAdmin(overviewRes.currentAdmin);
       setUsers(usersRes.users);
+      setResetRequests(resetsRes.requests);
       setPosts(contentRes.posts);
       setChronicles(contentRes.chronicles);
       setLogs(logsRes.logs);
@@ -123,6 +173,120 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       setAuthed(false);
     }
   }, [logCategory, logLevel]);
+
+  const openResetModal = (target: { id: number; username: string; email: string }) => {
+    setResetModalTarget(target);
+    setCustomResetPassword('');
+    setIssuedReset(null);
+    setCopiedTempPassword(false);
+  };
+
+  const handleIssueTempPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!resetModalTarget || resetBusy) return;
+    setResetBusy(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        username: string;
+        email: string;
+        temporaryPassword: string;
+      }>(`/api/admin/users/${resetModalTarget.id}/reset-password`, {
+        method: 'POST',
+        useAdminToken: true,
+        body: customResetPassword.trim() ? { customPassword: customResetPassword.trim() } : {},
+      });
+      setIssuedReset({
+        username: res.username,
+        email: res.email,
+        temporaryPassword: res.temporaryPassword,
+      });
+      setCustomResetPassword('');
+      await loadDashboard();
+    } catch (err) {
+      showNotice('error', (err as Error).message);
+      setResetModalTarget(null);
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const handleCopyTempPassword = async () => {
+    if (!issuedReset) return;
+    try {
+      await navigator.clipboard.writeText(issuedReset.temporaryPassword);
+      setCopiedTempPassword(true);
+      window.setTimeout(() => setCopiedTempPassword(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleResolveResetRequest = async (id: number) => {
+    try {
+      await apiRequest(`/api/admin/password-requests/${id}/resolve`, {
+        method: 'PATCH',
+        useAdminToken: true,
+      });
+      await loadDashboard();
+    } catch (err) {
+      showNotice('error', (err as Error).message);
+    }
+  };
+
+  const handleDownloadBackup = async () => {
+    const token = getAdminToken();
+    if (!token || backupBusy) return;
+    setBackupBusy(true);
+    setBackupNotice(null);
+    try {
+      const res = await fetch('/api/admin/backup', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('Could not export backup.');
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nanogram-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBackupNotice({ type: 'ok', text: 'Backup downloaded. Keep this file safe before updating or redeploying.' });
+    } catch (err) {
+      setBackupNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreFile = async (file: File | null) => {
+    if (!file || restoreBusy) return;
+    setRestoreBusy(true);
+    setBackupNotice(null);
+    try {
+      const text = await file.text();
+      const payload = JSON.parse(text);
+      const res = await apiRequest<{
+        ok: boolean;
+        restored: { users: number; posts: number; chronicles: number; messages: number };
+      }>('/api/admin/restore', {
+        method: 'POST',
+        useAdminToken: true,
+        body: payload,
+      });
+      setBackupNotice({
+        type: 'ok',
+        text: `Restored ${res.restored.users} account(s), ${res.restored.posts} post(s), ${res.restored.chronicles} chronicle(s), and ${res.restored.messages} message(s).`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      setBackupNotice({ type: 'error', text: (err as Error).message || 'Invalid backup file.' });
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (authed) {
@@ -424,10 +588,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
           <nav className="flex lg:flex-col gap-1 overflow-x-auto no-scrollbar">
             {[
-              { id: 'overview' as const, label: 'Overview', icon: Shield },
-              { id: 'users' as const, label: 'Users', icon: Users },
-              { id: 'content' as const, label: 'Moderation', icon: Video },
-              { id: 'logs' as const, label: 'Activity Logs', icon: Activity },
+              { id: 'overview' as const, label: 'Overview', icon: Shield, badge: 0 },
+              { id: 'users' as const, label: 'Users', icon: Users, badge: 0 },
+              { id: 'resets' as const, label: 'Reset Requests', icon: Mail, badge: stats?.pendingResets || 0 },
+              { id: 'content' as const, label: 'Moderation', icon: Video, badge: 0 },
+              { id: 'backup' as const, label: 'Backup & Restore', icon: Database, badge: 0 },
+              { id: 'logs' as const, label: 'Activity Logs', icon: Activity, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
               const active = tab === item.id;
@@ -436,15 +602,25 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0"
+                  className="flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-sm font-medium whitespace-nowrap shrink-0"
                   style={{
                     backgroundColor: active ? 'var(--ng-accent-soft)' : 'transparent',
                     color: 'var(--ng-text)',
                     fontWeight: active ? 700 : 500,
                   }}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-2.5">
+                    <Icon className="w-4 h-4" />
+                    <span>{item.label}</span>
+                  </span>
+                  {item.badge > 0 && (
+                    <span
+                      className="text-[11px] font-mono-num font-bold px-1.5 py-0.5 rounded-full text-white"
+                      style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -614,6 +790,20 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                               {u.hasBadge ? 'Remove Badge' : 'Give Badge'}
                             </button>
 
+
+                            {!isSelf && (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => openResetModal({ id: u.id, username: u.username, email: u.email })}
+                                title="Generate a new temporary password for this user"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border ng-border text-xs font-semibold disabled:opacity-45 whitespace-nowrap"
+                                style={{ color: 'var(--ng-brand-blue)' }}
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                Reset Password
+                              </button>
+                            )}
 
                             <button
                               type="button"
@@ -842,7 +1032,285 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </div>
           </div>
         )}
+
+        {tab === 'resets' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Password Reset Requests</h1>
+              <p className="text-sm ng-muted">
+                For user safety, existing passwords are encrypted and never readable. Generate a one-time temporary password to email back to any verified user.
+              </p>
+            </div>
+
+            <div className="ng-surface border rounded-2xl overflow-hidden divide-y" style={{ borderColor: 'var(--ng-border)' }}>
+              {resetRequests.length === 0 ? (
+                <div className="p-10 text-center text-sm ng-muted">
+                  No password reset requests yet.
+                </div>
+              ) : (
+                resetRequests.map((reqItem) => (
+                  <div key={reqItem.id} className="p-4 flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm font-semibold">{reqItem.contactEmail}</span>
+                        <span
+                          className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                          style={{
+                            backgroundColor: reqItem.status === 'pending' ? 'var(--ng-warn-bg)' : 'var(--ng-ok-bg)',
+                            color: reqItem.status === 'pending' ? 'var(--ng-warn)' : 'var(--ng-ok)',
+                          }}
+                        >
+                          {reqItem.status === 'pending' ? 'Pending' : 'Resolved'}
+                        </span>
+                      </div>
+                      <div className="text-xs ng-muted">
+                        Entered identifier: <span className="font-mono-num">{reqItem.identifier}</span>
+                        {reqItem.matchedUser ? ` · Matched account: @${reqItem.matchedUser.username}` : ' · No matching account found'}
+                      </div>
+                      {reqItem.note && <p className="text-xs ng-muted">Note: {reqItem.note}</p>}
+                      <div className="text-[11px] ng-muted font-mono-num">
+                        {formatExactTimestamp(reqItem.createdAt)}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {reqItem.matchedUser && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openResetModal({
+                              id: reqItem.matchedUser!.id,
+                              username: reqItem.matchedUser!.username,
+                              email: reqItem.contactEmail || reqItem.matchedUser!.email,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold ng-btn-primary"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          Reset Password
+                        </button>
+                      )}
+                      <a
+                        href={`mailto:${reqItem.contactEmail}?subject=${encodeURIComponent('Your Nanogram Password Help')}`}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        Email
+                      </a>
+                      {reqItem.status === 'pending' && (
+                        <button
+                          type="button"
+                          onClick={() => handleResolveResetRequest(reqItem.id)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold ng-muted"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Mark Resolved
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'backup' && (
+          <div className="space-y-5">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Account Backup & Persistence</h1>
+              <p className="text-sm ng-muted">
+                Protect member accounts, verified badges, posts, chronicles, comments, and messages across app updates and redeploys.
+              </p>
+            </div>
+
+            {storageInfo && (
+              <div
+                className="rounded-2xl border p-4 space-y-1.5 text-sm"
+                style={{
+                  borderColor: 'var(--ng-border)',
+                  backgroundColor: storageInfo.isCustomPersistentPath ? 'var(--ng-ok-bg)' : 'var(--ng-warn-bg)',
+                  color: storageInfo.isCustomPersistentPath ? 'var(--ng-ok)' : 'var(--ng-warn)',
+                }}
+              >
+                <div className="font-bold">
+                  {storageInfo.isCustomPersistentPath
+                    ? 'Persistent disk path detected'
+                    : 'Temporary container storage active'}
+                </div>
+                <p className="text-xs leading-relaxed">
+                  {storageInfo.isCustomPersistentPath
+                    ? 'Your database and uploads are stored outside the app build folder so updates keep accounts safe.'
+                    : 'On free hosting tiers (like Render Free), every redeploy wipes the local disk. Download a backup below before updating—and restore it right after—or attach a Persistent Disk mounted at /var/data with DATABASE_PATH=/var/data/nanogram.db and UPLOADS_DIR=/var/data/uploads.'}
+                </p>
+              </div>
+            )}
+
+            {backupNotice && (
+              <div
+                className="text-xs font-medium px-4 py-2.5 rounded-xl border ng-border"
+                style={{
+                  backgroundColor: backupNotice.type === 'error' ? 'var(--ng-danger-bg)' : 'var(--ng-ok-bg)',
+                  color: backupNotice.type === 'error' ? 'var(--ng-danger)' : 'var(--ng-ok)',
+                }}
+              >
+                {backupNotice.text}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="ng-surface border rounded-2xl p-5 space-y-3">
+                <div className="flex items-center gap-2 font-semibold">
+                  <Download className="w-4 h-4" />
+                  Export Backup
+                </div>
+                <p className="text-xs ng-muted leading-relaxed">
+                  Saves all user accounts (including their encrypted login hashes and verified badges), posts, chronicles, comments, reactions, messages, and reset requests to a JSON file.
+                </p>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={handleDownloadBackup}
+                  className="w-full py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50 min-h-[44px]"
+                >
+                  {backupBusy ? 'Preparing backup...' : 'Download Backup (.json)'}
+                </button>
+              </div>
+
+              <div className="ng-surface border rounded-2xl p-5 space-y-3">
+                <div className="flex items-center gap-2 font-semibold">
+                  <Upload className="w-4 h-4" />
+                  Restore Backup
+                </div>
+                <p className="text-xs ng-muted leading-relaxed">
+                  Upload a previously downloaded Nanogram backup file to restore missing accounts and content safely without overwriting your owner admin login.
+                </p>
+                <label className="w-full py-2.5 rounded-xl border ng-border text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer hover:opacity-80 min-h-[44px]">
+                  <Upload className="w-4 h-4" />
+                  <span>{restoreBusy ? 'Restoring...' : 'Choose Backup File (.json)'}</span>
+                  <input
+                    type="file"
+                    accept="application/json,.json"
+                    disabled={restoreBusy}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0] || null;
+                      e.target.value = '';
+                      handleRestoreFile(f);
+                    }}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
       </main>
+
+      {/* One-time Temporary Password Reset Modal */}
+      {resetModalTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setResetModalTarget(null)}
+        >
+          <div
+            className="w-full max-w-md ng-surface border rounded-3xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold">
+                  Reset Password for @{resetModalTarget.username}
+                </h2>
+                <p className="text-xs ng-muted mt-0.5">
+                  Existing passwords stay encrypted and unreadable. This sets a new temporary password and signs out old sessions.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetModalTarget(null)}
+                aria-label="Close reset dialog"
+                className="p-1.5 rounded-lg ng-muted hover:opacity-80"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!issuedReset ? (
+              <form onSubmit={handleIssueTempPassword} className="space-y-4">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold ng-muted">
+                    Optional custom temporary password (leave blank to auto-generate)
+                  </label>
+                  <input
+                    type="text"
+                    minLength={6}
+                    maxLength={128}
+                    value={customResetPassword}
+                    onChange={(e) => setCustomResetPassword(e.target.value)}
+                    placeholder="Leave blank for a strong random password"
+                    className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResetModalTarget(null)}
+                    className="px-4 py-2.5 rounded-xl border ng-border text-xs font-semibold ng-muted"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={resetBusy}
+                    className="px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50"
+                  >
+                    {resetBusy ? 'Resetting...' : 'Generate Temporary Password'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="rounded-2xl border ng-border ng-surface-alt p-4 space-y-2">
+                  <div className="text-xs ng-muted">
+                    Temporary password (shown once — copy it now):
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono-num text-lg font-bold tracking-wider select-all">
+                      {issuedReset.temporaryPassword}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCopyTempPassword}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold shrink-0"
+                    >
+                      {copiedTempPassword ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedTempPassword ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2">
+                  <a
+                    href={`mailto:${issuedReset.email}?subject=${encodeURIComponent('Your new Nanogram temporary password')}&body=${encodeURIComponent(`Hi @${issuedReset.username},\n\nYour Nanogram password has been reset.\nYour temporary password is: ${issuedReset.temporaryPassword}\n\nPlease sign in and update your password from Settings right away.\n\n— Arnold, Nanogram`)}`}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    Email @{issuedReset.username}
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setResetModalTarget(null)}
+                    className="px-4 py-2.5 rounded-xl border ng-border text-xs font-semibold"
+                  >
+                    Done
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

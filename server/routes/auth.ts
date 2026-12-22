@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { ENV_ADMIN, OTP_TTL_MS, SESSION_TTL_MS } from '../config.ts';
+import { ENV_ADMIN, OTP_TTL_MS, SESSION_TTL_MS, SUPPORT_EMAIL } from '../config.ts';
 import { getDb } from '../db.ts';
 import { sendOtpEmail, type OtpPurpose } from '../email.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
+import { createAndPushNotification } from '../notifications.ts';
 import {
   generateChallengeToken,
   generateOtpCode,
@@ -407,86 +408,112 @@ router.post('/resend-otp', async (req, res) => {
   });
 });
 
-// POST /api/auth/forgot-password
-router.post('/forgot-password', async (req, res) => {
-  const parsed = forgotSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Enter a valid email address.' });
-    return;
-  }
-
-  const ip = getClientIp(req);
-  const email = parsed.data.email.trim().toLowerCase();
-  const db = getDb();
-  const user = db.prepare('SELECT id, username, email, role, is_banned FROM users WHERE LOWER(email) = ?').get(email) as
-    | { id: number; username: string; email: string; role: string; is_banned: number }
-    | undefined;
-
-  if (!user || user.role === 'admin' || (ENV_ADMIN.email && email === ENV_ADMIN.email)) {
-    res.status(404).json({ error: 'No account found with that email address.' });
-    return;
-  }
-
-  if (user.is_banned === 1) {
-    res.status(403).json({ error: 'This account is currently restricted.' });
-    return;
-  }
-
-  const challenge = await issueOtpChallenge({
-    userId: user.id,
-    email: user.email,
-    username: user.username,
-    purpose: 'password_reset',
-    ipAddress: ip,
-  });
-
-  res.json({
-    email: user.email,
-    message: 'Reset code sent. Enter the 6-digit code and your new password.',
-    ...challenge,
-  });
+const resetRequestSchema = z.object({
+  contactEmail: z.string().trim().email('Enter a valid email address.').max(120),
+  identifier: z.string().trim().min(2, 'Enter your username, email, or phone number.').max(120),
+  note: z.string().trim().max(300).optional(),
 });
 
-// POST /api/auth/reset-password
-router.post('/reset-password', (req, res) => {
-  const parsed = resetPasswordSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check your code and new password.' });
-    return;
-  }
+const resetRequestCooldown = new Map<string, { count: number; resetAt: number }>();
 
+function allowResetRequest(ip: string): boolean {
+  const now = Date.now();
+  const entry = resetRequestCooldown.get(ip);
+  if (!entry || now >= entry.resetAt) {
+    resetRequestCooldown.set(ip, { count: 1, resetAt: now + 15 * 60 * 1000 });
+    return true;
+  }
+  if (entry.count >= 5) return false;
+  entry.count += 1;
+  return true;
+}
+
+// GET /api/auth/support-contact
+router.get('/support-contact', (_req, res) => {
+  res.json({ email: SUPPORT_EMAIL });
+});
+
+// POST /api/auth/request-password-reset (logs a request for the owner admin)
+router.post('/request-password-reset', (req, res) => {
   const ip = getClientIp(req);
-  const check = consumeOtpChallenge(parsed.data.challengeToken, parsed.data.code, 'password_reset');
-  if (!check.ok) {
-    recordActivityLog({
-      level: 'warning',
-      category: 'otp',
-      action: 'password_reset_otp_failed',
-      details: check.error,
-      ipAddress: ip,
+  if (!allowResetRequest(ip)) {
+    res.status(429).json({
+      error: `Too many requests. Please email ${SUPPORT_EMAIL} directly.`,
     });
-    res.status(400).json({ error: check.error });
     return;
   }
 
-  const db = getDb();
-  const newHash = hashPassword(parsed.data.newPassword);
-  db.prepare('UPDATE users SET password_hash = ?, is_verified = 1 WHERE id = ?').run(newHash, check.userId);
-  db.prepare('DELETE FROM sessions WHERE user_id = ?').run(check.userId);
+  const parsed = resetRequestSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check your details and try again.' });
+    return;
+  }
 
-  const user = db.prepare('SELECT username FROM users WHERE id = ?').get(check.userId) as { username: string };
+  const contactEmail = parsed.data.contactEmail.trim().toLowerCase();
+  const identifier = parsed.data.identifier.trim().toLowerCase();
+  const normalizedPhone = normalizePhone(identifier);
+  const note = (parsed.data.note || '').trim();
+  const db = getDb();
+
+  // Match non-admin account quietly (never reveal existence or touch admin account)
+  const user = db.prepare(`
+    SELECT id, username
+    FROM users
+    WHERE role = 'user'
+      AND (LOWER(email) = ? OR LOWER(username) = ? OR LOWER(email) = ? OR (phone_number != '' AND phone_number = ?))
+    LIMIT 1
+  `).get(identifier, identifier, contactEmail, normalizedPhone) as { id: number; username: string } | undefined;
+
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO password_reset_requests (user_id, contact_email, identifier, note, status, created_at)
+    VALUES (?, ?, ?, ?, 'pending', ?)
+  `).run(user?.id ?? null, contactEmail, parsed.data.identifier.trim(), note, now);
+
+  // Notify owner admin in-app if present
+  const adminRow = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id ASC LIMIT 1").get() as
+    | { id: number }
+    | undefined;
+  if (adminRow) {
+    createAndPushNotification({
+      recipientId: adminRow.id,
+      type: 'admin',
+      title: 'New password reset request',
+      body: `Contact: ${contactEmail}`,
+      targetUrl: '/notifications',
+    });
+  }
 
   recordActivityLog({
     level: 'info',
     category: 'auth',
-    action: 'password_reset',
-    actorUsername: user.username,
-    targetLabel: check.email,
-    details: 'Password changed via 6-digit reset code.',
+    action: 'password_reset_requested',
+    actorUsername: user?.username || 'guest',
+    targetLabel: contactEmail,
+    details: 'Submitted password recovery request for administrator review.',
     ipAddress: ip,
   });
 
-  res.json({ message: 'Your password has been updated. You can now sign in.' });
+  res.status(201).json({
+    message: `Request sent! For a new temporary password, please also email ${SUPPORT_EMAIL} from your registered address.`,
+    supportEmail: SUPPORT_EMAIL,
+  });
+});
+
+// POST /api/auth/forgot-password (disabled self-service OTP; directed to owner email)
+router.post('/forgot-password', (_req, res) => {
+  res.status(410).json({
+    error: `Password resets are handled by the administrator. Please contact ${SUPPORT_EMAIL}.`,
+    supportEmail: SUPPORT_EMAIL,
+  });
+});
+
+// POST /api/auth/reset-password (disabled self-service OTP; directed to owner email)
+router.post('/reset-password', (_req, res) => {
+  res.status(410).json({
+    error: `Password resets are handled by the administrator. Please contact ${SUPPORT_EMAIL}.`,
+    supportEmail: SUPPORT_EMAIL,
+  });
 });
 
 // GET /api/auth/me
