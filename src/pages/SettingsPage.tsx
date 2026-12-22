@@ -4,12 +4,16 @@ import {
   Bell,
   Camera,
   Check,
+  Code2,
+  GraduationCap,
+  Info,
   KeyRound,
   Lock,
   LogOut,
   Moon,
   Shield,
   Smartphone,
+  Sparkles,
   Sun,
   User,
 } from 'lucide-react';
@@ -26,7 +30,14 @@ import {
   type PushClientStatus,
 } from '../lib/push';
 
-type SettingsSection = 'appearance' | 'notifications' | 'profile' | 'account' | 'security' | 'privacy';
+type SettingsSection =
+  | 'appearance'
+  | 'notifications'
+  | 'profile'
+  | 'account'
+  | 'security'
+  | 'privacy'
+  | 'about';
 
 interface SettingsPageProps {
   onNavigate: (path: string) => void;
@@ -245,6 +256,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
     { id: 'account', label: 'Account info', icon: Shield },
     { id: 'security', label: 'Password', icon: KeyRound },
     { id: 'privacy', label: 'Privacy', icon: Lock },
+    { id: 'about', label: 'App info', icon: Info },
   ];
 
   return (
@@ -262,7 +274,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
           <div>
             <h1 className="font-display text-2xl font-bold tracking-tight">Settings</h1>
             <p className="text-xs sm:text-sm ng-muted">
-              Manage appearance, profile, contact info, password, and privacy.
+              Manage appearance, notifications, profile, privacy, and app info.
             </p>
           </div>
         </div>
@@ -773,6 +785,124 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
                       }`}
                     />
                   </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* APP INFO, OWNER & VISION */}
+          {section === 'about' && (
+            <div className="space-y-6">
+              {/* App Identity Header */}
+              <div className="flex items-center gap-4">
+                <span className="w-14 h-14 rounded-2xl ng-ring-gradient flex items-center justify-center font-display text-2xl font-bold text-white shrink-0 shadow-sm">
+                  N
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-2.5 flex-wrap">
+                    <h2 className="font-display text-xl font-bold tracking-tight">Nanogram</h2>
+                    <span className="text-xs font-mono-num ng-muted">v1.0.0</span>
+                  </div>
+                  <p className="text-xs sm:text-sm ng-muted mt-0.5 leading-relaxed">
+                    A fast, modern social space built for sharing Chronicles, Insights, moments, and real-time conversations.
+                  </p>
+                </div>
+              </div>
+
+              {/* Owner Information */}
+              <div className="p-5 rounded-2xl border ng-border ng-surface-alt space-y-4">
+                <div className="text-xs font-semibold ng-muted">Owner & Builder</div>
+
+                <div className="flex items-center gap-3.5">
+                  <div className="w-12 h-12 rounded-full ng-ring-gradient flex items-center justify-center text-white font-display text-base font-bold shrink-0">
+                    AC
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-display text-base font-bold truncate">Arnold Chirchir</div>
+                    <div className="text-xs ng-muted">Founder & Owner of Nanogram</div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="flex items-start gap-2.5">
+                    <GraduationCap className="w-4 h-4 ng-muted shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-semibold">Seretut Secondary School</div>
+                      <div className="text-[11px] ng-muted">Student</div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-start gap-2.5">
+                    <Code2 className="w-4 h-4 ng-muted shrink-0 mt-0.5" />
+                    <div>
+                      <div className="text-xs font-semibold">Software Engineer in Progress</div>
+                      <div className="text-[11px] ng-muted">Learning, building & shipping real apps</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Vision */}
+              <div className="space-y-3">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+                  <h3 className="font-display text-base font-bold">Our Vision</h3>
+                </div>
+                <p className="text-sm ng-muted leading-relaxed">
+                  To grow Nanogram into a welcoming, fast, and expressive social platform where friends, students, and creators connect genuinely—built step by step with clean design and reliable engineering.
+                </p>
+                <div className="divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
+                  {[
+                    {
+                      title: 'Authentic Connections',
+                      desc: 'Bring people closer through 24-hour Chronicles, short-form Insights, Nantag following, and direct messaging.',
+                    },
+                    {
+                      title: 'Built to Be Fast & Installable',
+                      desc: 'Deliver a smooth app experience on both phones and desktops with instant push notifications.',
+                    },
+                    {
+                      title: 'Crafted Through Continuous Learning',
+                      desc: 'Evolve Nanogram with new ideas, stronger security, and thoughtful improvements as a growing software engineer.',
+                    },
+                  ].map((item) => (
+                    <div key={item.title} className="py-3 space-y-0.5">
+                      <div className="font-semibold text-sm" style={{ color: 'var(--ng-text)' }}>
+                        {item.title}
+                      </div>
+                      <p className="ng-muted leading-relaxed">{item.desc}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* App Summary Metadata */}
+              <div className="pt-4 border-t ng-border divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <span className="ng-muted">App name</span>
+                  <span className="font-semibold">Nanogram</span>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <span className="ng-muted">Owner</span>
+                  <span className="font-semibold">Arnold Chirchir</span>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <span className="ng-muted">School</span>
+                  <span className="font-semibold">Seretut Secondary School</span>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <span className="ng-muted">Role</span>
+                  <span className="font-semibold">Software Engineer in Progress</span>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <span className="ng-muted">Version</span>
+                  <span className="font-mono-num font-semibold">1.0.0</span>
+                </div>
+                <div className="py-2.5 flex items-center justify-between gap-4">
+                  <span className="ng-muted">Core features</span>
+                  <span className="font-semibold text-right">
+                    Chronicles · Insights · Nantag · DMs · Push Alerts
+                  </span>
                 </div>
               </div>
             </div>

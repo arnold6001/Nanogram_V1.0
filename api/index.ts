@@ -1,15 +1,18 @@
 import express from 'express';
 import multer from 'multer';
-import { UPLOADS_DIR, ensureDirectories } from '../server/config';
-import { getDb } from '../server/db';
-import { recordActivityLog } from '../server/logger';
-import adminRoutes from '../server/routes/admin';
-import authRoutes from '../server/routes/auth';
-import messageRoutes from '../server/routes/messages';
-import socialRoutes from '../server/routes/social';
+import { UPLOADS_DIR, ensureDirectories } from '../server/config.ts';
+import { getDb } from '../server/db.ts';
+import { recordActivityLog } from '../server/logger.ts';
+import { ensureVapidConfigured } from '../server/notifications.ts';
+import adminRoutes from '../server/routes/admin.ts';
+import authRoutes from '../server/routes/auth.ts';
+import messageRoutes from '../server/routes/messages.ts';
+import notificationRoutes from '../server/routes/notifications.ts';
+import socialRoutes from '../server/routes/social.ts';
 
 ensureDirectories();
 getDb();
+ensureVapidConfigured();
 
 const app = express();
 app.set('trust proxy', 1);
@@ -37,6 +40,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api', socialRoutes);
 app.use('/api/messages', messageRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/admin', adminRoutes);
 
 app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

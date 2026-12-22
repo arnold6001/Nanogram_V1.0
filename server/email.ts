@@ -1,5 +1,5 @@
 import nodemailer, { type Transporter } from 'nodemailer';
-import { IS_SMTP_CONFIGURED, SMTP_CONFIG } from './config';
+import { IS_SMTP_CONFIGURED, SMTP_CONFIG } from './config.ts';
 
 export type OtpPurpose = 'register_verify' | 'login_2fa' | 'password_reset';
 

@@ -7,7 +7,7 @@ import {
   FALLBACK_BASE_DIR,
   HAS_ENV_ADMIN,
   ensureDirectories,
-} from './config';
+} from './config.ts';
 
 let dbInstance: Database.Database | null = null;
 let activeDbPath = DB_PATH;

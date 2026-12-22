@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { ENV_ADMIN, HAS_ENV_ADMIN, IS_SMTP_CONFIGURED, SESSION_TTL_MS } from '../config';
-import { getDb } from '../db';
-import { recordActivityLog } from '../logger';
-import { requireAdmin, type AuthedRequest } from '../middleware';
-import { createAndPushNotification } from '../notifications';
+import { ENV_ADMIN, HAS_ENV_ADMIN, IS_SMTP_CONFIGURED, SESSION_TTL_MS } from '../config.ts';
+import { getDb } from '../db.ts';
+import { recordActivityLog } from '../logger.ts';
+import { requireAdmin, type AuthedRequest } from '../middleware.ts';
+import { createAndPushNotification } from '../notifications.ts';
 import {
   constantTimeEqual,
   generateSessionToken,
@@ -13,7 +13,7 @@ import {
   hashToken,
   sanitizeUsername,
   verifyPassword,
-} from '../security';
+} from '../security.ts';
 
 const router = Router();
 

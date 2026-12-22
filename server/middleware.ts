@@ -1,6 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
-import { getDb } from './db';
-import { hashToken } from './security';
+import { getDb } from './db.ts';
+import { hashToken } from './security.ts';
 
 export interface AuthUser {
   id: number;

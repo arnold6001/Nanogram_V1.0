@@ -3,15 +3,15 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { PORT, ROOT_DIR, UPLOADS_DIR, ensureDirectories } from './server/config';
-import { getDb } from './server/db';
-import { recordActivityLog } from './server/logger';
-import adminRoutes from './server/routes/admin';
-import authRoutes from './server/routes/auth';
-import messageRoutes from './server/routes/messages';
-import notificationRoutes from './server/routes/notifications';
-import socialRoutes from './server/routes/social';
-import { ensureVapidConfigured } from './server/notifications';
+import { PORT, ROOT_DIR, UPLOADS_DIR, ensureDirectories } from './server/config.ts';
+import { getDb } from './server/db.ts';
+import { recordActivityLog } from './server/logger.ts';
+import adminRoutes from './server/routes/admin.ts';
+import authRoutes from './server/routes/auth.ts';
+import messageRoutes from './server/routes/messages.ts';
+import notificationRoutes from './server/routes/notifications.ts';
+import socialRoutes from './server/routes/social.ts';
+import { ensureVapidConfigured } from './server/notifications.ts';
 
 async function startServer() {
   ensureDirectories();

@@ -1,4 +1,4 @@
-import { getDb } from './db';
+import { getDb } from './db.ts';
 
 export type LogLevel = 'info' | 'warning' | 'error';
 

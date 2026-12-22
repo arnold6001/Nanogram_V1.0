@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import multer from 'multer';
 import path from 'path';
-import { UPLOAD_SUBDIRS, ensureDirectories } from './config';
+import { UPLOAD_SUBDIRS, ensureDirectories } from './config.ts';
 
 ensureDirectories();
 

@@ -1,11 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { CHRONICLE_TTL_MS } from '../config';
-import { getDb } from '../db';
-import { recordActivityLog } from '../logger';
-import { requireAuth, type AuthedRequest } from '../middleware';
-import { createAndPushNotification } from '../notifications';
-import { getClientIp } from '../security';
+import { CHRONICLE_TTL_MS } from '../config.ts';
+import { getDb } from '../db.ts';
+import { recordActivityLog } from '../logger.ts';
+import { requireAuth, type AuthedRequest } from '../middleware.ts';
+import { createAndPushNotification } from '../notifications.ts';
+import { getClientIp } from '../security.ts';
 import {
   getMediaKindFromMime,
   getPublicUploadUrl,
@@ -13,7 +13,7 @@ import {
   uploadChronicleMedia,
   uploadInsightMedia,
   uploadPostMedia,
-} from '../uploads';
+} from '../uploads.ts';
 
 const router = Router();
 

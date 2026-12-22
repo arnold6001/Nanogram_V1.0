@@ -1,5 +1,5 @@
 import * as webpushNs from 'web-push';
-import { getDb } from './db';
+import { getDb } from './db.ts';
 
 const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 

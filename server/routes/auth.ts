@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { OTP_TTL_MS, SESSION_TTL_MS } from '../config';
-import { getDb } from '../db';
-import { sendOtpEmail, type OtpPurpose } from '../email';
-import { recordActivityLog } from '../logger';
-import { requireAuth, type AuthedRequest } from '../middleware';
+import { OTP_TTL_MS, SESSION_TTL_MS } from '../config.ts';
+import { getDb } from '../db.ts';
+import { sendOtpEmail, type OtpPurpose } from '../email.ts';
+import { recordActivityLog } from '../logger.ts';
+import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import {
   generateChallengeToken,
   generateOtpCode,
@@ -14,7 +14,7 @@ import {
   hashToken,
   sanitizeUsername,
   verifyPassword,
-} from '../security';
+} from '../security.ts';
 
 const router = Router();
 

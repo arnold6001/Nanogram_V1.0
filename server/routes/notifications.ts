@@ -1,13 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getDb } from '../db';
-import { recordActivityLog } from '../logger';
-import { requireAuth, type AuthedRequest } from '../middleware';
+import { getDb } from '../db.ts';
+import { recordActivityLog } from '../logger.ts';
+import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import {
   dispatchWebPush,
   getPublicVapidKey,
-} from '../notifications';
-import { getClientIp } from '../security';
+} from '../notifications.ts';
+import { getClientIp } from '../security.ts';
 
 const router = Router();
 

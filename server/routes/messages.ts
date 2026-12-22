@@ -1,10 +1,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { getDb } from '../db';
-import { recordActivityLog } from '../logger';
-import { requireAuth, type AuthedRequest } from '../middleware';
-import { createAndPushNotification } from '../notifications';
-import { getClientIp } from '../security';
+import { getDb } from '../db.ts';
+import { recordActivityLog } from '../logger.ts';
+import { requireAuth, type AuthedRequest } from '../middleware.ts';
+import { createAndPushNotification } from '../notifications.ts';
+import { getClientIp } from '../security.ts';
 
 const router = Router();
 
