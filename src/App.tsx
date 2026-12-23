@@ -123,7 +123,7 @@ function NanogramRouter() {
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [user, pathname]);
+  }, [user, pathname, refreshKey]);
 
   // Auto-dismiss live in-app toast
   useEffect(() => {
@@ -174,6 +174,7 @@ function NanogramRouter() {
   let content = (
     <FeedPage
       refreshKey={refreshKey}
+      onRefresh={() => setRefreshKey((k) => k + 1)}
       onNavigate={navigate}
       onOpenCreate={(mode) => setCreateMode(mode)}
     />

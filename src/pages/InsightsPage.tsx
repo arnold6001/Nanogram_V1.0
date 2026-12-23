@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Bookmark, Clapperboard, Heart, MessageSquare, MoreHorizontal, Send, Volume2, VolumeX, X } from 'lucide-react';
+import { Bookmark, Clapperboard, Heart, MessageSquare, MoreHorizontal, RefreshCw, Send, Volume2, VolumeX, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
@@ -19,14 +19,16 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const { user } = useAuth();
   const [insights, setInsights] = useState<PostItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [sharePost, setSharePost] = useState<PostItem | null>(null);
   const [commentPost, setCommentPost] = useState<PostItem | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentBody, setCommentBody] = useState('');
   const [soundEnabledId, setSoundEnabledId] = useState<number | null>(null);
 
-  const loadInsights = useCallback(async () => {
-    setLoading(true);
+  const loadInsights = useCallback(async (isManual = false) => {
+    if (isManual) setRefreshing(true);
+    else setLoading(true);
     try {
       const res = await apiRequest<{ insights: PostItem[] }>('/api/insights');
       setInsights(res.insights);
@@ -34,11 +36,12 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
       // ignore
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => {
-    loadInsights();
+    void loadInsights(false);
   }, [loadInsights, refreshKey]);
 
   const handleLike = async (item: PostItem) => {
@@ -189,6 +192,16 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
             loop
             controls={item.mediaKind === 'video'}
           />
+
+          <button
+            type="button"
+            onClick={() => void loadInsights(true)}
+            disabled={refreshing}
+            aria-label="Refresh Insights"
+            className="absolute top-4 left-4 z-10 min-w-[44px] min-h-[44px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm disabled:opacity-60"
+          >
+            <RefreshCw className={`w-5 h-5 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
 
           {item.mediaKind === 'video' && (
             <button

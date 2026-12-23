@@ -150,6 +150,103 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudNotice, setCloudNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
+  // MEGA cloud media storage state (owner Admin Panel setup)
+  const [megaStatus, setMegaStatus] = useState<{
+    configured: boolean;
+    source: 'env' | 'admin' | 'none';
+    emailMasked: string;
+    folder: string;
+  } | null>(null);
+  const [megaEmail, setMegaEmail] = useState('');
+  const [megaPassword, setMegaPassword] = useState('');
+  const [megaFolder, setMegaFolder] = useState('Nanogram');
+  const [megaBusy, setMegaBusy] = useState(false);
+  const [megaNotice, setMegaNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadMegaStatus = useCallback(async () => {
+    try {
+      const status = await apiRequest<{
+        configured: boolean;
+        source: 'env' | 'admin' | 'none';
+        emailMasked: string;
+        folder: string;
+      }>('/api/admin/mega-status', { useAdminToken: true });
+      setMegaStatus(status);
+      if (status.folder) setMegaFolder(status.folder);
+    } catch {
+      // ignore if admin token not ready
+    }
+  }, []);
+
+  const handleSaveMegaConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setMegaBusy(true);
+    setMegaNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        status: {
+          configured: boolean;
+          source: 'env' | 'admin' | 'none';
+          emailMasked: string;
+          folder: string;
+        };
+      }>('/api/admin/mega-config', {
+        method: 'POST',
+        useAdminToken: true,
+        body: {
+          email: megaEmail.trim(),
+          password: megaPassword,
+          folder: megaFolder.trim() || 'Nanogram',
+        },
+      });
+      setMegaStatus(res.status);
+      setMegaPassword('');
+      setMegaNotice({
+        type: 'ok',
+        text: `Connected to MEGA (${res.status.emailMasked}) using folder "${res.status.folder}". New uploads will save directly to MEGA.`,
+      });
+    } catch (err) {
+      setMegaNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not connect to MEGA.',
+      });
+    } finally {
+      setMegaBusy(false);
+    }
+  };
+
+  const handleClearMegaConfig = async () => {
+    setMegaBusy(true);
+    setMegaNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        status: {
+          configured: boolean;
+          source: 'env' | 'admin' | 'none';
+          emailMasked: string;
+          folder: string;
+        };
+      }>('/api/admin/mega-config', {
+        method: 'DELETE',
+        useAdminToken: true,
+      });
+      setMegaStatus(res.status);
+      setMegaNotice({
+        type: 'ok',
+        text: 'Disconnected MEGA credentials saved in Admin Panel.',
+      });
+    } catch (err) {
+      setMegaNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not disconnect MEGA.',
+      });
+    } finally {
+      setMegaBusy(false);
+    }
+  };
+
   const loadCloudSnapshots = useCallback(async () => {
     if (!firebaseUser?.emailVerified) return;
     try {
@@ -161,10 +258,13 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   }, [firebaseUser?.emailVerified]);
 
   useEffect(() => {
-    if (tab === 'backup' && firebaseUser?.emailVerified) {
-      void loadCloudSnapshots();
+    if (tab === 'backup') {
+      void loadMegaStatus();
+      if (firebaseUser?.emailVerified) {
+        void loadCloudSnapshots();
+      }
     }
-  }, [tab, firebaseUser?.emailVerified, loadCloudSnapshots]);
+  }, [tab, firebaseUser?.emailVerified, loadCloudSnapshots, loadMegaStatus]);
 
   const handleSaveCloudSnapshot = async () => {
     if (!stats) return;
@@ -1429,6 +1529,109 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                     </div>
                   ))}
                 </div>
+              )}
+            </div>
+
+            <div className="ng-surface border rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Database className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+                    MEGA Cloud Media Storage
+                  </div>
+                  <p className="text-xs ng-muted">
+                    Store Chronicles, songs, posts, insights, avatars, and chat media in your MEGA drive without editing Render environment variables. Credentials are verified live and encrypted on the server.
+                  </p>
+                </div>
+
+                {megaStatus?.configured && megaStatus.source === 'admin' && (
+                  <button
+                    type="button"
+                    disabled={megaBusy}
+                    onClick={() => void handleClearMegaConfig()}
+                    className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold disabled:opacity-50 min-h-[38px]"
+                  >
+                    Disconnect MEGA
+                  </button>
+                )}
+              </div>
+
+              {megaStatus?.configured && (
+                <div
+                  className="text-xs font-medium px-3.5 py-2.5 rounded-xl border ng-border flex flex-wrap items-center justify-between gap-2"
+                  style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}
+                >
+                  <span>
+                    Connected to {megaStatus.emailMasked || 'MEGA'} · Folder: <strong>{megaStatus.folder}</strong>
+                  </span>
+                  <span className="opacity-80">
+                    {megaStatus.source === 'env' ? 'Configured via environment variable' : 'Saved securely in Admin Panel'}
+                  </span>
+                </div>
+              )}
+
+              {megaNotice && (
+                <div
+                  className="text-xs font-medium px-3.5 py-2 rounded-xl border ng-border"
+                  style={{
+                    backgroundColor: megaNotice.type === 'error' ? 'var(--ng-danger-bg)' : 'var(--ng-ok-bg)',
+                    color: megaNotice.type === 'error' ? 'var(--ng-danger)' : 'var(--ng-ok)',
+                  }}
+                >
+                  {megaNotice.text}
+                </div>
+              )}
+
+              {megaStatus?.source !== 'env' && (
+                <form onSubmit={(e) => void handleSaveMegaConfig(e)} className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold ng-muted">MEGA Email</label>
+                    <input
+                      type="email"
+                      required
+                      value={megaEmail}
+                      onChange={(e) => setMegaEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      autoComplete="off"
+                      className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold ng-muted">MEGA Password</label>
+                    <input
+                      type="password"
+                      required
+                      value={megaPassword}
+                      onChange={(e) => setMegaPassword(e.target.value)}
+                      placeholder="Enter MEGA password"
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold ng-muted">Folder Name</label>
+                    <input
+                      type="text"
+                      value={megaFolder}
+                      onChange={(e) => setMegaFolder(e.target.value)}
+                      placeholder="Nanogram"
+                      maxLength={40}
+                      className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                    />
+                  </div>
+                  <div className="md:col-span-3 flex items-center gap-3">
+                    <button
+                      type="submit"
+                      disabled={megaBusy}
+                      className="px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[40px]"
+                    >
+                      {megaBusy ? 'Verifying & saving...' : 'Connect & Save MEGA'}
+                    </button>
+                    <span className="text-[11px] ng-muted">
+                      Your password is never shown back or sent to visitors.
+                    </span>
+                  </div>
+                </form>
               )}
             </div>
           </div>

@@ -15,6 +15,7 @@ import { recordActivityLog } from '../logger.ts';
 import { requireAdmin, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
 import { syncPostHashtags } from '../social-data.ts';
+import { clearMegaAdminConfig, getMegaStatus, saveMegaAdminConfig } from '../megaStorage.ts';
 import {
   constantTimeEqual,
   generateSessionToken,
@@ -1330,6 +1331,57 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
       messages: restoredMessages,
     },
   });
+});
+
+const megaConfigSchema = z.object({
+  email: z.string().trim().email('Enter a valid MEGA email address.').max(120),
+  password: z.string().min(1, 'Enter your MEGA password.').max(200),
+  folder: z.string().trim().max(40).optional(),
+});
+
+// GET /api/admin/mega-status — Return masked MEGA cloud media storage status (never returns password)
+router.get('/mega-status', requireAdmin, (_req: AuthedRequest, res) => {
+  res.json(getMegaStatus());
+});
+
+// POST /api/admin/mega-config — Verify and save encrypted MEGA credentials for app media storage
+router.post('/mega-config', requireAdmin, async (req: AuthedRequest, res) => {
+  const parsed = megaConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid MEGA credentials.' });
+    return;
+  }
+
+  try {
+    const status = await saveMegaAdminConfig(parsed.data);
+    recordActivityLog({
+      level: 'info',
+      category: 'admin',
+      action: 'mega_storage_configured',
+      actorUsername: 'owner',
+      targetLabel: status.emailMasked,
+      details: `Connected MEGA cloud storage folder "${status.folder}".`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Could not sign in to MEGA.';
+    res.status(400).json({ error: `MEGA connection failed: ${message}` });
+  }
+});
+
+// DELETE /api/admin/mega-config — Disconnect admin-saved MEGA storage credentials
+router.delete('/mega-config', requireAdmin, (req: AuthedRequest, res) => {
+  const status = clearMegaAdminConfig();
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: 'mega_storage_disconnected',
+    actorUsername: 'owner',
+    details: 'Cleared admin-saved MEGA cloud storage settings.',
+    ipAddress: getClientIp(req),
+  });
+  res.json({ ok: true, status });
 });
 
 export default router;
