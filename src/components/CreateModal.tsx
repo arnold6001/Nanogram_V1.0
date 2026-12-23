@@ -74,16 +74,27 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       mode === 'post' ? '/api/posts' : mode === 'chronicle' ? '/api/chronicles' : '/api/insights';
 
     try {
-      const created = await apiRequest<{ chronicle?: { id: number } }>(endpoint, { method: 'POST', body: formData });
+      const created = await apiRequest<{
+        chronicle?: {
+          id: number;
+          mediaUrl: string;
+          mediaKind: 'image' | 'video';
+        };
+      }>(endpoint, { method: 'POST', body: formData });
       if (mode === 'chronicle' && user) {
-        const uploaded = await uploadFirebaseStoryMedia(user.id, file);
+        const uploaded = created.chronicle
+          ? await uploadFirebaseStoryMedia(user.id, file).catch(() => ({
+              mediaUrl: created.chronicle!.mediaUrl,
+              mediaType: created.chronicle!.mediaKind,
+            }))
+          : null;
         await publishFirebaseStory({
           storyId: created.chronicle ? String(created.chronicle.id) : undefined,
           userId: user.id,
           username: user.username,
           userAvatar: user.avatarUrl,
-          mediaUrl: uploaded.mediaUrl,
-          mediaType: uploaded.mediaType,
+          mediaUrl: uploaded?.mediaUrl ?? '',
+          mediaType: uploaded?.mediaType ?? 'image',
           captionOverlay: caption.trim(),
           music: selectedMusic,
         });

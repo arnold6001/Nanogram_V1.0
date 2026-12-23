@@ -9,6 +9,7 @@ import {
 } from 'firebase/database';
 import { deleteObject, getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import { ensureFirebaseSession, getFirebaseDatabase, getFirebaseStorage } from './firebase';
+import { apiRequest } from './api';
 
 export interface FirebaseStoryOverlay {
   id: string;
@@ -48,18 +49,22 @@ export async function uploadFirebaseStoryMedia(
   file: File,
   onProgress?: (progress: number) => void
 ): Promise<{ mediaUrl: string; mediaType: 'image' | 'video' }> {
-  await ensureFirebaseSession();
   const mediaType: 'image' | 'video' = file.type.startsWith('video/') ? 'video' : 'image';
-  const objectRef = storageRef(getFirebaseStorage(), `stories/${userId}/${Date.now()}-${file.name}`);
-  const task = uploadBytesResumable(objectRef, file, { contentType: file.type });
-  await new Promise<void>((resolve, reject) => {
-    task.on('state_changed',
-      (snapshot) => onProgress?.(snapshot.bytesTransferred / snapshot.totalBytes),
-      reject,
-      () => resolve()
-    );
-  });
-  return { mediaUrl: await getDownloadURL(objectRef), mediaType };
+  try {
+    await ensureFirebaseSession();
+    const objectRef = storageRef(getFirebaseStorage(), `stories/${userId}/${Date.now()}-${file.name}`);
+    const task = uploadBytesResumable(objectRef, file, { contentType: file.type });
+    await new Promise<void>((resolve, reject) => {
+      task.on('state_changed',
+        (snapshot) => onProgress?.(snapshot.bytesTransferred / snapshot.totalBytes),
+        reject,
+        () => resolve()
+      );
+    });
+    return { mediaUrl: await getDownloadURL(objectRef), mediaType };
+  } catch {
+    throw new Error('Firebase Storage is unavailable for this Chronicle. The Chronicle was saved to app storage instead.');
+  }
 }
 
 export async function publishFirebaseStory(input: {

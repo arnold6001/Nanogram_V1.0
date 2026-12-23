@@ -15,6 +15,7 @@ import {
 } from 'firebase/database';
 import { deleteObject, getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
 import { ensureFirebaseSession, getFirebaseDatabase, getFirebaseStorage } from './firebase';
+import { apiRequest } from './api';
 
 export interface FirebaseChatMessage {
   id: string;
@@ -186,20 +187,40 @@ export async function uploadFirebaseChatMedia(
   file: File,
   onProgress?: (progress: number) => void
 ): Promise<{ mediaUrl: string; mediaType: 'image' | 'video' | 'audio' }> {
-  await ensureFirebaseSession();
   const kind: 'image' | 'video' | 'audio' = file.type.startsWith('video/')
     ? 'video'
     : file.type.startsWith('audio/')
       ? 'audio'
       : 'image';
-  const objectRef = storageRef(getFirebaseStorage(), `chat_media/${chatId}/${Date.now()}-${file.name}`);
-  const task = uploadBytesResumable(objectRef, file, { contentType: file.type });
-  await new Promise<void>((resolve, reject) => {
-    task.on('state_changed',
-      (snapshot) => onProgress?.(snapshot.bytesTransferred / snapshot.totalBytes),
-      reject,
-      () => resolve()
+  let firebaseError: unknown;
+  try {
+    await ensureFirebaseSession();
+    const objectRef = storageRef(getFirebaseStorage(), `chat_media/${chatId}/${Date.now()}-${file.name}`);
+    const task = uploadBytesResumable(objectRef, file, { contentType: file.type });
+    await new Promise<void>((resolve, reject) => {
+      task.on('state_changed',
+        (snapshot) => onProgress?.(snapshot.bytesTransferred / snapshot.totalBytes),
+        reject,
+        () => resolve()
+      );
+    });
+    return { mediaUrl: await getDownloadURL(objectRef), mediaType: kind };
+  } catch (error) {
+    firebaseError = error;
+  }
+
+  try {
+    const formData = new FormData();
+    formData.append('media', file);
+    const fallback = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+      '/api/messages/upload',
+      { method: 'POST', body: formData }
     );
-  });
-  return { mediaUrl: await getDownloadURL(objectRef), mediaType: kind };
+    onProgress?.(1);
+    return { mediaUrl: fallback.mediaUrl, mediaType: fallback.mediaKind };
+  } catch (fallbackError) {
+    const firebaseMessage = firebaseError instanceof Error ? firebaseError.message : 'Firebase Storage upload failed.';
+    const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : 'App server upload failed.';
+    throw new Error(`Media upload failed. Firebase: ${firebaseMessage} App storage: ${fallbackMessage}`);
+  }
 }
