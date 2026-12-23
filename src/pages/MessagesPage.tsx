@@ -18,6 +18,22 @@ import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
+import { useAuth } from '../context/AuthContext';
+import {
+  editFirebaseMessage,
+  getFirebaseChatId,
+  listenToFirebaseMessages,
+  listenToFirebasePresence,
+  listenToFirebaseTyping,
+  markFirebaseChatSeen,
+  sendFirebaseMessage,
+  setFirebasePresence,
+  setFirebaseTyping,
+  toggleFirebaseReaction,
+  unsendFirebaseMessage,
+  uploadFirebaseChatMedia,
+  type FirebaseChatMessage,
+} from '../lib/firebaseMessaging';
 import type { ConversationItem, DirectMessage, UserSummary } from '../types';
 
 const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
@@ -28,6 +44,7 @@ interface MessagesPageProps {
 }
 
 export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageProps) {
+  const { user } = useAuth();
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activePeer, setActivePeer] = useState<{
     id: number;
@@ -49,6 +66,11 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   const [peerTyping, setPeerTyping] = useState(false);
   const [reactionMenuMessageId, setReactionMenuMessageId] = useState<number | null>(null);
   const [messageError, setMessageError] = useState('');
+  const [peerOnline, setPeerOnline] = useState(false);
+  const firebaseMessagesRef = useRef<(() => void) | null>(null);
+  const firebasePresenceRef = useRef<(() => void) | null>(null);
+  const firebaseTypingRef = useRef<(() => void) | null>(null);
+  const firebasePresenceCleanupRef = useRef<(() => void) | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -80,11 +102,55 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
       setSearchResults([]);
       setReplyTarget(null);
       setEditingMessage(null);
+      if (firebaseMessagesRef.current) firebaseMessagesRef.current();
+      if (firebasePresenceRef.current) firebasePresenceRef.current();
+      if (firebaseTypingRef.current) firebaseTypingRef.current();
+      if (user) {
+        const chatId = getFirebaseChatId(user.id, peerId);
+        firebaseMessagesRef.current = listenToFirebaseMessages(chatId, (firebaseMessages) => {
+          if (firebaseMessages.length > 0) {
+            setMessages((existing) => {
+              const existingIds = new Set(existing.map((message) => String(message.id)));
+              const mirrored = firebaseMessages
+                .filter((message) => !existingIds.has(message.id))
+                .map((message): DirectMessage => ({
+                  id: Number.isFinite(Number(message.id)) ? Number(message.id) : existing.length + 1,
+                  fromSelf: message.senderId === user.id,
+                  body: message.text,
+                  createdAt: message.createdAt || Date.now(),
+                  editedAt: message.isEdited ? Date.now() : null,
+                  isUnsent: Boolean(message.isUnsent),
+                  readAt: message.seenBy?.[String(user.id)] ? Date.now() : null,
+                  replyTo: message.replyTo
+                    ? { id: Number(message.replyTo.messageId) || 0, body: message.replyTo.snippet, fromSelf: false }
+                    : null,
+                  mediaUrl: message.mediaUrl || null,
+                  mediaKind: message.mediaType === 'image' || message.mediaType === 'video' || message.mediaType === 'audio'
+                    ? message.mediaType
+                    : null,
+                  reactions: Object.entries(message.reactions || {}).map(([uid, emoji]) => ({
+                    emoji,
+                    count: 1,
+                    reactedByMe: Number(uid) === user.id,
+                  })),
+                  sharedPost: null,
+                }));
+              return [...existing, ...mirrored];
+            });
+          }
+        });
+        firebasePresenceRef.current = listenToFirebasePresence(peerId, (online) => setPeerOnline(online));
+        firebaseTypingRef.current = listenToFirebaseTyping(chatId, peerId, (typing) => setPeerTyping(typing));
+        void markFirebaseChatSeen(chatId, user.id);
+        void setFirebasePresence(user.id, true).then((cleanup) => {
+          firebasePresenceCleanupRef.current = cleanup;
+        });
+      }
       loadConversations();
     } catch {
       setMessageError('Could not open this conversation.');
     }
-  }, [loadConversations]);
+  }, [loadConversations, user]);
 
   useEffect(() => {
     loadConversations();
@@ -94,6 +160,13 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
     const interval = window.setInterval(loadConversations, 8000);
     return () => window.clearInterval(interval);
   }, [loadConversations]);
+
+  useEffect(() => () => {
+    firebaseMessagesRef.current?.();
+    firebasePresenceRef.current?.();
+    firebaseTypingRef.current?.();
+    firebasePresenceCleanupRef.current?.();
+  }, []);
 
   useEffect(() => {
     if (initialPeerId) {
@@ -148,6 +221,9 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
         setMessages((prev) => prev.map((msg) => msg.id === editingMessage.id
           ? { ...msg, body: res.body, editedAt: res.editedAt }
           : msg));
+        if (user) {
+          await editFirebaseMessage(getFirebaseChatId(user.id, activePeer.id), String(editingMessage.id), draft.trim());
+        }
         setEditingMessage(null);
         setDraft('');
         return;
@@ -164,6 +240,23 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
         },
       });
       setMessages((prev) => [...prev, res.message]);
+      if (user) {
+        await sendFirebaseMessage({
+          chatId: getFirebaseChatId(user.id, activePeer.id),
+          senderId: user.id,
+          recipientId: activePeer.id,
+          text: draft.trim(),
+          mediaUrl: attachment?.mediaUrl,
+          mediaType: attachment?.mediaKind,
+          replyTo: replyTarget
+            ? {
+                messageId: String(replyTarget.id),
+                senderName: replyTarget.fromSelf ? 'You' : activePeer.displayName,
+                snippet: replyTarget.body.slice(0, 120),
+              }
+            : null,
+        });
+      }
       setDraft('');
       setReplyTarget(null);
       setAttachment(null);
@@ -176,16 +269,18 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   };
 
   const uploadAttachment = async (file: File) => {
+    if (!activePeer || !user) {
+      setMessageError('Open a conversation before attaching media.');
+      return;
+    }
     setUploading(true);
     setMessageError('');
     try {
-      const formData = new FormData();
-      formData.append('media', file);
-      const res = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
-        '/api/messages/upload',
-        { method: 'POST', body: formData }
+      const uploaded = await uploadFirebaseChatMedia(
+        getFirebaseChatId(user.id, activePeer.id),
+        file
       );
-      setAttachment(res);
+      setAttachment({ mediaUrl: uploaded.mediaUrl, mediaKind: uploaded.mediaType });
     } catch (err) {
       setMessageError((err as Error).message);
     } finally {
@@ -197,6 +292,7 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
     if (!activePeer) return;
     if (!typingActiveRef.current) {
       typingActiveRef.current = true;
+      if (user) void setFirebaseTyping(getFirebaseChatId(user.id, activePeer.id), user.id, true);
       void apiRequest(`/api/messages/typing/${activePeer.id}`, {
         method: 'POST',
         body: { isTyping: true },
@@ -205,6 +301,7 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
     if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = window.setTimeout(() => {
       typingActiveRef.current = false;
+      if (user) void setFirebaseTyping(getFirebaseChatId(user.id, activePeer.id), user.id, false);
       void apiRequest(`/api/messages/typing/${activePeer.id}`, {
         method: 'POST',
         body: { isTyping: false },
@@ -215,6 +312,9 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   const toggleReaction = async (messageId: number, emoji: string) => {
     if (!activePeer) return;
     try {
+      if (user) {
+        await toggleFirebaseReaction(getFirebaseChatId(user.id, activePeer.id), String(messageId), user.id, emoji);
+      }
       await apiRequest(`/api/messages/${messageId}/reaction`, {
         method: 'POST',
         body: { emoji },
@@ -228,9 +328,17 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   };
 
   const unsendMessage = async (message: DirectMessage) => {
+    if (!activePeer) return;
     if (!window.confirm('Unsend this message for everyone in the conversation?')) return;
     try {
       await apiRequest(`/api/messages/${message.id}`, { method: 'DELETE' });
+      if (user) {
+        await unsendFirebaseMessage(
+          getFirebaseChatId(user.id, activePeer.id),
+          String(message.id),
+          message.mediaUrl || undefined
+        );
+      }
       setMessages((prev) => prev.map((item) => item.id === message.id
         ? { ...item, body: '', sharedPost: null, mediaUrl: null, mediaKind: null, isUnsent: true, reactions: [] }
         : item));
@@ -393,7 +501,9 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
                       <span className="truncate">{activePeer.displayName}</span>
                       {activePeer.hasBadge && <VerifiedBadge size="xs" />}
                     </div>
-                    <div className="text-xs ng-muted truncate">@{activePeer.username}</div>
+                    <div className="text-xs ng-muted truncate">
+                      @{activePeer.username}{peerOnline ? ' · Active now' : ''}
+                    </div>
                   </div>
                 </button>
               </div>

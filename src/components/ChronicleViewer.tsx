@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
+import { useAuth } from '../context/AuthContext';
+import { listenToActiveFirebaseStories, markFirebaseStoryViewed, toggleFirebaseStoryLike, type FirebaseStory } from '../lib/firebaseStories';
 import type { ChronicleCommentItem, ChronicleGroup, ChronicleItem } from '../types';
 import { Avatar } from './Avatar';
 import { MediaFrame } from './MediaFrame';
@@ -34,6 +36,7 @@ export function ChronicleViewer({
   onNavigateProfile,
   onUpdateItem,
 }: ChronicleViewerProps) {
+  const { user } = useAuth();
   const [groupIndex, setGroupIndex] = useState(initialGroupIndex);
   const [itemIndex, setItemIndex] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -49,6 +52,7 @@ export function ChronicleViewer({
   const [feedbackError, setFeedbackError] = useState('');
   const [quickSentNotice, setQuickSentNotice] = useState('');
   const [burst, setBurst] = useState<{ key: number; emoji: string } | null>(null);
+  const [firebaseStory, setFirebaseStory] = useState<FirebaseStory | null>(null);
 
   const elapsedRef = useRef(0);
   const lastTickRef = useRef(Date.now());
@@ -95,6 +99,31 @@ export function ChronicleViewer({
     setCommentText('');
     setFeedbackError('');
   }, [groupIndex, itemIndex]);
+
+  useEffect(() => {
+    if (!currentItem || !user) return;
+    void markFirebaseStoryViewed(String(currentItem.id), user.id);
+  }, [currentItem?.id, user]);
+
+  useEffect(() => {
+    const unsubscribe = listenToActiveFirebaseStories((stories) => {
+      const match = currentItem ? stories.find((story) => story.id === String(currentItem.id)) : undefined;
+      setFirebaseStory(match || null);
+    });
+    return unsubscribe;
+  }, [currentItem?.id]);
+
+  useEffect(() => {
+    if (!firebaseStory?.music?.audioUrl) return;
+    const audio = new Audio(firebaseStory.music.audioUrl);
+    audio.loop = true;
+    audio.currentTime = Math.max(0, firebaseStory.music.startTime || 0);
+    if (!isPaused) void audio.play().catch(() => {});
+    return () => {
+      audio.pause();
+      audio.src = '';
+    };
+  }, [firebaseStory?.id, firebaseStory?.music?.audioUrl, isPaused]);
 
   // Progress timer that pauses cleanly while typing, viewing comments, or manually paused
   useEffect(() => {
@@ -176,6 +205,7 @@ export function ChronicleViewer({
         body: { emoji },
       });
       onUpdateItem?.(currentGroup.user.id, currentItem.id, res);
+      if (user) await toggleFirebaseStoryLike(String(currentItem.id), user.id);
     } catch (err) {
       setFeedbackError((err as Error).message);
     } finally {

@@ -16,7 +16,10 @@ const sendMessageSchema = z.object({
   body: z.string().trim().max(1000).optional().default(''),
   sharedPostId: z.number().int().positive().optional(),
   replyToId: z.number().int().positive().optional(),
-  mediaUrl: z.string().regex(/^\/uploads\/messages\/[\w.-]+$/).optional(),
+  mediaUrl: z.union([
+    z.string().regex(/^\/uploads\/messages\/[\w.-]+$/),
+    z.string().url(),
+  ]).optional(),
   mediaKind: z.enum(['image', 'video', 'audio']).optional(),
 }).refine((value) => Boolean(value.mediaUrl) === Boolean(value.mediaKind));
 
