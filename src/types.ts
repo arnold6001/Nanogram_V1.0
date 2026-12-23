@@ -93,6 +93,9 @@ export interface ChronicleItem {
   caption: string;
   mediaUrl: string;
   mediaKind: 'image' | 'video';
+  audioUrl?: string;
+  audioTitle?: string;
+  audioArtist?: string;
   expiresAt: number;
   createdAt: number;
   reactionsCount?: number;

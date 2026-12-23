@@ -5,6 +5,7 @@ import {
   Ban,
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
   Database,
   Download,
@@ -24,7 +25,13 @@ import {
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { useFirebase } from '../context/FirebaseContext';
 import { apiRequest, getAdminToken, setAdminToken } from '../lib/api';
+import {
+  listAdminSnapshotsFromFirestore,
+  saveAdminSnapshotToFirestore,
+  type CloudSnapshotRecord,
+} from '../lib/firebase';
 import { formatExactTimestamp } from '../lib/format';
 import type { AdminLogRow, AdminUserRow } from '../types';
 
@@ -135,9 +142,55 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [copiedTempPassword, setCopiedTempPassword] = useState(false);
 
   // Backup / Restore state
+  const { firebaseUser, connectGoogle } = useFirebase();
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [cloudSnapshots, setCloudSnapshots] = useState<CloudSnapshotRecord[]>([]);
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadCloudSnapshots = useCallback(async () => {
+    if (!firebaseUser?.emailVerified) return;
+    try {
+      const list = await listAdminSnapshotsFromFirestore();
+      setCloudSnapshots(list);
+    } catch {
+      // owner may not be signed into the verified owner Google account
+    }
+  }, [firebaseUser?.emailVerified]);
+
+  useEffect(() => {
+    if (tab === 'backup' && firebaseUser?.emailVerified) {
+      void loadCloudSnapshots();
+    }
+  }, [tab, firebaseUser?.emailVerified, loadCloudSnapshots]);
+
+  const handleSaveCloudSnapshot = async () => {
+    if (!stats) return;
+    setCloudBusy(true);
+    setCloudNotice(null);
+    try {
+      await saveAdminSnapshotToFirestore({
+        label: `Snapshot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
+        usersCount: stats.totalUsers,
+        postsCount: stats.totalPosts + stats.totalInsights,
+        chroniclesCount: stats.activeChronicles,
+        messagesCount: stats.totalMessages,
+      });
+      setCloudNotice({ type: 'ok', text: 'Cloud snapshot saved to Firebase Firestore.' });
+      await loadCloudSnapshots();
+    } catch (err) {
+      setCloudNotice({
+        type: 'error',
+        text: err instanceof Error && err.message.startsWith('{')
+          ? 'Sign in with your verified owner Google account (arnoldkipruto193@gmail.com) to save cloud snapshots.'
+          : (err as Error).message,
+      });
+    } finally {
+      setCloudBusy(false);
+    }
+  };
 
   useEffect(() => {
     apiRequest<{ setupRequired: boolean }>('/api/admin/status')
@@ -1316,6 +1369,67 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   />
                 </label>
               </div>
+            </div>
+
+            <div className="ng-surface border rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Cloud className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+                    Firebase Cloud Snapshots
+                  </div>
+                  <p className="text-xs ng-muted">
+                    Save timestamped platform summary snapshots directly to Cloud Firestore (restricted to your verified owner Google account).
+                  </p>
+                </div>
+
+                {firebaseUser ? (
+                  <button
+                    type="button"
+                    disabled={cloudBusy || !stats}
+                    onClick={() => void handleSaveCloudSnapshot()}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[40px]"
+                  >
+                    {cloudBusy ? 'Saving...' : 'Save Cloud Snapshot'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void connectGoogle()}
+                    className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]"
+                  >
+                    Connect Owner Google
+                  </button>
+                )}
+              </div>
+
+              {cloudNotice && (
+                <div
+                  className="text-xs font-medium px-3.5 py-2 rounded-xl border ng-border"
+                  style={{
+                    backgroundColor: cloudNotice.type === 'error' ? 'var(--ng-danger-bg)' : 'var(--ng-ok-bg)',
+                    color: cloudNotice.type === 'error' ? 'var(--ng-danger)' : 'var(--ng-ok)',
+                  }}
+                >
+                  {cloudNotice.text}
+                </div>
+              )}
+
+              {firebaseUser && cloudSnapshots.length > 0 && (
+                <div className="border-t ng-border pt-3 divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
+                  {cloudSnapshots.map((snap) => (
+                    <div key={snap.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold">{snap.label}</div>
+                        <div className="ng-muted font-mono-num">
+                          {snap.usersCount} users · {snap.postsCount} posts · {snap.chroniclesCount} chronicles · {snap.messagesCount} messages
+                        </div>
+                      </div>
+                      <span className="ng-muted font-mono-num">{formatExactTimestamp(snap.createdAtMs)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

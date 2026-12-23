@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe Nanogram profile mirrored to Cloud Firestore (strictly excludes PII such as email and phone).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nanogramUserId": {
+          "type": "integer"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9._\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 220
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "themePreference": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nanogramUserId",
+        "username",
+        "displayName",
+        "bio",
+        "avatarUrl",
+        "themePreference",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII document storing contact details strictly accessible to the owner and platform admin.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "phoneNumber": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "email",
+        "phoneNumber",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedPost": {
+      "title": "SyncedPost",
+      "description": "Nanogram post or insight record synced to Cloud Firestore for cloud persistence.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nanogramPostId": {
+          "type": "integer"
+        },
+        "postType": {
+          "type": "string",
+          "enum": ["post", "insight"]
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["image", "video"]
+        },
+        "likesCount": {
+          "type": "integer"
+        },
+        "commentsCount": {
+          "type": "integer"
+        },
+        "sharesCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nanogramPostId",
+        "postType",
+        "caption",
+        "mediaUrl",
+        "mediaKind",
+        "likesCount",
+        "commentsCount",
+        "sharesCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncedChronicle": {
+      "title": "SyncedChronicle",
+      "description": "Nanogram 24-hour Chronicle metadata (including optional song title/artist/url) synced to Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nanogramChronicleId": {
+          "type": "integer"
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "mediaUrl": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["image", "video"]
+        },
+        "audioUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "audioTitle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "audioArtist": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "reactionsCount": {
+          "type": "integer"
+        },
+        "commentsCount": {
+          "type": "integer"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nanogramChronicleId",
+        "caption",
+        "mediaUrl",
+        "mediaKind",
+        "audioUrl",
+        "audioTitle",
+        "audioArtist",
+        "reactionsCount",
+        "commentsCount",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SyncSnapshot": {
+      "title": "SyncSnapshot",
+      "description": "Cloud backup snapshot summary saved by the verified platform owner.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "usersCount": {
+          "type": "integer"
+        },
+        "postsCount": {
+          "type": "integer"
+        },
+        "chroniclesCount": {
+          "type": "integer"
+        },
+        "messagesCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "label",
+        "usersCount",
+        "postsCount",
+        "chroniclesCount",
+        "messagesCount",
+        "createdAt"
+      ]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-managed administrator role marker document (never client-writable).",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "grantedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public-safe user profile mirror keyed by Firebase Auth UID (no email or phone)."
+    },
+    "/users/{userId}/private/contact": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private PII document strictly restricted to the owning user or verified owner admin."
+    },
+    "/users/{userId}/posts/{postId}": {
+      "schema": { "$ref": "#/entities/SyncedPost" },
+      "description": "User's synced Nanogram posts and insights metadata."
+    },
+    "/users/{userId}/chronicles/{chronicleId}": {
+      "schema": { "$ref": "#/entities/SyncedChronicle" },
+      "description": "User's synced Nanogram 24-hour Chronicles metadata including optional song fields."
+    },
+    "/sync_snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/SyncSnapshot" },
+      "description": "Platform owner cloud backup summary records (admin-only access)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Read-only admin membership registry."
+    }
+  }
+}

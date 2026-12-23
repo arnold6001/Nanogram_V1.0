@@ -1,0 +1,408 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Reusable Hardened Primitives ----
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'arnoldkipruto193@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSafeUrlString(val) {
+      return val is string && val.size() <= 500 && !val.matches('.*\\.\\..*') && (
+        val == '' ||
+        val.matches('^/uploads/[a-zA-Z0-9_\\-./]+$') ||
+        val.matches('^https?://.*$')
+      );
+    }
+
+    function isNonNegInt(val) {
+      return val is int && val >= 0;
+    }
+
+    // ---- Validation Blueprints (Anti-Update-Gap) ----
+    function isValidUserProfile(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.nanogramUserId is int &&
+        data.nanogramUserId > 0 &&
+        data.username is string &&
+        data.username.size() >= 2 &&
+        data.username.size() <= 30 &&
+        data.username.matches('^[a-zA-Z0-9._\\-]+$') &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 60 &&
+        data.bio is string &&
+        data.bio.size() <= 220 &&
+        isSafeUrlString(data.avatarUrl) &&
+        data.themePreference in ['light', 'dark'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 120 &&
+        data.phoneNumber is string &&
+        data.phoneNumber.size() <= 24 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncedPost(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.nanogramPostId is int &&
+        data.nanogramPostId > 0 &&
+        data.postType in ['post', 'insight'] &&
+        data.caption is string &&
+        data.caption.size() <= 600 &&
+        data.mediaUrl is string &&
+        data.mediaUrl.size() >= 1 &&
+        isSafeUrlString(data.mediaUrl) &&
+        data.mediaKind in ['image', 'video'] &&
+        isNonNegInt(data.likesCount) &&
+        isNonNegInt(data.commentsCount) &&
+        isNonNegInt(data.sharesCount) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncedChronicle(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.nanogramChronicleId is int &&
+        data.nanogramChronicleId > 0 &&
+        data.caption is string &&
+        data.caption.size() <= 200 &&
+        data.mediaUrl is string &&
+        data.mediaUrl.size() >= 1 &&
+        isSafeUrlString(data.mediaUrl) &&
+        data.mediaKind in ['image', 'video'] &&
+        isSafeUrlString(data.audioUrl) &&
+        data.audioTitle is string &&
+        data.audioTitle.size() <= 80 &&
+        data.audioArtist is string &&
+        data.audioArtist.size() <= 60 &&
+        isNonNegInt(data.reactionsCount) &&
+        isNonNegInt(data.commentsCount) &&
+        isNonNegInt(data.expiresAtMs) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSyncSnapshot(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.label is string &&
+        data.label.size() >= 1 &&
+        data.label.size() <= 100 &&
+        isNonNegInt(data.usersCount) &&
+        isNonNegInt(data.postsCount) &&
+        isNonNegInt(data.chroniclesCount) &&
+        isNonNegInt(data.messagesCount) &&
+        data.createdAt is timestamp;
+    }
+
+    // ---- Master Gate Helpers ----
+    function ownsParentUserProfile(userId) {
+      return isOwner(userId) &&
+        exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.ownerUid == request.auth.uid;
+    }
+
+    // ---- /admins/{adminId} (Server-managed only) ----
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // ---- /users/{userId} (Public-safe profile mirror, no PII) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isVerified() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        incoming().keys().hasAll([
+          'ownerUid',
+          'nanogramUserId',
+          'username',
+          'displayName',
+          'bio',
+          'avatarUrl',
+          'themePreference',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerUid',
+          'nanogramUserId',
+          'username',
+          'displayName',
+          'bio',
+          'avatarUrl',
+          'themePreference',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(userId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'bio',
+          'avatarUrl',
+          'themePreference',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      // ---- /users/{userId}/private/{docId} (Strict PII isolation) ----
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'contact' && (isOwner(userId) || isAdmin());
+        allow list: if false;
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          docId == 'contact' &&
+          incoming().keys().hasAll(['ownerUid', 'email', 'phoneNumber', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerUid', 'email', 'phoneNumber', 'createdAt', 'updatedAt']) &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ownsParentUserProfile(userId);
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          docId == 'contact' &&
+          isValidUserPrivateInfo(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phoneNumber', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && docId == 'contact' && (isOwner(userId) || isAdmin());
+      }
+
+      // ---- /users/{userId}/posts/{postId} ----
+      match /posts/{postId} {
+        allow get: if isValidId(userId) && isValidId(postId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(postId) &&
+          incoming().keys().hasAll([
+            'ownerUid',
+            'nanogramPostId',
+            'postType',
+            'caption',
+            'mediaUrl',
+            'mediaKind',
+            'likesCount',
+            'commentsCount',
+            'sharesCount',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerUid',
+            'nanogramPostId',
+            'postType',
+            'caption',
+            'mediaUrl',
+            'mediaKind',
+            'likesCount',
+            'commentsCount',
+            'sharesCount',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidSyncedPost(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ownsParentUserProfile(userId);
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(postId) &&
+          isValidSyncedPost(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().nanogramPostId == existing().nanogramPostId &&
+          incoming().postType == existing().postType &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'caption',
+            'likesCount',
+            'commentsCount',
+            'sharesCount',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(postId) && (isOwner(userId) || isAdmin());
+      }
+
+      // ---- /users/{userId}/chronicles/{chronicleId} ----
+      match /chronicles/{chronicleId} {
+        allow get: if isValidId(userId) && isValidId(chronicleId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(chronicleId) &&
+          incoming().keys().hasAll([
+            'ownerUid',
+            'nanogramChronicleId',
+            'caption',
+            'mediaUrl',
+            'mediaKind',
+            'audioUrl',
+            'audioTitle',
+            'audioArtist',
+            'reactionsCount',
+            'commentsCount',
+            'expiresAtMs',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerUid',
+            'nanogramChronicleId',
+            'caption',
+            'mediaUrl',
+            'mediaKind',
+            'audioUrl',
+            'audioTitle',
+            'audioArtist',
+            'reactionsCount',
+            'commentsCount',
+            'expiresAtMs',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidSyncedChronicle(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ownsParentUserProfile(userId);
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(chronicleId) &&
+          isValidSyncedChronicle(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().nanogramChronicleId == existing().nanogramChronicleId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'caption',
+            'audioTitle',
+            'audioArtist',
+            'reactionsCount',
+            'commentsCount',
+            'updatedAt'
+          ]);
+
+        allow delete: if isValidId(userId) && isValidId(chronicleId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // ---- /sync_snapshots/{snapshotId} (Owner Admin only) ----
+    match /sync_snapshots/{snapshotId} {
+      allow get: if isValidId(snapshotId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isVerified() &&
+        isValidId(snapshotId) &&
+        isAdmin() &&
+        incoming().keys().hasAll([
+          'ownerUid',
+          'label',
+          'usersCount',
+          'postsCount',
+          'chroniclesCount',
+          'messagesCount',
+          'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerUid',
+          'label',
+          'usersCount',
+          'postsCount',
+          'chroniclesCount',
+          'messagesCount',
+          'createdAt'
+        ]) &&
+        isValidSyncSnapshot(incoming()) &&
+        incoming().createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(snapshotId) && isAdmin();
+    }
+  }
+}

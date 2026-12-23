@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { CreateModal, type CreateMode } from './components/CreateModal';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navigation } from './components/Navigation';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { FirebaseProvider, useFirebase } from './context/FirebaseContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { apiRequest } from './lib/api';
 import { AdminPage } from './pages/AdminPage';
@@ -20,6 +22,7 @@ import { SettingsPage } from './pages/SettingsPage';
 
 function NanogramRouter() {
   const { user, authLoading } = useAuth();
+  const { firebaseUser, syncNow } = useFirebase();
   const [pathname, setPathname] = useState(() => window.location.pathname || '/');
   const [createMode, setCreateMode] = useState<CreateMode | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -276,6 +279,9 @@ function NanogramRouter() {
           onClose={() => setCreateMode(null)}
           onCreated={(createdMode) => {
             setRefreshKey((k) => k + 1);
+            if (firebaseUser?.emailVerified) {
+              void syncNow();
+            }
             if (createdMode === 'insight') {
               navigate('/insights');
             } else {
@@ -290,10 +296,14 @@ function NanogramRouter() {
 
 export default function App() {
   return (
-    <ThemeProvider>
-      <AuthProvider>
-        <NanogramRouter />
-      </AuthProvider>
-    </ThemeProvider>
+    <ErrorBoundary>
+      <ThemeProvider>
+        <AuthProvider>
+          <FirebaseProvider>
+            <NanogramRouter />
+          </FirebaseProvider>
+        </AuthProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
   );
 }

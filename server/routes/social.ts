@@ -1229,7 +1229,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
   const viewerId = req.user!.id;
 
   const rows = db.prepare(`
-    SELECT c.id, c.user_id, c.caption, c.media_url, c.media_kind, c.expires_at, c.created_at,
+    SELECT c.id, c.user_id, c.caption, c.media_url, c.media_kind,
+           c.audio_url, c.audio_title, c.audio_artist,
+           c.expires_at, c.created_at,
            u.username, u.display_name, u.avatar_url, u.has_badge,
            (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count
     FROM chronicles c
@@ -1246,7 +1248,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     ORDER BY c.created_at ASC
   `).all(now, viewerId, viewerId, viewerId, viewerId) as Array<{
     id: number; user_id: number; caption: string; media_url: string;
-    media_kind: 'image' | 'video'; expires_at: number; created_at: number;
+    media_kind: 'image' | 'video';
+    audio_url: string; audio_title: string; audio_artist: string;
+    expires_at: number; created_at: number;
     username: string; display_name: string; avatar_url: string; has_badge: number;
     comments_count: number;
   }>;
@@ -1257,6 +1261,7 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       user: { id: number; username: string; displayName: string; avatarUrl: string; hasBadge: boolean };
       items: Array<{
         id: number; caption: string; mediaUrl: string; mediaKind: 'image' | 'video';
+        audioUrl: string; audioTitle: string; audioArtist: string;
         expiresAt: number; createdAt: number;
         reactionsCount: number; commentsCount: number; myReaction: string | null;
         reactionBreakdown: Array<{ emoji: string; count: number }>;
@@ -1283,6 +1288,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       caption: row.caption,
       mediaUrl: row.media_url,
       mediaKind: row.media_kind,
+      audioUrl: row.audio_url || '',
+      audioTitle: row.audio_title || '',
+      audioArtist: row.audio_artist || '',
       expiresAt: row.expires_at,
       createdAt: row.created_at,
       reactionsCount: reactions.reactionsCount,
@@ -1296,49 +1304,71 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // POST /api/chronicles
-router.post('/chronicles', requireAuth, uploadChronicleMedia.single('media'), (req: AuthedRequest, res) => {
-  if (!req.file) {
-    res.status(400).json({ error: 'Please choose a photo or short video clip.' });
-    return;
+router.post(
+  '/chronicles',
+  requireAuth,
+  uploadChronicleMedia.fields([
+    { name: 'media', maxCount: 1 },
+    { name: 'audio', maxCount: 1 },
+  ]),
+  (req: AuthedRequest, res) => {
+    const files = (req.files || {}) as Record<string, Express.Multer.File[]>;
+    const mediaFile = files.media?.[0];
+    const audioFile = files.audio?.[0];
+
+    if (!mediaFile) {
+      res.status(400).json({ error: 'Please choose a photo or short video clip.' });
+      return;
+    }
+
+    const caption = String(req.body.caption || '').trim().slice(0, 200);
+    const mediaUrl = getPublicUploadUrl('chronicles', mediaFile.filename);
+    const mediaKind = getMediaKindFromMime(mediaFile.mimetype);
+    const audioUrl = audioFile ? getPublicUploadUrl('chronicles', audioFile.filename) : '';
+    const audioTitle = audioFile
+      ? String(req.body.audioTitle || '').trim().slice(0, 80) || 'Original audio'
+      : '';
+    const audioArtist = audioFile
+      ? String(req.body.audioArtist || '').trim().slice(0, 60) || `@${req.user!.username}`
+      : '';
+    const now = Date.now();
+    const expiresAt = now + CHRONICLE_TTL_MS;
+
+    const db = getDb();
+    const info = db.prepare(`
+      INSERT INTO chronicles (user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(req.user!.id, caption, mediaUrl, mediaKind, audioUrl, audioTitle, audioArtist, expiresAt, now);
+
+    recordActivityLog({
+      level: 'info',
+      category: 'content',
+      action: 'chronicle_created',
+      actorUsername: req.user!.username,
+      targetLabel: `chronicle:${Number(info.lastInsertRowid)}`,
+      details: `${mediaKind} Chronicle${audioUrl ? ' with song' : ''} expiring in 24h.`,
+      ipAddress: getClientIp(req),
+    });
+
+    res.status(201).json({
+      chronicle: {
+        id: Number(info.lastInsertRowid),
+        caption,
+        mediaUrl,
+        mediaKind,
+        audioUrl,
+        audioTitle,
+        audioArtist,
+        expiresAt,
+        createdAt: now,
+        reactionsCount: 0,
+        commentsCount: 0,
+        myReaction: null,
+        reactionBreakdown: [],
+      },
+    });
   }
-
-  const caption = String(req.body.caption || '').trim().slice(0, 200);
-  const mediaUrl = getPublicUploadUrl('chronicles', req.file.filename);
-  const mediaKind = getMediaKindFromMime(req.file.mimetype);
-  const now = Date.now();
-  const expiresAt = now + CHRONICLE_TTL_MS;
-
-  const db = getDb();
-  const info = db.prepare(`
-    INSERT INTO chronicles (user_id, caption, media_url, media_kind, expires_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(req.user!.id, caption, mediaUrl, mediaKind, expiresAt, now);
-
-  recordActivityLog({
-    level: 'info',
-    category: 'content',
-    action: 'chronicle_created',
-    actorUsername: req.user!.username,
-    targetLabel: `chronicle:${Number(info.lastInsertRowid)}`,
-    details: `${mediaKind} Chronicle expiring in 24h.`,
-    ipAddress: getClientIp(req),
-  });
-
-  res.status(201).json({
-    chronicle: {
-      id: Number(info.lastInsertRowid),
-      caption,
-      mediaUrl,
-      mediaKind,
-      expiresAt,
-      createdAt: now,
-      reactionsCount: 0,
-      commentsCount: 0,
-      myReaction: null,
-      reactionBreakdown: [],
-    },
-  });
-});
+);
 
 // POST /api/chronicles/:id/react (toggle or switch emoji reaction)
 router.post('/chronicles/:id/react', requireAuth, (req: AuthedRequest, res) => {

@@ -963,7 +963,7 @@ router.get('/backup', requireAdmin, (req: AuthedRequest, res) => {
       FROM posts ORDER BY id ASC
     `).all(),
     chronicles: db.prepare(`
-      SELECT id, user_id, caption, media_url, media_kind, expires_at, created_at
+      SELECT id, user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at
       FROM chronicles ORDER BY id ASC
     `).all(),
     chronicle_reactions: db.prepare('SELECT chronicle_id, user_id, emoji, created_at FROM chronicle_reactions').all(),
@@ -1153,8 +1153,8 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
       'SELECT id FROM chronicles WHERE user_id = ? AND media_url = ? AND created_at = ? LIMIT 1'
     );
     const insertChron = db.prepare(`
-      INSERT INTO chronicles (user_id, caption, media_url, media_kind, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
+      INSERT INTO chronicles (user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const raw of data.chronicles) {
       const oldId = Number(raw.id);
@@ -1174,6 +1174,9 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
         String(raw.caption || ''),
         mediaUrl,
         raw.media_kind === 'video' ? 'video' : 'image',
+        String(raw.audio_url || ''),
+        String(raw.audio_title || ''),
+        String(raw.audio_artist || ''),
         Number(raw.expires_at) || createdAt + 24 * 60 * 60 * 1000,
         createdAt
       );

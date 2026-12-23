@@ -4,6 +4,7 @@ import {
   Bell,
   Camera,
   Check,
+  Cloud,
   Code2,
   GraduationCap,
   Info,
@@ -11,6 +12,7 @@ import {
   Lock,
   LogOut,
   Moon,
+  RefreshCw,
   Shield,
   Smartphone,
   Sparkles,
@@ -20,6 +22,7 @@ import {
 import { Avatar } from '../components/Avatar';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useAuth } from '../context/AuthContext';
+import { useFirebase } from '../context/FirebaseContext';
 import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
 import {
@@ -33,6 +36,7 @@ import {
 type SettingsSection =
   | 'appearance'
   | 'notifications'
+  | 'cloud'
   | 'profile'
   | 'account'
   | 'security'
@@ -45,6 +49,16 @@ interface SettingsPageProps {
 
 export function SettingsPage({ onNavigate }: SettingsPageProps) {
   const { user, updateUser, signOut } = useAuth();
+  const {
+    firebaseUser,
+    authReady,
+    syncing,
+    syncSummary,
+    syncError,
+    connectGoogle,
+    disconnectGoogle,
+    syncNow,
+  } = useFirebase();
   const { theme, setTheme } = useTheme();
   const [section, setSection] = useState<SettingsSection>('appearance');
 
@@ -270,6 +284,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   const tabs: Array<{ id: SettingsSection; label: string; icon: typeof Sun }> = [
     { id: 'appearance', label: 'Appearance', icon: theme === 'dark' ? Moon : Sun },
     { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'cloud', label: 'Cloud sync', icon: Cloud },
     { id: 'profile', label: 'Edit profile', icon: User },
     { id: 'account', label: 'Account info', icon: Shield },
     { id: 'security', label: 'Password', icon: KeyRound },
@@ -539,6 +554,120 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
                 </p>
                 <PWAInstallButton />
               </div>
+            </div>
+          )}
+
+          {/* CLOUD SYNC (FIREBASE FIRESTORE) */}
+          {section === 'cloud' && (
+            <div className="space-y-5">
+              <div>
+                <h2 className="font-display text-lg font-bold">Cloud Sync (Firebase)</h2>
+                <p className="text-xs ng-muted mt-0.5">
+                  Mirror your Nanogram profile, posts, Insights, and Chronicles (including song details) to Cloud Firestore alongside your main account.
+                </p>
+              </div>
+
+              <div className="p-5 rounded-2xl border ng-border ng-surface-alt space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl ng-surface border ng-border flex items-center justify-center shrink-0">
+                      <Cloud className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold truncate">
+                        {!authReady
+                          ? 'Checking connection...'
+                          : firebaseUser
+                            ? firebaseUser.displayName || firebaseUser.email || 'Connected to Firebase'
+                            : 'Not connected'}
+                      </div>
+                      <div className="text-xs ng-muted truncate">
+                        {firebaseUser
+                          ? `${firebaseUser.email || 'Google account linked'} · Syncs securely to your private cloud space`
+                          : 'Sign in with Google to enable cloud sync with Firestore.'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {firebaseUser ? (
+                    <button
+                      type="button"
+                      onClick={() => void disconnectGoogle()}
+                      className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[38px]"
+                    >
+                      Disconnect
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={!authReady || syncing}
+                      onClick={() => {
+                        clearFeedback();
+                        void connectGoogle().then((ok) => {
+                          if (ok) setNotice('Connected to Firebase Cloud Firestore and synced your data.');
+                        });
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px] disabled:opacity-50"
+                    >
+                      {syncing ? 'Connecting...' : 'Connect Google'}
+                    </button>
+                  )}
+                </div>
+
+                {syncError && (
+                  <div
+                    className="text-xs px-3 py-2 rounded-xl"
+                    style={{ backgroundColor: 'var(--ng-danger-bg)', color: 'var(--ng-danger)' }}
+                  >
+                    {syncError}
+                  </div>
+                )}
+
+                {firebaseUser && (
+                  <div className="pt-4 border-t ng-border space-y-3">
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="ng-surface border ng-border rounded-xl p-3">
+                        <div className="ng-muted">Synced posts & insights</div>
+                        <div className="text-lg font-bold font-mono-num mt-0.5">
+                          {syncSummary ? syncSummary.postsCount : 0}
+                        </div>
+                      </div>
+                      <div className="ng-surface border ng-border rounded-xl p-3">
+                        <div className="ng-muted">Synced chronicles</div>
+                        <div className="text-lg font-bold font-mono-num mt-0.5">
+                          {syncSummary ? syncSummary.chroniclesCount : 0}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] ng-muted">
+                        {syncSummary?.syncedAt
+                          ? `Last synced ${new Date(syncSummary.syncedAt).toLocaleTimeString()}`
+                          : 'Ready to sync'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={syncing}
+                        onClick={() => {
+                          clearFeedback();
+                          void syncNow().then((ok) => {
+                            if (ok) setNotice('Synced to Cloud Firestore.');
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[38px] disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                        <span>{syncing ? 'Syncing...' : 'Sync now'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <p className="text-xs ng-muted leading-relaxed">
+                Your contact email and phone number are stored in an isolated private document readable only by you and the platform owner. Posts and Chronicles sync automatically when you create new content while connected.
+              </p>
             </div>
           )}
 
