@@ -10,7 +10,6 @@ import {
   inMemoryPersistence,
   signInAnonymously,
   signInWithPopup,
-  signOut,
   type Auth,
   type UserCredential,
 } from 'firebase/auth';
@@ -80,21 +79,17 @@ export const db =
     ? getFirestore(primaryApp)
     : getFirestore(primaryApp, firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function getFirebaseAuth(): Auth {
   return auth;
 }
 
-export async function signInWithGooglePopup(): Promise<UserCredential> {
-  // Always use popup resolver explicitly so storage-partitioned browsers never fall into redirect mode.
-  if (auth.currentUser?.isAnonymous) {
-    try {
-      await signOut(auth);
-    } catch {
-      // Proceed even if clearing anonymous state fails.
-    }
-  }
+export function signInWithGooglePopup(): Promise<UserCredential> {
+  // Call signInWithPopup synchronously inside the click handler (no await before it)
+  // so mobile/strict browsers preserve window.opener and popup gesture permission.
   return signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
 }
 

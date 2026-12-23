@@ -131,6 +131,12 @@ async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoo
     email_verified?: boolean;
     name?: string;
     picture?: string;
+    firebase?: {
+      sign_in_provider?: string;
+      identities?: {
+        email?: string[];
+      };
+    };
   };
   try {
     header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
@@ -163,8 +169,20 @@ async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoo
   if (!payload.exp || payload.exp <= nowSec || !payload.iat || payload.iat > nowSec + 300) {
     throw new Error('Google sign-in session expired. Please try again.');
   }
-  if (!payload.sub || !payload.email || payload.email_verified !== true) {
-    throw new Error('A verified Google email address is required.');
+  if (!payload.sub) {
+    throw new Error('Invalid Google sign-in session.');
+  }
+  if (payload.firebase?.sign_in_provider && payload.firebase.sign_in_provider !== 'google.com') {
+    throw new Error('Please sign in with a Google account.');
+  }
+  const rawEmail = (payload.email || payload.firebase?.identities?.email?.[0] || '').trim().toLowerCase();
+  if (!rawEmail) {
+    throw new Error('Google did not share an email address for this account. Please sign up with email below.');
+  }
+  if (payload.email_verified !== true) {
+    throw new Error(
+      'Your Google email address is not marked verified by Firebase. Confirm your email in Google, or check Firebase Authentication → Settings ("One account per email address"), or sign up with email below.'
+    );
   }
   const picture =
     typeof payload.picture === 'string' && /^https:\/\//i.test(payload.picture)
@@ -172,7 +190,7 @@ async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoo
       : '';
   return {
     uid: payload.sub,
-    email: payload.email.trim().toLowerCase(),
+    email: rawEmail,
     name: String(payload.name || '').trim().slice(0, 60),
     picture,
   };

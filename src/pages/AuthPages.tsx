@@ -150,7 +150,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     setStatusMessage('');
     try {
       const cred = await signInWithGooglePopup();
-      const idToken = await cred.user.getIdToken();
+      const idToken = await cred.user.getIdToken(true);
       const res = await apiRequest<{ token: string; user: AuthUser; isNewUser?: boolean }>(
         '/api/auth/google',
         {
