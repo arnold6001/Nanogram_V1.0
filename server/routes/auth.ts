@@ -1,8 +1,12 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import {
   ENV_ADMIN,
   OTP_TTL_MS,
+  ROOT_DIR,
   SESSION_COOKIE_NAME,
   SESSION_MAX_AGE_SECONDS,
   SESSION_TTL_MS,
@@ -57,6 +61,122 @@ const resetPasswordSchema = z.object({
 const themeSchema = z.object({
   theme: z.enum(['light', 'dark']),
 });
+
+const googleAuthSchema = z.object({
+  idToken: z.string().min(50, 'Missing Google sign-in token.').max(4096),
+});
+
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+let cachedFirebaseProjectId: string | null = null;
+
+function getFirebaseProjectId(): string {
+  if (cachedFirebaseProjectId !== null) return cachedFirebaseProjectId;
+  const envId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  if (envId) {
+    cachedFirebaseProjectId = envId;
+    return envId;
+  }
+  cachedFirebaseProjectId = 'nanogram-98a71';
+  return cachedFirebaseProjectId;
+}
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!resp.ok) {
+    throw new Error('Unable to verify Google credentials right now.');
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+  cachedGoogleCerts = { certs, expiresAt: now + ttlMs };
+  return certs;
+}
+
+interface VerifiedGoogleToken {
+  uid: string;
+  email: string;
+  name: string;
+  picture: string;
+}
+
+async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoogleToken> {
+  const projectId = getFirebaseProjectId();
+  if (!projectId) {
+    throw new Error('Firebase project is not configured on this server.');
+  }
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Invalid Google sign-in token.');
+  }
+  const [headerB64, payloadB64, signatureB64] = parts;
+  let header: { alg?: string; kid?: string };
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+    picture?: string;
+  };
+  try {
+    header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
+    payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Invalid Google sign-in token.');
+  }
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported Google token algorithm.');
+  }
+  const certs = await getGooglePublicCerts();
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    throw new Error('Google signing certificate not found.');
+  }
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const isValidSig = verifier.verify(certPem, Buffer.from(signatureB64, 'base64url'));
+  if (!isValidSig) {
+    throw new Error('Google token signature verification failed.');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.aud !== projectId) {
+    throw new Error('Google token audience mismatch.');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+    throw new Error('Google token issuer mismatch.');
+  }
+  if (!payload.exp || payload.exp <= nowSec || !payload.iat || payload.iat > nowSec + 300) {
+    throw new Error('Google sign-in session expired. Please try again.');
+  }
+  if (!payload.sub || !payload.email || payload.email_verified !== true) {
+    throw new Error('A verified Google email address is required.');
+  }
+  const picture =
+    typeof payload.picture === 'string' && /^https:\/\//i.test(payload.picture)
+      ? payload.picture.slice(0, 500)
+      : '';
+  return {
+    uid: payload.sub,
+    email: payload.email.trim().toLowerCase(),
+    name: String(payload.name || '').trim().slice(0, 60),
+    picture,
+  };
+}
 
 function normalizePhone(raw: string): string {
   return raw.replace(/[\s()-]/g, '').trim();
@@ -226,6 +346,140 @@ function formatPublicUser(row: {
     createdAt: row.created_at,
   };
 }
+
+// GET /api/auth/check-username?username= — Live username availability feedback during signup
+router.get('/check-username', (req, res) => {
+  const raw = String(req.query.username || '');
+  const normalized = sanitizeUsername(raw);
+  if (normalized.length < 3 || normalized.length > 30) {
+    res.json({
+      available: false,
+      normalized,
+      message: 'Use 3–30 letters, numbers, dots, underscores, or hyphens.',
+    });
+    return;
+  }
+  if (ENV_ADMIN.username && normalized === ENV_ADMIN.username) {
+    res.json({ available: false, normalized, message: 'That username is already taken.' });
+    return;
+  }
+  const db = getDb();
+  const taken = db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(normalized);
+  if (taken) {
+    res.json({ available: false, normalized, message: 'That username is already taken.' });
+    return;
+  }
+  res.json({ available: true, normalized, message: 'Username is available!' });
+});
+
+// POST /api/auth/google — Verify Firebase Google ID token and sign in or create Nanogram account
+router.post('/google', async (req, res) => {
+  const parsed = googleAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Google sign-in request.' });
+    return;
+  }
+
+  let verified: VerifiedGoogleToken;
+  try {
+    verified = await verifyFirebaseGoogleIdToken(parsed.data.idToken);
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message || 'Could not verify Google account.' });
+    return;
+  }
+
+  const ip = getClientIp(req);
+  if (ENV_ADMIN.email && verified.email === ENV_ADMIN.email) {
+    res.status(403).json({ error: 'Use the administrator login page for the owner account.' });
+    return;
+  }
+
+  const db = getDb();
+  let user = db.prepare(`
+    SELECT id, username, email, phone_number, display_name, bio, avatar_url, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
+    FROM users WHERE LOWER(email) = ?
+  `).get(verified.email) as
+    | (Parameters<typeof formatPublicUser>[0] & { is_banned: number })
+    | undefined;
+
+  let isNewUser = false;
+
+  if (user) {
+    if (user.role === 'admin') {
+      res.status(403).json({ error: 'Use the administrator login page for the owner account.' });
+      return;
+    }
+    if (user.is_banned === 1) {
+      res.status(403).json({ error: 'Your account has been restricted by an administrator.' });
+      return;
+    }
+    if (!user.avatar_url && verified.picture) {
+      db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(verified.picture, user.id);
+      user.avatar_url = verified.picture;
+    }
+  } else {
+    isNewUser = true;
+    const baseRaw = verified.email.split('@')[0] || 'member';
+    let baseUsername = sanitizeUsername(baseRaw).slice(0, 22);
+    if (baseUsername.length < 3) baseUsername = `user${baseUsername}`;
+    let candidate = baseUsername;
+    let attempt = 0;
+    while (
+      (ENV_ADMIN.username && candidate === ENV_ADMIN.username) ||
+      db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(candidate)
+    ) {
+      attempt += 1;
+      candidate = `${baseUsername}${crypto.randomInt(100, 9999)}`.slice(0, 30);
+      if (attempt > 20) {
+        candidate = `user_${Date.now().toString(36)}`.slice(0, 30);
+        break;
+      }
+    }
+
+    const displayName = verified.name || candidate;
+    const randomPassHash = hashPassword(crypto.randomBytes(32).toString('hex'));
+    const now = Date.now();
+    const info = db.prepare(`
+      INSERT INTO users (username, email, phone_number, display_name, password_hash, avatar_url, role, is_verified, is_banned, theme_preference, created_at)
+      VALUES (?, ?, '', ?, ?, ?, 'user', 1, 0, 'light', ?)
+    `).run(candidate, verified.email, displayName, randomPassHash, verified.picture, now);
+
+    const newId = Number(info.lastInsertRowid);
+    user = db.prepare(`
+      SELECT id, username, email, phone_number, display_name, bio, avatar_url, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
+      FROM users WHERE id = ?
+    `).get(newId) as Parameters<typeof formatPublicUser>[0] & { is_banned: number };
+
+    recordActivityLog({
+      level: 'info',
+      category: 'auth',
+      action: 'google_user_registered',
+      actorUsername: candidate,
+      targetLabel: verified.email,
+      details: 'Account created via verified Firebase Google Sign-In.',
+      ipAddress: ip,
+    });
+  }
+
+  const session = createSession(user.id, 'user');
+  setPersistentSessionCookie(req, res, session.token);
+
+  recordActivityLog({
+    level: 'info',
+    category: 'auth',
+    action: 'google_login',
+    actorUsername: user.username,
+    targetLabel: verified.email,
+    details: 'Signed in via verified Firebase Google Sign-In.',
+    ipAddress: ip,
+  });
+
+  res.status(isNewUser ? 201 : 200).json({
+    token: session.token,
+    user: formatPublicUser(user),
+    isNewUser,
+  });
+});
 
 // POST /api/auth/register — Direct signup with phone number, username, email, and password (2FA skipped)
 router.post('/register', (req, res) => {

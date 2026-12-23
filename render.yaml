@@ -44,14 +44,16 @@ services:
       - key: VITE_FIREBASE_API_KEY
         sync: false
       - key: VITE_FIREBASE_AUTH_DOMAIN
-        value: gen-lang-client-0611580286.firebaseapp.com
+        value: nanogram-98a71.firebaseapp.com
       - key: VITE_FIREBASE_DATABASE_URL
-        value: https://gen-lang-client-0611580286-default-rtdb.firebaseio.com
+        value: https://nanogram-98a71-default-rtdb.firebaseio.com
       - key: VITE_FIREBASE_PROJECT_ID
-        value: gen-lang-client-0611580286
+        value: nanogram-98a71
       - key: VITE_FIREBASE_STORAGE_BUCKET
-        value: gen-lang-client-0611580286.firebasestorage.app
+        value: nanogram-98a71.firebasestorage.app
       - key: VITE_FIREBASE_MESSAGING_SENDER_ID
-        value: "676924520955"
+        value: "278477616831"
       - key: VITE_FIREBASE_APP_ID
-        value: 1:676924520955:web:1fa48261c5dc6292bef35e
+        value: 1:278477616831:web:14617f0205a07a1b98b80a
+      - key: VITE_FIREBASE_MEASUREMENT_ID
+        value: G-SEDTGCJY94

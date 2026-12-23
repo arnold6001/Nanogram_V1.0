@@ -1,14 +1,63 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, Check, Copy, Eye, EyeOff, Mail } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  Copy,
+  Eye,
+  EyeOff,
+  Loader2,
+  Mail,
+  ShieldCheck,
+  XCircle,
+} from 'lucide-react';
+import { signInWithPopup } from 'firebase/auth';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { auth, ensureFirebaseSession, googleProvider } from '../lib/firebase';
 import type { AuthUser } from '../types';
 
-type AuthMode = 'login' | 'register' | 'forgot' | 'reset';
+type AuthMode = 'login' | 'register' | 'forgot';
 
 interface AuthPagesProps {
   initialMode: 'login' | 'register' | 'forgot';
   onNavigate: (path: string) => void;
+}
+
+function GoogleIcon() {
+  return (
+    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4 6.7 2.4 2.4 6.7 2.4 12s4.3 9.6 9.6 9.6c5.5 0 9.2-3.9 9.2-9.4 0-.6-.1-1.1-.2-1.6H12z"
+      />
+      <path
+        fill="#34A853"
+        d="M3.5 7.3l3.2 2.4C7.6 7.5 9.6 6 12 6c1.9 0 3.2.8 3.9 1.5l2.7-2.6C16.9 3.3 14.7 2.4 12 2.4c-3.7 0-6.9 2.1-8.5 4.9z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M12 21.6c2.6 0 4.8-.9 6.4-2.4l-3-2.5c-.8.6-1.9 1.1-3.4 1.1-2.6 0-4.8-1.8-5.6-4.1l-3.2 2.5c1.6 3.2 4.9 5.4 8.8 5.4z"
+      />
+      <path
+        fill="#4285F4"
+        d="M21.2 12.2c0-.6-.1-1.1-.2-1.6H12v3.9h5.5c-.3 1.2-1 2.2-2.1 2.9l3 2.5c1.8-1.7 2.8-4.2 2.8-7.7z"
+      />
+    </svg>
+  );
+}
+
+function getPasswordStrength(pw: string): { score: number; label: string; color: string } {
+  if (!pw) return { score: 0, label: '', color: 'transparent' };
+  let score = 0;
+  if (pw.length >= 6) score += 1;
+  if (pw.length >= 10) score += 1;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) score += 1;
+  if (/\d/.test(pw) || /[^a-zA-Z0-9]/.test(pw)) score += 1;
+  if (score <= 1) return { score: 1, label: 'Weak', color: '#f43f5e' };
+  if (score === 2) return { score: 2, label: 'Fair', color: '#f59e0b' };
+  if (score === 3) return { score: 3, label: 'Good', color: '#38bdf8' };
+  return { score: 4, label: 'Strong', color: '#10b981' };
 }
 
 export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
@@ -17,11 +66,19 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
 
   // Registration & Login fields
   const [loginMethod, setLoginMethod] = useState<'email' | 'username' | 'phone'>('email');
+  const [displayName, setDisplayName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  // Live username check (register only)
+  const [usernameCheck, setUsernameCheck] = useState<{
+    status: 'idle' | 'checking' | 'available' | 'taken';
+    message: string;
+  }>({ status: 'idle', message: '' });
 
   // Forgot password recovery request fields
   const [supportEmail, setSupportEmail] = useState('arnoldkipruto193@gmail.com');
@@ -32,6 +89,10 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
   const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+
+  const passwordStrength = useMemo(() => getPasswordStrength(password), [password]);
+  const passwordsMismatch = mode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
 
   useEffect(() => {
     apiRequest<{ email: string }>('/api/auth/support-contact')
@@ -41,6 +102,42 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
       .catch(() => {});
   }, []);
 
+  // Debounced live username availability check during signup
+  useEffect(() => {
+    if (mode !== 'register') return;
+    const trimmed = username.trim();
+    if (!trimmed) {
+      setUsernameCheck({ status: 'idle', message: '' });
+      return;
+    }
+    if (trimmed.length < 3) {
+      setUsernameCheck({ status: 'taken', message: 'Use at least 3 characters.' });
+      return;
+    }
+
+    let cancelled = false;
+    setUsernameCheck({ status: 'checking', message: 'Checking...' });
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await apiRequest<{ available: boolean; message: string }>(
+          `/api/auth/check-username?username=${encodeURIComponent(trimmed)}`
+        );
+        if (cancelled) return;
+        setUsernameCheck({
+          status: res.available ? 'available' : 'taken',
+          message: res.message,
+        });
+      } catch {
+        if (!cancelled) setUsernameCheck({ status: 'idle', message: '' });
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [mode, username]);
+
   const switchMode = (next: AuthMode, path?: string) => {
     setMode(next);
     setError('');
@@ -48,8 +145,48 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     if (path) onNavigate(path);
   };
 
+  const handleGoogleAuth = async () => {
+    setGoogleBusy(true);
+    setError('');
+    setStatusMessage('');
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const idToken = await cred.user.getIdToken();
+      const res = await apiRequest<{ token: string; user: AuthUser; isNewUser?: boolean }>(
+        '/api/auth/google',
+        {
+          method: 'POST',
+          body: { idToken },
+        }
+      );
+      void ensureFirebaseSession();
+      signIn(res.token, res.user);
+      onNavigate('/');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
+      if (msg.includes('popup-closed-by-user')) {
+        setError('Google sign-in popup was closed.');
+      } else if (msg.includes('auth/unauthorized-domain')) {
+        setError('This domain needs to be added under Firebase Authentication → Authorized domains.');
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
+    if (password !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    if (usernameCheck.status === 'taken') {
+      setError(usernameCheck.message || 'Choose a different username.');
+      return;
+    }
+
     setBusy(true);
     setError('');
     try {
@@ -58,11 +195,12 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
         body: {
           phoneNumber: phoneNumber.trim(),
           username: username.trim(),
-          displayName: username.trim(),
+          displayName: displayName.trim() || username.trim(),
           email: email.trim(),
           password,
         },
       });
+      void ensureFirebaseSession();
       signIn(res.token, res.user);
       onNavigate('/');
     } catch (err) {
@@ -87,6 +225,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
         method: 'POST',
         body: { mode: loginMethod, identifier: identifierValue, password },
       });
+      void ensureFirebaseSession();
       signIn(res.token, res.user);
       onNavigate('/');
     } catch (err) {
@@ -173,7 +312,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                 Share everyday frames, 24h Chronicles & vertical Insights.
               </h1>
               <p className="text-sm text-white/75 max-w-md leading-relaxed">
-                Follow creators with Nantag, chat directly with shared posts, and switch between White and Dark mode anytime in Settings.
+                Follow creators with Nantag, chat directly in real time, add songs to Chronicles, and sync safely with Google & Firebase.
               </p>
             </div>
 
@@ -216,7 +355,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
 
           {/* Glassmorphism Auth Card */}
           <div className="lg:col-span-6 flex items-center justify-center">
-            <div className="w-full max-w-[430px] ng-glass-card rounded-[28px] p-7 sm:p-8 space-y-6">
+            <div className="w-full max-w-[430px] ng-glass-card rounded-[28px] p-7 sm:p-8 space-y-5">
               <div className="text-center space-y-2">
                 <div className="lg:hidden inline-flex items-center gap-2 mb-1">
                   <span className="w-9 h-9 rounded-xl ng-ring-gradient flex items-center justify-center font-display text-lg font-bold text-white shadow-md">
@@ -232,8 +371,8 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                   {mode === 'forgot' && 'Forgot password?'}
                 </h2>
                 <p className="text-xs sm:text-sm text-white/70 leading-relaxed">
-                  {mode === 'login' && 'Choose Email, Username, or Phone below to sign in.'}
-                  {mode === 'register' && 'Enter your phone number, username, email, and password — you’re all set.'}
+                  {mode === 'login' && 'Sign in with Google or use Email, Username, or Phone.'}
+                  {mode === 'register' && 'Join in seconds with Google or create your account below.'}
                   {mode === 'forgot' && 'Contact the Nanogram administrator to receive a new temporary password.'}
                 </p>
               </div>
@@ -253,6 +392,22 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
               {/* LOGIN */}
               {mode === 'login' && (
                 <form onSubmit={handleLogin} className="space-y-4">
+                  <button
+                    type="button"
+                    disabled={googleBusy || busy}
+                    onClick={() => void handleGoogleAuth()}
+                    className="w-full py-2.5 px-4 rounded-xl bg-white text-zinc-900 text-sm font-semibold flex items-center justify-center gap-2.5 hover:bg-zinc-100 transition-colors disabled:opacity-60 min-h-[46px]"
+                  >
+                    {googleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleIcon />}
+                    <span>{googleBusy ? 'Connecting Google...' : 'Continue with Google'}</span>
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1 bg-white/15" />
+                    <span className="text-[11px] font-medium text-white/50">OR</span>
+                    <div className="h-px flex-1 bg-white/15" />
+                  </div>
+
                   {/* Separate login method selector */}
                   <div
                     className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-white/10 border border-white/15"
@@ -333,6 +488,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                       />
                     </div>
                   )}
+
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <label className="text-xs font-medium text-white/80">Password</label>
@@ -364,21 +520,21 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                       </button>
                     </div>
                   </div>
+
                   <button
                     type="submit"
-                    disabled={busy}
+                    disabled={busy || googleBusy}
                     className="w-full py-3 rounded-xl text-sm font-semibold ng-glass-btn disabled:opacity-50 min-h-[48px] mt-1"
                   >
                     {busy ? 'Logging in...' : 'Log in'}
                   </button>
 
-                  <div className="flex items-center gap-3 pt-1">
-                    <div className="h-px flex-1 bg-white/15" />
-                    <span className="text-[11px] font-medium text-white/50">OR</span>
-                    <div className="h-px flex-1 bg-white/15" />
+                  <div className="flex items-center justify-center gap-1.5 text-[11px] text-white/60">
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-300/90" />
+                    <span>Stay signed in on this device until you log out</span>
                   </div>
 
-                  <p className="text-xs text-center text-white/75">
+                  <p className="text-xs text-center text-white/75 pt-1">
                     Don&apos;t have an account?{' '}
                     <button
                       type="button"
@@ -393,33 +549,89 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
 
               {/* REGISTER */}
               {mode === 'register' && (
-                <form onSubmit={handleRegister} className="space-y-3.5">
-                  <div className="space-y-1">
-                    <label className="text-xs font-medium text-white/80">Phone number</label>
-                    <input
-                      type="tel"
-                      required
-                      value={phoneNumber}
-                      onChange={(e) => setPhoneNumber(e.target.value)}
-                      placeholder="+254 712 345 678"
-                      autoComplete="tel"
-                      className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
-                    />
+                <form onSubmit={handleRegister} className="space-y-3">
+                  <button
+                    type="button"
+                    disabled={googleBusy || busy}
+                    onClick={() => void handleGoogleAuth()}
+                    className="w-full py-2.5 px-4 rounded-xl bg-white text-zinc-900 text-sm font-semibold flex items-center justify-center gap-2.5 hover:bg-zinc-100 transition-colors disabled:opacity-60 min-h-[44px]"
+                  >
+                    {googleBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleIcon />}
+                    <span>{googleBusy ? 'Connecting Google...' : 'Sign up with Google'}</span>
+                  </button>
+
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1 bg-white/15" />
+                    <span className="text-[11px] font-medium text-white/50">OR WITH EMAIL</span>
+                    <div className="h-px flex-1 bg-white/15" />
                   </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-white/80">Full name</label>
+                      <input
+                        type="text"
+                        value={displayName}
+                        onChange={(e) => setDisplayName(e.target.value)}
+                        placeholder="Alex Rivera"
+                        maxLength={60}
+                        autoComplete="name"
+                        className="w-full px-3.5 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[42px]"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-xs font-medium text-white/80">Phone number</label>
+                      <input
+                        type="tel"
+                        required
+                        value={phoneNumber}
+                        onChange={(e) => setPhoneNumber(e.target.value)}
+                        placeholder="+254 712 345 678"
+                        autoComplete="tel"
+                        className="w-full px-3.5 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[42px]"
+                      />
+                    </div>
+                  </div>
+
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-white/80">Username</label>
-                    <input
-                      type="text"
-                      required
-                      value={username}
-                      onChange={(e) => setUsername(e.target.value)}
-                      placeholder="alex.rivera"
-                      minLength={3}
-                      maxLength={30}
-                      autoComplete="username"
-                      className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
-                    />
+                    <div className="relative">
+                      <input
+                        type="text"
+                        required
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        placeholder="alex.rivera"
+                        minLength={3}
+                        maxLength={30}
+                        autoComplete="username"
+                        className="w-full pl-3.5 pr-9 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[42px]"
+                      />
+                      {usernameCheck.status === 'checking' && (
+                        <Loader2 className="w-4 h-4 animate-spin text-white/60 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                      {usernameCheck.status === 'available' && (
+                        <CheckCircle2 className="w-4 h-4 text-emerald-300 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                      {usernameCheck.status === 'taken' && (
+                        <XCircle className="w-4 h-4 text-rose-300 absolute right-3 top-1/2 -translate-y-1/2" />
+                      )}
+                    </div>
+                    {usernameCheck.message && usernameCheck.status !== 'idle' && (
+                      <p
+                        className={`text-[11px] ${
+                          usernameCheck.status === 'available'
+                            ? 'text-emerald-200'
+                            : usernameCheck.status === 'taken'
+                              ? 'text-rose-200'
+                              : 'text-white/60'
+                        }`}
+                      >
+                        {usernameCheck.message}
+                      </p>
+                    )}
                   </div>
+
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-white/80">Email</label>
                     <input
@@ -429,9 +641,10 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                       onChange={(e) => setEmail(e.target.value)}
                       placeholder="alex@example.com"
                       autoComplete="email"
-                      className="w-full px-4 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
+                      className="w-full px-3.5 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[42px]"
                     />
                   </div>
+
                   <div className="space-y-1">
                     <label className="text-xs font-medium text-white/80">Password</label>
                     <div className="relative">
@@ -443,7 +656,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                         onChange={(e) => setPassword(e.target.value)}
                         placeholder="At least 6 characters"
                         autoComplete="new-password"
-                        className="w-full pl-4 pr-11 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[44px]"
+                        className="w-full pl-3.5 pr-11 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[42px]"
                       />
                       <button
                         type="button"
@@ -454,15 +667,55 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                         {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
+                    {passwordStrength.score > 0 && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <div className="flex-1 flex gap-1 h-1">
+                          {[1, 2, 3, 4].map((step) => (
+                            <span
+                              key={step}
+                              className="flex-1 rounded-full transition-colors"
+                              style={{
+                                backgroundColor:
+                                  step <= passwordStrength.score
+                                    ? passwordStrength.color
+                                    : 'rgba(255,255,255,0.16)',
+                              }}
+                            />
+                          ))}
+                        </div>
+                        <span className="text-[11px] font-medium" style={{ color: passwordStrength.color }}>
+                          {passwordStrength.label}
+                        </span>
+                      </div>
+                    )}
                   </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-white/80">Confirm password</label>
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Re-enter your password"
+                      autoComplete="new-password"
+                      className="w-full px-3.5 py-2.5 rounded-xl ng-glass-input text-sm outline-none min-h-[42px]"
+                    />
+                    {passwordsMismatch && (
+                      <p className="text-[11px] text-rose-200">Passwords do not match.</p>
+                    )}
+                  </div>
+
                   <button
                     type="submit"
-                    disabled={busy}
-                    className="w-full py-3 rounded-xl text-sm font-semibold ng-glass-btn disabled:opacity-50 min-h-[48px] mt-1"
+                    disabled={busy || googleBusy || passwordsMismatch || usernameCheck.status === 'taken'}
+                    className="w-full py-3 rounded-xl text-sm font-semibold ng-glass-btn disabled:opacity-50 min-h-[46px] mt-1"
                   >
                     {busy ? 'Creating account...' : 'Sign up & get started'}
                   </button>
-                  <p className="text-xs text-center text-white/75 pt-2">
+
+                  <p className="text-xs text-center text-white/75 pt-1">
                     Have an account?{' '}
                     <button
                       type="button"

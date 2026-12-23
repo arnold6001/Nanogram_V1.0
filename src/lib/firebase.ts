@@ -1,4 +1,5 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
+import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider, signInAnonymously, type Auth } from 'firebase/auth';
 import { getDatabase, type Database } from 'firebase/database';
 import {
@@ -17,67 +18,73 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { getStorage, type FirebaseStorage } from 'firebase/storage';
-import firestoreAppletConfig from '../../firebase-applet-config.json';
 import { apiRequest } from './api';
 import type { AuthUser, ChronicleGroup, PostItem } from '../types';
 
-// ---- Primary App (Realtime Database & Storage for live Messaging / Stories) ----
+// ---- Unified Nanogram Firebase Project (nanogram-98a71) ----
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyBpIl0atAzorxOh4MH9M537RypkKADevcw',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'gen-lang-client-0611580286.firebaseapp.com',
-  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL || 'https://gen-lang-client-0611580286-default-rtdb.firebaseio.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0611580286',
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'gen-lang-client-0611580286.firebasestorage.app',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '676924520955',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:676924520955:web:1fa48261c5dc6292bef35e',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCNpm0gA6WgEFTQABX29LUNAQFG8TooEsw',
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'nanogram-98a71.firebaseapp.com',
+  databaseURL:
+    import.meta.env.VITE_FIREBASE_DATABASE_URL ||
+    'https://nanogram-98a71-default-rtdb.firebaseio.com',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'nanogram-98a71',
+  storageBucket:
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'nanogram-98a71.firebasestorage.app',
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '278477616831',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:278477616831:web:14617f0205a07a1b98b80a',
+  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || 'G-SEDTGCJY94',
 };
 
 let app: FirebaseApp;
-let rtdbAuth: Auth;
 let database: Database;
-let storage: FirebaseStorage;
 
 export function getFirebaseApp(): FirebaseApp {
-  app ??= getApps().find((a) => a.name === '[DEFAULT]') ?? initializeApp(firebaseConfig);
+  app ??= getApps()[0] ?? initializeApp(firebaseConfig);
   return app;
 }
 
+const primaryApp = getFirebaseApp();
+export const auth: Auth = getAuth(primaryApp);
+const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '(default)';
+export const db =
+  firestoreDatabaseId === '(default)'
+    ? getFirestore(primaryApp)
+    : getFirestore(primaryApp, firestoreDatabaseId);
+export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
 export function getFirebaseAuth(): Auth {
-  rtdbAuth ??= getAuth(getFirebaseApp());
-  return rtdbAuth;
+  return auth;
 }
 
 export function getFirebaseDatabase(): Database {
-  database ??= getDatabase(getFirebaseApp());
+  database ??= getDatabase(primaryApp);
   return database;
 }
 
-export function getFirebaseStorage(): FirebaseStorage {
-  storage ??= getStorage(getFirebaseApp());
-  return storage;
+if (typeof window !== 'undefined') {
+  void isAnalyticsSupported()
+    .then((supported) => {
+      if (supported && firebaseConfig.measurementId) {
+        getAnalytics(primaryApp);
+      }
+    })
+    .catch(() => {
+      // ignore blocked analytics in privacy browsers
+    });
 }
 
 export async function ensureFirebaseSession(): Promise<string | null> {
   try {
-    const firebaseAuth = getFirebaseAuth();
-    if (!firebaseAuth.currentUser) {
-      await signInAnonymously(firebaseAuth);
+    if (!auth.currentUser) {
+      await signInAnonymously(auth);
     }
-    return firebaseAuth.currentUser?.uid ?? null;
+    return auth.currentUser?.uid ?? null;
   } catch {
     return null;
   }
 }
-
-// ---- Cloud Firestore Sync App (named instance isolated from RTDB default app) ----
-const syncApp =
-  getApps().find((a) => a.name === 'firestore-sync') ??
-  initializeApp(firestoreAppletConfig, 'firestore-sync');
-export const db = getFirestore(syncApp, firestoreAppletConfig.firestoreDatabaseId);
-export const auth = getAuth(syncApp);
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const FIREBASE_LIMITS = {
   id: 128,
@@ -150,8 +157,17 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const code = (error as { code?: string })?.code || '';
+    const message = error instanceof Error ? error.message : String(error);
+    if (
+      code === 'unavailable' ||
+      code === 'not-found' ||
+      message.includes('the client is offline') ||
+      message.includes('does not exist')
+    ) {
+      console.warn(
+        `Cloud Firestore (${firebaseConfig.projectId}/${firestoreDatabaseId}) is not reachable yet. Enable Cloud Firestore in the Firebase Console and publish firestore.rules.`
+      );
     }
   }
 }

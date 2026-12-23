@@ -40,6 +40,13 @@ function formatSyncError(err: unknown): string {
   if (err.message.includes('auth/unauthorized-domain')) {
     return 'This domain is not yet authorized in Firebase Authentication.';
   }
+  if (
+    err.message.includes('the client is offline') ||
+    err.message.includes('does not exist') ||
+    err.message.includes('NOT_FOUND')
+  ) {
+    return 'Cloud Firestore is not created yet for this Firebase project. Create the default database in Firebase Console and try again.';
+  }
   if (err.message.startsWith('{')) {
     try {
       const parsed = JSON.parse(err.message) as { error?: string };

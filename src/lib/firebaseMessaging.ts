@@ -13,8 +13,7 @@ import {
   type DatabaseReference,
   type Unsubscribe,
 } from 'firebase/database';
-import { deleteObject, getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
-import { ensureFirebaseSession, getFirebaseDatabase, getFirebaseStorage } from './firebase';
+import { ensureFirebaseSession, getFirebaseDatabase } from './firebase';
 import { apiRequest } from './api';
 
 export interface FirebaseChatMessage {
@@ -94,23 +93,13 @@ export async function editFirebaseMessage(chatId: string, messageId: string, tex
   });
 }
 
-export async function unsendFirebaseMessage(chatId: string, messageId: string, mediaUrl?: string): Promise<void> {
+export async function unsendFirebaseMessage(chatId: string, messageId: string, _mediaUrl?: string): Promise<void> {
   await getChatRoot(chatId);
   await update(ref(getFirebaseDatabase(), `chats/${chatId}/messages/${messageId}`), {
     text: '',
     mediaUrl: null,
     isUnsent: true,
   });
-  if (mediaUrl) {
-    try {
-      const pathname = new URL(mediaUrl).pathname;
-      const marker = '/o/';
-      const encodedPath = pathname.includes(marker) ? pathname.split(marker)[1].split('?')[0] : '';
-      if (encodedPath) await deleteObject(storageRef(getFirebaseStorage(), decodeURIComponent(encodedPath)));
-    } catch {
-      // A missing Storage object is already gone.
-    }
-  }
 }
 
 export async function toggleFirebaseReaction(
@@ -183,44 +172,16 @@ export function listenToFirebasePresence(userId: number, listener: (online: bool
 }
 
 export async function uploadFirebaseChatMedia(
-  chatId: string,
+  _chatId: string,
   file: File,
   onProgress?: (progress: number) => void
 ): Promise<{ mediaUrl: string; mediaType: 'image' | 'video' | 'audio' }> {
-  const kind: 'image' | 'video' | 'audio' = file.type.startsWith('video/')
-    ? 'video'
-    : file.type.startsWith('audio/')
-      ? 'audio'
-      : 'image';
-  let firebaseError: unknown;
-  try {
-    await ensureFirebaseSession();
-    const objectRef = storageRef(getFirebaseStorage(), `chat_media/${chatId}/${Date.now()}-${file.name}`);
-    const task = uploadBytesResumable(objectRef, file, { contentType: file.type });
-    await new Promise<void>((resolve, reject) => {
-      task.on('state_changed',
-        (snapshot) => onProgress?.(snapshot.bytesTransferred / snapshot.totalBytes),
-        reject,
-        () => resolve()
-      );
-    });
-    return { mediaUrl: await getDownloadURL(objectRef), mediaType: kind };
-  } catch (error) {
-    firebaseError = error;
-  }
-
-  try {
-    const formData = new FormData();
-    formData.append('media', file);
-    const fallback = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
-      '/api/messages/upload',
-      { method: 'POST', body: formData }
-    );
-    onProgress?.(1);
-    return { mediaUrl: fallback.mediaUrl, mediaType: fallback.mediaKind };
-  } catch (fallbackError) {
-    const firebaseMessage = firebaseError instanceof Error ? firebaseError.message : 'Firebase Storage upload failed.';
-    const fallbackMessage = fallbackError instanceof Error ? fallbackError.message : 'App server upload failed.';
-    throw new Error(`Media upload failed. Firebase: ${firebaseMessage} App storage: ${fallbackMessage}`);
-  }
+  const formData = new FormData();
+  formData.append('media', file);
+  const uploaded = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+    '/api/messages/upload',
+    { method: 'POST', body: formData }
+  );
+  onProgress?.(1);
+  return { mediaUrl: uploaded.mediaUrl, mediaType: uploaded.mediaKind };
 }

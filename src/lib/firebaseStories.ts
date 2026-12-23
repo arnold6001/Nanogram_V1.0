@@ -4,12 +4,9 @@ import {
   ref,
   remove,
   set,
-  serverTimestamp,
   type Unsubscribe,
 } from 'firebase/database';
-import { deleteObject, getDownloadURL, ref as storageRef, uploadBytesResumable } from 'firebase/storage';
-import { ensureFirebaseSession, getFirebaseDatabase, getFirebaseStorage } from './firebase';
-import { apiRequest } from './api';
+import { ensureFirebaseSession, getFirebaseDatabase } from './firebase';
 
 export interface FirebaseStoryOverlay {
   id: string;
@@ -42,29 +39,6 @@ export interface FirebaseStory {
   likes: Record<string, boolean>;
   createdAt: number;
   expiresAt: number;
-}
-
-export async function uploadFirebaseStoryMedia(
-  userId: number,
-  file: File,
-  onProgress?: (progress: number) => void
-): Promise<{ mediaUrl: string; mediaType: 'image' | 'video' }> {
-  const mediaType: 'image' | 'video' = file.type.startsWith('video/') ? 'video' : 'image';
-  try {
-    await ensureFirebaseSession();
-    const objectRef = storageRef(getFirebaseStorage(), `stories/${userId}/${Date.now()}-${file.name}`);
-    const task = uploadBytesResumable(objectRef, file, { contentType: file.type });
-    await new Promise<void>((resolve, reject) => {
-      task.on('state_changed',
-        (snapshot) => onProgress?.(snapshot.bytesTransferred / snapshot.totalBytes),
-        reject,
-        () => resolve()
-      );
-    });
-    return { mediaUrl: await getDownloadURL(objectRef), mediaType };
-  } catch {
-    throw new Error('Firebase Storage is unavailable for this Chronicle. The Chronicle was saved to app storage instead.');
-  }
 }
 
 export async function publishFirebaseStory(input: {
@@ -131,19 +105,7 @@ export async function toggleFirebaseStoryLike(storyId: string, userId: number): 
   }
 }
 
-export async function deleteFirebaseStory(storyId: string, mediaUrl: string): Promise<void> {
+export async function deleteFirebaseStory(storyId: string, _mediaUrl?: string): Promise<void> {
   await ensureFirebaseSession();
   await remove(ref(getFirebaseDatabase(), `stories/${storyId}`));
-  if (mediaUrl) {
-    try {
-      const pathname = new URL(mediaUrl).pathname;
-      const marker = '/o/';
-      const encodedPath = pathname.includes(marker)
-        ? pathname.split(marker)[1].split('?')[0]
-        : '';
-      if (encodedPath) await deleteObject(storageRef(getFirebaseStorage(), decodeURIComponent(encodedPath)));
-    } catch {
-      // Firebase Storage cleanup is best-effort.
-    }
-  }
 }

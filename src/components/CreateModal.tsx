@@ -2,7 +2,7 @@ import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { Clapperboard, Clock, ImagePlus, Music, UploadCloud, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { publishFirebaseStory, uploadFirebaseStoryMedia } from '../lib/firebaseStories';
+import { publishFirebaseStory } from '../lib/firebaseStories';
 
 export type CreateMode = 'post' | 'chronicle' | 'insight';
 
@@ -81,20 +81,14 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           mediaKind: 'image' | 'video';
         };
       }>(endpoint, { method: 'POST', body: formData });
-      if (mode === 'chronicle' && user) {
-        const uploaded = created.chronicle
-          ? await uploadFirebaseStoryMedia(user.id, file).catch(() => ({
-              mediaUrl: created.chronicle!.mediaUrl,
-              mediaType: created.chronicle!.mediaKind,
-            }))
-          : null;
+      if (mode === 'chronicle' && user && created.chronicle) {
         await publishFirebaseStory({
-          storyId: created.chronicle ? String(created.chronicle.id) : undefined,
+          storyId: String(created.chronicle.id),
           userId: user.id,
           username: user.username,
           userAvatar: user.avatarUrl,
-          mediaUrl: uploaded?.mediaUrl ?? '',
-          mediaType: uploaded?.mediaType ?? 'image',
+          mediaUrl: created.chronicle.mediaUrl,
+          mediaType: created.chronicle.mediaKind,
           captionOverlay: caption.trim(),
           music: selectedMusic,
         });
