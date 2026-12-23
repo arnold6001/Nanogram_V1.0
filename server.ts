@@ -13,11 +13,13 @@ import notificationRoutes from './server/routes/notifications.ts';
 import socialRoutes from './server/routes/social.ts';
 import { ensureVapidConfigured } from './server/notifications.ts';
 import { megaMediaRouter } from './server/megaStorage.ts';
+import { startAutoBackupScheduler } from './server/encryptedBackup.ts';
 
 async function startServer() {
   ensureDirectories();
   getDb();
   ensureVapidConfigured();
+  startAutoBackupScheduler();
 
   const app = express();
   app.set('trust proxy', 1);

@@ -14,7 +14,18 @@ import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAdmin, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
-import { syncPostHashtags } from '../social-data.ts';
+import {
+  buildBackupPayload,
+  clearGithubBackupConfig,
+  getCloudBackupStatus,
+  pushEncryptedBackupToGithub,
+  restoreBackupPayload,
+  restoreEncryptedBackupFromGithub,
+  restoreEncryptedBackupFromMega,
+  saveEncryptedBackupToMega,
+  saveGithubBackupConfig,
+  setMegaAutoBackupEnabled,
+} from '../encryptedBackup.ts';
 import { clearMegaAdminConfig, getMegaStatus, saveMegaAdminConfig } from '../megaStorage.ts';
 import {
   constantTimeEqual,
@@ -941,54 +952,14 @@ router.patch('/password-requests/:id/resolve', requireAdmin, (req, res) => {
 
 // GET /api/admin/backup — Download full JSON snapshot of accounts and app data
 router.get('/backup', requireAdmin, (req: AuthedRequest, res) => {
-  const db = getDb();
-  const backup = {
-    version: 1,
-    exportedAt: Date.now(),
-    users: db.prepare(`
-      SELECT id, username, email, phone_number, display_name, bio, avatar_url, password_hash,
-             role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
-      FROM users
-      WHERE role = 'user'
-      ORDER BY id ASC
-    `).all(),
-    nantags: db.prepare('SELECT follower_id, following_id, created_at FROM nantags').all(),
-    follow_requests: db.prepare('SELECT requester_id, target_id, created_at FROM follow_requests').all(),
-    user_blocks: db.prepare('SELECT blocker_id, blocked_id, created_at FROM user_blocks').all(),
-    account_reports: db.prepare(`
-      SELECT reporter_id, target_id, reason, status, created_at, reviewed_at
-      FROM account_reports
-    `).all(),
-    posts: db.prepare(`
-      SELECT id, user_id, post_type, caption, media_url, media_kind, shares_count, created_at
-      FROM posts ORDER BY id ASC
-    `).all(),
-    chronicles: db.prepare(`
-      SELECT id, user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at
-      FROM chronicles ORDER BY id ASC
-    `).all(),
-    chronicle_reactions: db.prepare('SELECT chronicle_id, user_id, emoji, created_at FROM chronicle_reactions').all(),
-    chronicle_comments: db.prepare(`
-      SELECT id, chronicle_id, user_id, body, created_at FROM chronicle_comments ORDER BY id ASC
-    `).all(),
-    likes: db.prepare('SELECT user_id, post_id, created_at FROM likes').all(),
-    saved_posts: db.prepare('SELECT user_id, post_id, created_at FROM saved_posts').all(),
-    comments: db.prepare('SELECT id, post_id, user_id, body, created_at FROM comments ORDER BY id ASC').all(),
-    messages: db.prepare(`
-      SELECT id, sender_id, receiver_id, body, shared_post_id, read_at, created_at FROM messages ORDER BY id ASC
-    `).all(),
-    password_reset_requests: db.prepare(`
-      SELECT id, user_id, contact_email, identifier, note, status, created_at, resolved_at
-      FROM password_reset_requests ORDER BY id ASC
-    `).all(),
-  };
+  const backup = buildBackupPayload();
 
   recordActivityLog({
     level: 'info',
     category: 'admin',
     action: 'backup_exported',
     actorUsername: 'owner',
-    details: `Exported backup with ${(backup.users as unknown[]).length} accounts.`,
+    details: `Exported backup with ${backup.users.length} accounts.`,
     ipAddress: getClientIp(req),
   });
 
@@ -999,338 +970,22 @@ router.get('/backup', requireAdmin, (req: AuthedRequest, res) => {
   res.send(JSON.stringify(backup));
 });
 
-const backupRestoreSchema = z.object({
-  version: z.number().int().min(1),
-  users: z.array(z.record(z.string(), z.unknown())).max(100000),
-  nantags: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  follow_requests: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  user_blocks: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  account_reports: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  saved_posts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  posts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  chronicles: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  chronicle_reactions: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  chronicle_comments: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  likes: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  comments: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  messages: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-  password_reset_requests: z.array(z.record(z.string(), z.unknown())).optional().default([]),
-});
-
 // POST /api/admin/restore — Restore member accounts & content safely without overwriting the owner admin
 router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
-  const parsed = backupRestoreSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: 'Invalid backup file format.' });
-    return;
+  try {
+    const restored = restoreBackupPayload(req.body);
+    recordActivityLog({
+      level: 'warning',
+      category: 'admin',
+      action: 'backup_restored',
+      actorUsername: 'owner',
+      details: `Restored ${restored.users} users, ${restored.posts} posts, ${restored.chronicles} chronicles, ${restored.messages} messages.`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, restored });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Invalid backup file format.' });
   }
-
-  const data = parsed.data;
-  const db = getDb();
-  const userIdMap = new Map<number, number>();
-  const postIdMap = new Map<number, number>();
-  const chronicleIdMap = new Map<number, number>();
-
-  let restoredUsers = 0;
-  let restoredPosts = 0;
-  let restoredChronicles = 0;
-  let restoredMessages = 0;
-
-  const runRestore = db.transaction(() => {
-    const findUserByIdentity = db.prepare(
-      'SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ? LIMIT 1'
-    );
-    const insertUser = db.prepare(`
-      INSERT INTO users (
-        username, email, phone_number, display_name, bio, avatar_url, password_hash,
-        role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'user', ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    for (const raw of data.users) {
-      const oldId = Number(raw.id);
-      const username = String(raw.username || '').trim().toLowerCase();
-      const email = String(raw.email || '').trim().toLowerCase();
-      const passwordHash = String(raw.password_hash || '');
-      if (!username || !email || !passwordHash.startsWith('scrypt:')) continue;
-      if (ENV_ADMIN.username && username === ENV_ADMIN.username) continue;
-      if (ENV_ADMIN.email && email === ENV_ADMIN.email) continue;
-
-      const existing = findUserByIdentity.get(username, email) as { id: number } | undefined;
-      if (existing) {
-        if (Number.isInteger(oldId)) userIdMap.set(oldId, existing.id);
-        continue;
-      }
-
-      const info = insertUser.run(
-        username,
-        email,
-        String(raw.phone_number || ''),
-        String(raw.display_name || username),
-        String(raw.bio || ''),
-        String(raw.avatar_url || ''),
-        passwordHash,
-        raw.is_verified ? 1 : 0,
-        raw.has_badge ? 1 : 0,
-        raw.is_private ? 1 : 0,
-        raw.show_activity === 0 ? 0 : 1,
-        raw.is_banned ? 1 : 0,
-        raw.theme_preference === 'dark' ? 'dark' : 'light',
-        Number(raw.created_at) || Date.now()
-      );
-      if (Number.isInteger(oldId)) userIdMap.set(oldId, Number(info.lastInsertRowid));
-      restoredUsers += 1;
-    }
-
-    const insertNantag = db.prepare(
-      'INSERT OR IGNORE INTO nantags (follower_id, following_id, created_at) VALUES (?, ?, ?)'
-    );
-    for (const raw of data.nantags) {
-      const f = userIdMap.get(Number(raw.follower_id));
-      const t = userIdMap.get(Number(raw.following_id));
-      if (f && t && f !== t) insertNantag.run(f, t, Number(raw.created_at) || Date.now());
-    }
-
-    const insertFollowRequest = db.prepare(
-      'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)'
-    );
-    for (const raw of data.follow_requests) {
-      const requesterId = userIdMap.get(Number(raw.requester_id));
-      const targetId = userIdMap.get(Number(raw.target_id));
-      if (requesterId && targetId && requesterId !== targetId) {
-        insertFollowRequest.run(requesterId, targetId, Number(raw.created_at) || Date.now());
-      }
-    }
-
-    const insertBlock = db.prepare(
-      'INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)'
-    );
-    for (const raw of data.user_blocks) {
-      const blockerId = userIdMap.get(Number(raw.blocker_id));
-      const blockedId = userIdMap.get(Number(raw.blocked_id));
-      if (blockerId && blockedId && blockerId !== blockedId) {
-        insertBlock.run(blockerId, blockedId, Number(raw.created_at) || Date.now());
-      }
-    }
-
-    const existingPostCheck = db.prepare(
-      'SELECT id FROM posts WHERE user_id = ? AND media_url = ? AND created_at = ? LIMIT 1'
-    );
-    const insertPost = db.prepare(`
-      INSERT INTO posts (user_id, post_type, caption, media_url, media_kind, shares_count, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const raw of data.posts) {
-      const oldId = Number(raw.id);
-      const uid = userIdMap.get(Number(raw.user_id));
-      const mediaUrl = String(raw.media_url || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      if (!uid || !mediaUrl) continue;
-
-      const existing = existingPostCheck.get(uid, mediaUrl, createdAt) as { id: number } | undefined;
-      if (existing) {
-        if (Number.isInteger(oldId)) postIdMap.set(oldId, existing.id);
-        syncPostHashtags(db, existing.id, String(raw.caption || ''));
-        continue;
-      }
-
-      const caption = String(raw.caption || '');
-      const info = insertPost.run(
-        uid,
-        raw.post_type === 'insight' ? 'insight' : 'post',
-        caption,
-        mediaUrl,
-        raw.media_kind === 'video' ? 'video' : 'image',
-        Math.max(0, Number(raw.shares_count) || 0),
-        createdAt
-      );
-      const restoredPostId = Number(info.lastInsertRowid);
-      if (Number.isInteger(oldId)) postIdMap.set(oldId, restoredPostId);
-      syncPostHashtags(db, restoredPostId, caption);
-      restoredPosts += 1;
-    }
-
-    const existingChronCheck = db.prepare(
-      'SELECT id FROM chronicles WHERE user_id = ? AND media_url = ? AND created_at = ? LIMIT 1'
-    );
-    const insertChron = db.prepare(`
-      INSERT INTO chronicles (user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    for (const raw of data.chronicles) {
-      const oldId = Number(raw.id);
-      const uid = userIdMap.get(Number(raw.user_id));
-      const mediaUrl = String(raw.media_url || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      if (!uid || !mediaUrl) continue;
-
-      const existing = existingChronCheck.get(uid, mediaUrl, createdAt) as { id: number } | undefined;
-      if (existing) {
-        if (Number.isInteger(oldId)) chronicleIdMap.set(oldId, existing.id);
-        continue;
-      }
-
-      const info = insertChron.run(
-        uid,
-        String(raw.caption || ''),
-        mediaUrl,
-        raw.media_kind === 'video' ? 'video' : 'image',
-        String(raw.audio_url || ''),
-        String(raw.audio_title || ''),
-        String(raw.audio_artist || ''),
-        Number(raw.expires_at) || createdAt + 24 * 60 * 60 * 1000,
-        createdAt
-      );
-      if (Number.isInteger(oldId)) chronicleIdMap.set(oldId, Number(info.lastInsertRowid));
-      restoredChronicles += 1;
-    }
-
-    const insertLike = db.prepare('INSERT OR IGNORE INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)');
-    for (const raw of data.likes) {
-      const uid = userIdMap.get(Number(raw.user_id));
-      const pid = postIdMap.get(Number(raw.post_id));
-      if (uid && pid) insertLike.run(uid, pid, Number(raw.created_at) || Date.now());
-    }
-
-    const insertSavedPost = db.prepare(
-      'INSERT OR IGNORE INTO saved_posts (user_id, post_id, created_at) VALUES (?, ?, ?)'
-    );
-    for (const raw of data.saved_posts) {
-      const uid = userIdMap.get(Number(raw.user_id));
-      const pid = postIdMap.get(Number(raw.post_id));
-      if (uid && pid) insertSavedPost.run(uid, pid, Number(raw.created_at) || Date.now());
-    }
-
-    const insertComment = db.prepare(
-      'INSERT INTO comments (post_id, user_id, body, created_at) VALUES (?, ?, ?, ?)'
-    );
-    const existingComment = db.prepare(
-      'SELECT id FROM comments WHERE post_id = ? AND user_id = ? AND body = ? AND created_at = ? LIMIT 1'
-    );
-    for (const raw of data.comments) {
-      const uid = userIdMap.get(Number(raw.user_id));
-      const pid = postIdMap.get(Number(raw.post_id));
-      const body = String(raw.body || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      if (uid && pid && body && !existingComment.get(pid, uid, body, createdAt)) {
-        insertComment.run(pid, uid, body, createdAt);
-      }
-    }
-
-    const insertReaction = db.prepare(
-      'INSERT OR IGNORE INTO chronicle_reactions (chronicle_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)'
-    );
-    for (const raw of data.chronicle_reactions) {
-      const cid = chronicleIdMap.get(Number(raw.chronicle_id));
-      const uid = userIdMap.get(Number(raw.user_id));
-      const emoji = String(raw.emoji || '');
-      if (cid && uid && emoji) insertReaction.run(cid, uid, emoji, Number(raw.created_at) || Date.now());
-    }
-
-    const insertChronComment = db.prepare(
-      'INSERT INTO chronicle_comments (chronicle_id, user_id, body, created_at) VALUES (?, ?, ?, ?)'
-    );
-    const existingChronComment = db.prepare(
-      'SELECT id FROM chronicle_comments WHERE chronicle_id = ? AND user_id = ? AND body = ? AND created_at = ? LIMIT 1'
-    );
-    for (const raw of data.chronicle_comments) {
-      const cid = chronicleIdMap.get(Number(raw.chronicle_id));
-      const uid = userIdMap.get(Number(raw.user_id));
-      const body = String(raw.body || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      if (cid && uid && body && !existingChronComment.get(cid, uid, body, createdAt)) {
-        insertChronComment.run(cid, uid, body, createdAt);
-      }
-    }
-
-    const insertMessage = db.prepare(`
-      INSERT INTO messages (sender_id, receiver_id, body, shared_post_id, read_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    const existingMsg = db.prepare(
-      'SELECT id FROM messages WHERE sender_id = ? AND receiver_id = ? AND body = ? AND created_at = ? LIMIT 1'
-    );
-    for (const raw of data.messages) {
-      const sid = userIdMap.get(Number(raw.sender_id));
-      const rid = userIdMap.get(Number(raw.receiver_id));
-      const body = String(raw.body || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      const spid = raw.shared_post_id ? postIdMap.get(Number(raw.shared_post_id)) ?? null : null;
-      if (sid && rid && !existingMsg.get(sid, rid, body, createdAt)) {
-        insertMessage.run(sid, rid, body, spid, raw.read_at ? Number(raw.read_at) : null, createdAt);
-        restoredMessages += 1;
-      }
-    }
-
-    const insertReq = db.prepare(`
-      INSERT INTO password_reset_requests (user_id, contact_email, identifier, note, status, created_at, resolved_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `);
-    const existingReq = db.prepare(
-      'SELECT id FROM password_reset_requests WHERE contact_email = ? AND identifier = ? AND created_at = ? LIMIT 1'
-    );
-    for (const raw of data.password_reset_requests) {
-      const contactEmail = String(raw.contact_email || '');
-      const identifier = String(raw.identifier || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      if (!contactEmail || !identifier || existingReq.get(contactEmail, identifier, createdAt)) continue;
-      insertReq.run(
-        raw.user_id ? userIdMap.get(Number(raw.user_id)) ?? null : null,
-        contactEmail,
-        identifier,
-        String(raw.note || ''),
-        raw.status === 'resolved' ? 'resolved' : 'pending',
-        createdAt,
-        raw.resolved_at ? Number(raw.resolved_at) : null
-      );
-    }
-
-    const existingReport = db.prepare(`
-      SELECT id FROM account_reports
-      WHERE reporter_id = ? AND target_id = ? AND reason = ? AND created_at = ?
-    `);
-    const insertReport = db.prepare(`
-      INSERT INTO account_reports (reporter_id, target_id, reason, status, created_at, reviewed_at)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    for (const raw of data.account_reports) {
-      const reporterId = userIdMap.get(Number(raw.reporter_id));
-      const targetId = userIdMap.get(Number(raw.target_id));
-      const reason = String(raw.reason || '');
-      const createdAt = Number(raw.created_at) || Date.now();
-      if (!reporterId || !targetId || reporterId === targetId || !reason ||
-        existingReport.get(reporterId, targetId, reason, createdAt)) continue;
-      insertReport.run(
-        reporterId,
-        targetId,
-        reason,
-        raw.status === 'reviewed' || raw.status === 'dismissed' ? raw.status : 'open',
-        createdAt,
-        raw.reviewed_at ? Number(raw.reviewed_at) : null
-      );
-    }
-  });
-
-  runRestore();
-
-  recordActivityLog({
-    level: 'warning',
-    category: 'admin',
-    action: 'backup_restored',
-    actorUsername: 'owner',
-    details: `Restored ${restoredUsers} users, ${restoredPosts} posts, ${restoredChronicles} chronicles, ${restoredMessages} messages.`,
-    ipAddress: getClientIp(req),
-  });
-
-  res.json({
-    ok: true,
-    restored: {
-      users: restoredUsers,
-      posts: restoredPosts,
-      chronicles: restoredChronicles,
-      messages: restoredMessages,
-    },
-  });
 });
 
 const megaConfigSchema = z.object({
@@ -1382,6 +1037,174 @@ router.delete('/mega-config', requireAdmin, (req: AuthedRequest, res) => {
     ipAddress: getClientIp(req),
   });
   res.json({ ok: true, status });
+});
+
+const passphraseBodySchema = z.object({
+  passphrase: z.string().max(200).optional(),
+  rememberPassphrase: z.boolean().optional(),
+});
+
+const autoBackupSchema = z.object({
+  enabled: z.boolean(),
+});
+
+const githubBackupConfigSchema = z.object({
+  repo: z.string().trim().min(3, 'Enter owner/repo-name.').max(220),
+  branch: z.string().trim().max(100).optional(),
+  filePath: z.string().trim().max(160).optional(),
+  token: z.string().trim().min(1, 'Enter your GitHub Personal Access Token.').max(300),
+  passphrase: z.string().max(200).optional(),
+});
+
+// GET /api/admin/cloud-backup/status — Masked status for MEGA auto-backup and Private GitHub encrypted backup
+router.get('/cloud-backup/status', requireAdmin, (_req: AuthedRequest, res) => {
+  res.json(getCloudBackupStatus());
+});
+
+// POST /api/admin/cloud-backup/mega/save — Save AES-256-GCM encrypted DB snapshot to MEGA
+router.post('/cloud-backup/mega/save', requireAdmin, async (req: AuthedRequest, res) => {
+  const parsed = passphraseBodySchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  try {
+    const result = await saveEncryptedBackupToMega(parsed.data);
+    recordActivityLog({
+      level: 'info',
+      category: 'admin',
+      action: 'mega_db_backup_saved',
+      actorUsername: 'owner',
+      details: `Saved encrypted MEGA DB backup (${result.summary.users} users, ${result.summary.posts} posts, ${result.summary.messages} messages).`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not save encrypted backup to MEGA.' });
+  }
+});
+
+// POST /api/admin/cloud-backup/mega/restore — Download, decrypt, and restore DB snapshot from MEGA
+router.post('/cloud-backup/mega/restore', requireAdmin, async (req: AuthedRequest, res) => {
+  const parsed = passphraseBodySchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  try {
+    const restored = await restoreEncryptedBackupFromMega(parsed.data.passphrase);
+    recordActivityLog({
+      level: 'warning',
+      category: 'admin',
+      action: 'mega_db_backup_restored',
+      actorUsername: 'owner',
+      details: `Restored ${restored.users} users, ${restored.posts} posts, ${restored.chronicles} chronicles, ${restored.messages} messages from MEGA.`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, restored });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not restore encrypted backup from MEGA.' });
+  }
+});
+
+// POST /api/admin/cloud-backup/mega/auto — Enable/disable scheduled 6-hour encrypted MEGA backups
+router.post('/cloud-backup/mega/auto', requireAdmin, (req: AuthedRequest, res) => {
+  const parsed = autoBackupSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid auto-backup setting.' });
+    return;
+  }
+  try {
+    const status = setMegaAutoBackupEnabled(parsed.data.enabled);
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not update auto-backup setting.' });
+  }
+});
+
+// POST /api/admin/cloud-backup/github/config — Verify repo is PRIVATE and save encrypted GitHub backup settings
+router.post('/cloud-backup/github/config', requireAdmin, async (req: AuthedRequest, res) => {
+  const parsed = githubBackupConfigSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid GitHub backup settings.' });
+    return;
+  }
+  try {
+    const status = await saveGithubBackupConfig(parsed.data);
+    recordActivityLog({
+      level: 'info',
+      category: 'admin',
+      action: 'github_backup_configured',
+      actorUsername: 'owner',
+      targetLabel: status.github.repo,
+      details: `Connected private GitHub backup repository ${status.github.repo} (${status.github.branch}).`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, status });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not verify private GitHub repository.' });
+  }
+});
+
+// DELETE /api/admin/cloud-backup/github/config — Clear saved GitHub backup settings
+router.delete('/cloud-backup/github/config', requireAdmin, (req: AuthedRequest, res) => {
+  const status = clearGithubBackupConfig();
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: 'github_backup_disconnected',
+    actorUsername: 'owner',
+    details: 'Cleared private GitHub encrypted backup settings.',
+    ipAddress: getClientIp(req),
+  });
+  res.json({ ok: true, status });
+});
+
+// POST /api/admin/cloud-backup/github/save — Encrypt DB snapshot and push to the verified PRIVATE GitHub repo
+router.post('/cloud-backup/github/save', requireAdmin, async (req: AuthedRequest, res) => {
+  const parsed = passphraseBodySchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  try {
+    const result = await pushEncryptedBackupToGithub({ passphrase: parsed.data.passphrase });
+    recordActivityLog({
+      level: 'info',
+      category: 'admin',
+      action: 'github_db_backup_saved',
+      actorUsername: 'owner',
+      targetLabel: result.status.github.repo,
+      details: `Pushed encrypted snapshot to ${result.status.github.repo} (${result.summary.users} users, ${result.summary.posts} posts).`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not push encrypted snapshot to GitHub.' });
+  }
+});
+
+// POST /api/admin/cloud-backup/github/restore — Download, decrypt, and restore DB snapshot from private GitHub repo
+router.post('/cloud-backup/github/restore', requireAdmin, async (req: AuthedRequest, res) => {
+  const parsed = passphraseBodySchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  try {
+    const restored = await restoreEncryptedBackupFromGithub(parsed.data.passphrase);
+    recordActivityLog({
+      level: 'warning',
+      category: 'admin',
+      action: 'github_db_backup_restored',
+      actorUsername: 'owner',
+      details: `Restored ${restored.users} users, ${restored.posts} posts, ${restored.chronicles} chronicles, ${restored.messages} messages from private GitHub.`,
+      ipAddress: getClientIp(req),
+    });
+    res.json({ ok: true, restored });
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message || 'Could not restore encrypted snapshot from GitHub.' });
+  }
 });
 
 export default router;

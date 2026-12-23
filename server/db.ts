@@ -207,6 +207,9 @@ function initializeSchema(db: Database.Database): void {
       caption TEXT NOT NULL DEFAULT '',
       media_url TEXT NOT NULL,
       media_kind TEXT NOT NULL DEFAULT 'image' CHECK(media_kind IN ('image', 'video')),
+      audio_url TEXT NOT NULL DEFAULT '',
+      audio_title TEXT NOT NULL DEFAULT '',
+      audio_artist TEXT NOT NULL DEFAULT '',
       expires_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
@@ -392,6 +395,16 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!messageCols.some((c) => c.name === 'media_kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN media_kind TEXT');
+  }
+  const chronicleCols = db.prepare('PRAGMA table_info(chronicles)').all() as { name: string }[];
+  if (!chronicleCols.some((c) => c.name === 'audio_url')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN audio_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chronicleCols.some((c) => c.name === 'audio_title')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN audio_title TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chronicleCols.some((c) => c.name === 'audio_artist')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN audio_artist TEXT NOT NULL DEFAULT ''");
   }
 }
 

@@ -11,6 +11,7 @@ import {
   Download,
   Flag,
   KeyRound,
+  Lock,
   LogOut,
   Mail,
   RefreshCw,
@@ -202,6 +203,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       });
       setMegaStatus(res.status);
       setMegaPassword('');
+      void loadCloudBackupStatus();
       setMegaNotice({
         type: 'ok',
         text: `Connected to MEGA (${res.status.emailMasked}) using folder "${res.status.folder}". New uploads will save directly to MEGA.`,
@@ -247,6 +249,239 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     }
   };
 
+  // Encrypted cloud DB backup state (MEGA auto-backup + Private GitHub snapshots)
+  type CloudBackupStatus = {
+    hasSavedPassphrase: boolean;
+    passphraseSource: 'env' | 'admin' | 'none';
+    mega: {
+      storageConnected: boolean;
+      autoBackupEnabled: boolean;
+      lastBackupAt: number | null;
+      lastSummary: { users: number; posts: number; chronicles: number; messages: number } | null;
+    };
+    github: {
+      configured: boolean;
+      repo: string;
+      branch: string;
+      filePath: string;
+      lastBackupAt: number | null;
+      lastSummary: { users: number; posts: number; chronicles: number; messages: number } | null;
+    };
+  };
+  const [cloudBackupStatus, setCloudBackupStatus] = useState<CloudBackupStatus | null>(null);
+  const [megaBackupPassphrase, setMegaBackupPassphrase] = useState('');
+  const [megaBackupBusy, setMegaBackupBusy] = useState(false);
+  const [megaBackupNotice, setMegaBackupNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [ghRepo, setGhRepo] = useState('');
+  const [ghBranch, setGhBranch] = useState('main');
+  const [ghFilePath, setGhFilePath] = useState('backups/nanogram-db.ngbak.json');
+  const [ghToken, setGhToken] = useState('');
+  const [ghPassphrase, setGhPassphrase] = useState('');
+  const [ghBusy, setGhBusy] = useState(false);
+  const [ghNotice, setGhNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadCloudBackupStatus = useCallback(async () => {
+    try {
+      const status = await apiRequest<CloudBackupStatus>('/api/admin/cloud-backup/status', {
+        useAdminToken: true,
+      });
+      setCloudBackupStatus(status);
+      if (status.github.repo) setGhRepo(status.github.repo);
+      if (status.github.branch) setGhBranch(status.github.branch);
+      if (status.github.filePath) setGhFilePath(status.github.filePath);
+    } catch {
+      // ignore if admin token not ready
+    }
+  }, []);
+
+  const handleSaveMegaEncryptedBackup = async () => {
+    setMegaBackupBusy(true);
+    setMegaBackupNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        summary: { users: number; posts: number; chronicles: number; messages: number };
+        status: CloudBackupStatus;
+      }>('/api/admin/cloud-backup/mega/save', {
+        method: 'POST',
+        useAdminToken: true,
+        body: {
+          passphrase: megaBackupPassphrase.trim() || undefined,
+          rememberPassphrase: true,
+        },
+      });
+      setCloudBackupStatus(res.status);
+      setMegaBackupPassphrase('');
+      setMegaBackupNotice({
+        type: 'ok',
+        text: `Encrypted backup saved to MEGA (${res.summary.users} users, ${res.summary.posts} posts, ${res.summary.chronicles} chronicles, ${res.summary.messages} messages).`,
+      });
+    } catch (err) {
+      setMegaBackupNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setMegaBackupBusy(false);
+    }
+  };
+
+  const handleRestoreMegaEncryptedBackup = async () => {
+    setMegaBackupBusy(true);
+    setMegaBackupNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        restored: { users: number; posts: number; chronicles: number; messages: number };
+      }>('/api/admin/cloud-backup/mega/restore', {
+        method: 'POST',
+        useAdminToken: true,
+        body: {
+          passphrase: megaBackupPassphrase.trim() || undefined,
+        },
+      });
+      setMegaBackupPassphrase('');
+      setMegaBackupNotice({
+        type: 'ok',
+        text: `Restored from MEGA: ${res.restored.users} account(s), ${res.restored.posts} post(s), ${res.restored.chronicles} chronicle(s), ${res.restored.messages} message(s).`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      setMegaBackupNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setMegaBackupBusy(false);
+    }
+  };
+
+  const handleToggleMegaAutoBackup = async () => {
+    if (!cloudBackupStatus) return;
+    setMegaBackupBusy(true);
+    setMegaBackupNotice(null);
+    try {
+      const next = !cloudBackupStatus.mega.autoBackupEnabled;
+      const res = await apiRequest<{ ok: boolean; status: CloudBackupStatus }>(
+        '/api/admin/cloud-backup/mega/auto',
+        {
+          method: 'POST',
+          useAdminToken: true,
+          body: { enabled: next },
+        }
+      );
+      setCloudBackupStatus(res.status);
+      setMegaBackupNotice({
+        type: 'ok',
+        text: next
+          ? 'Automatic encrypted MEGA backups enabled (runs every 6 hours while the server is active).'
+          : 'Automatic encrypted MEGA backups paused.',
+      });
+    } catch (err) {
+      setMegaBackupNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setMegaBackupBusy(false);
+    }
+  };
+
+  const handleSaveGithubConfig = async (e: FormEvent) => {
+    e.preventDefault();
+    setGhBusy(true);
+    setGhNotice(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; status: CloudBackupStatus }>(
+        '/api/admin/cloud-backup/github/config',
+        {
+          method: 'POST',
+          useAdminToken: true,
+          body: {
+            repo: ghRepo.trim(),
+            branch: ghBranch.trim() || 'main',
+            filePath: ghFilePath.trim() || 'backups/nanogram-db.ngbak.json',
+            token: ghToken.trim(),
+            passphrase: ghPassphrase.trim() || undefined,
+          },
+        }
+      );
+      setCloudBackupStatus(res.status);
+      setGhToken('');
+      setGhPassphrase('');
+      setGhNotice({
+        type: 'ok',
+        text: `Verified PRIVATE repository ${res.status.github.repo}. Ready for encrypted backups.`,
+      });
+    } catch (err) {
+      setGhNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
+  const handleClearGithubConfig = async () => {
+    setGhBusy(true);
+    setGhNotice(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; status: CloudBackupStatus }>(
+        '/api/admin/cloud-backup/github/config',
+        {
+          method: 'DELETE',
+          useAdminToken: true,
+        }
+      );
+      setCloudBackupStatus(res.status);
+      setGhNotice({ type: 'ok', text: 'Disconnected private GitHub backup repository.' });
+    } catch (err) {
+      setGhNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
+  const handlePushGithubSnapshot = async () => {
+    setGhBusy(true);
+    setGhNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        summary: { users: number; posts: number; chronicles: number; messages: number };
+        status: CloudBackupStatus;
+      }>('/api/admin/cloud-backup/github/save', {
+        method: 'POST',
+        useAdminToken: true,
+        body: { passphrase: ghPassphrase.trim() || undefined },
+      });
+      setCloudBackupStatus(res.status);
+      setGhPassphrase('');
+      setGhNotice({
+        type: 'ok',
+        text: `Pushed AES-256-GCM encrypted snapshot to ${res.status.github.repo} (${res.summary.users} users, ${res.summary.posts} posts, ${res.summary.messages} messages).`,
+      });
+    } catch (err) {
+      setGhNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
+  const handleRestoreGithubSnapshot = async () => {
+    setGhBusy(true);
+    setGhNotice(null);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        restored: { users: number; posts: number; chronicles: number; messages: number };
+      }>('/api/admin/cloud-backup/github/restore', {
+        method: 'POST',
+        useAdminToken: true,
+        body: { passphrase: ghPassphrase.trim() || undefined },
+      });
+      setGhPassphrase('');
+      setGhNotice({
+        type: 'ok',
+        text: `Restored from private GitHub: ${res.restored.users} account(s), ${res.restored.posts} post(s), ${res.restored.chronicles} chronicle(s), ${res.restored.messages} message(s).`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      setGhNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setGhBusy(false);
+    }
+  };
+
   const loadCloudSnapshots = useCallback(async () => {
     if (!firebaseUser?.emailVerified) return;
     try {
@@ -260,11 +495,12 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   useEffect(() => {
     if (tab === 'backup') {
       void loadMegaStatus();
+      void loadCloudBackupStatus();
       if (firebaseUser?.emailVerified) {
         void loadCloudSnapshots();
       }
     }
-  }, [tab, firebaseUser?.emailVerified, loadCloudSnapshots, loadMegaStatus]);
+  }, [tab, firebaseUser?.emailVerified, loadCloudSnapshots, loadMegaStatus, loadCloudBackupStatus]);
 
   const handleSaveCloudSnapshot = async () => {
     if (!stats) return;
@@ -1633,6 +1869,235 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   </div>
                 </form>
               )}
+
+              <div className="border-t pt-4 space-y-3" style={{ borderColor: 'var(--ng-border)' }}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold">
+                      <Lock className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+                      Encrypted Database Backups on MEGA
+                    </div>
+                    <p className="text-xs ng-muted">
+                      Stores an AES-256-GCM encrypted snapshot of all accounts, posts, chronicles, and messages in MEGA{' '}
+                      <strong>{megaStatus?.folder || 'Nanogram'}/backups/</strong>. Keep your passphrase safe to restore after a redeploy.
+                    </p>
+                  </div>
+                  {cloudBackupStatus?.mega.storageConnected && (
+                    <button
+                      type="button"
+                      disabled={megaBackupBusy}
+                      onClick={() => void handleToggleMegaAutoBackup()}
+                      className="px-3 py-1.5 rounded-xl border ng-border text-xs font-semibold disabled:opacity-50"
+                    >
+                      {cloudBackupStatus.mega.autoBackupEnabled ? 'Auto-backup: ON (6h)' : 'Auto-backup: OFF'}
+                    </button>
+                  )}
+                </div>
+
+                {cloudBackupStatus?.mega.lastBackupAt && cloudBackupStatus.mega.lastSummary && (
+                  <div className="text-[11px] ng-muted font-mono-num">
+                    Last MEGA backup: {formatExactTimestamp(cloudBackupStatus.mega.lastBackupAt)} ·{' '}
+                    {cloudBackupStatus.mega.lastSummary.users} users · {cloudBackupStatus.mega.lastSummary.posts} posts ·{' '}
+                    {cloudBackupStatus.mega.lastSummary.messages} messages
+                  </div>
+                )}
+
+                {megaBackupNotice && (
+                  <div
+                    className="text-xs font-medium px-3.5 py-2 rounded-xl border ng-border"
+                    style={{
+                      backgroundColor: megaBackupNotice.type === 'error' ? 'var(--ng-danger-bg)' : 'var(--ng-ok-bg)',
+                      color: megaBackupNotice.type === 'error' ? 'var(--ng-danger)' : 'var(--ng-ok)',
+                    }}
+                  >
+                    {megaBackupNotice.text}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="password"
+                    value={megaBackupPassphrase}
+                    onChange={(e) => setMegaBackupPassphrase(e.target.value)}
+                    placeholder={
+                      cloudBackupStatus?.hasSavedPassphrase
+                        ? 'Passphrase saved (leave blank to reuse, or enter new)'
+                        : 'Set encryption passphrase (min 8 characters)'
+                    }
+                    autoComplete="new-password"
+                    className="flex-1 px-3 py-2.5 rounded-xl border ng-input text-sm"
+                  />
+                  <button
+                    type="button"
+                    disabled={megaBackupBusy || !megaStatus?.configured}
+                    onClick={() => void handleSaveMegaEncryptedBackup()}
+                    className="px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[42px] whitespace-nowrap"
+                  >
+                    {megaBackupBusy ? 'Working...' : 'Save DB to MEGA'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={megaBackupBusy || !megaStatus?.configured}
+                    onClick={() => void handleRestoreMegaEncryptedBackup()}
+                    className="px-4 py-2.5 rounded-xl border ng-border text-xs font-semibold disabled:opacity-50 min-h-[42px] whitespace-nowrap"
+                  >
+                    Restore from MEGA
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="ng-surface border rounded-2xl p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2 font-semibold">
+                    <Shield className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+                    Private GitHub Encrypted Snapshots
+                  </div>
+                  <p className="text-xs ng-muted">
+                    Save AES-256-GCM encrypted database snapshots to a <strong>private</strong> GitHub repository without editing Render variables. Public repositories are automatically blocked, and plain-text user data is never pushed.
+                  </p>
+                </div>
+
+                {cloudBackupStatus?.github.configured && (
+                  <button
+                    type="button"
+                    disabled={ghBusy}
+                    onClick={() => void handleClearGithubConfig()}
+                    className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold disabled:opacity-50 min-h-[38px]"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+
+              {cloudBackupStatus?.github.configured && (
+                <div
+                  className="text-xs font-medium px-3.5 py-2.5 rounded-xl border ng-border flex flex-wrap items-center justify-between gap-2"
+                  style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}
+                >
+                  <span>
+                    Connected private repo: <strong>{cloudBackupStatus.github.repo}</strong> ({cloudBackupStatus.github.branch}) ·{' '}
+                    <span className="font-mono">{cloudBackupStatus.github.filePath}</span>
+                  </span>
+                  {cloudBackupStatus.github.lastBackupAt && cloudBackupStatus.github.lastSummary && (
+                    <span className="font-mono-num opacity-90">
+                      Last pushed {formatExactTimestamp(cloudBackupStatus.github.lastBackupAt)} ({cloudBackupStatus.github.lastSummary.users} users)
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {ghNotice && (
+                <div
+                  className="text-xs font-medium px-3.5 py-2 rounded-xl border ng-border"
+                  style={{
+                    backgroundColor: ghNotice.type === 'error' ? 'var(--ng-danger-bg)' : 'var(--ng-ok-bg)',
+                    color: ghNotice.type === 'error' ? 'var(--ng-danger)' : 'var(--ng-ok)',
+                  }}
+                >
+                  {ghNotice.text}
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleSaveGithubConfig(e)} className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold ng-muted">Private Repository (owner/repo)</label>
+                  <input
+                    type="text"
+                    required
+                    value={ghRepo}
+                    onChange={(e) => setGhRepo(e.target.value)}
+                    placeholder="arnold6001/nanogram-backups"
+                    autoComplete="off"
+                    className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold ng-muted">Branch</label>
+                    <input
+                      type="text"
+                      value={ghBranch}
+                      onChange={(e) => setGhBranch(e.target.value)}
+                      placeholder="main"
+                      autoComplete="off"
+                      className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-semibold ng-muted">Snapshot Path</label>
+                    <input
+                      type="text"
+                      value={ghFilePath}
+                      onChange={(e) => setGhFilePath(e.target.value)}
+                      placeholder="backups/nanogram-db.ngbak.json"
+                      autoComplete="off"
+                      className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold ng-muted">
+                    GitHub Fine-Grained Token (Contents: Read & Write)
+                  </label>
+                  <input
+                    type="password"
+                    required={!cloudBackupStatus?.github.configured}
+                    value={ghToken}
+                    onChange={(e) => setGhToken(e.target.value)}
+                    placeholder={
+                      cloudBackupStatus?.github.configured
+                        ? 'Token saved (paste new token only to replace)'
+                        : 'github_pat_...'
+                    }
+                    autoComplete="new-password"
+                    className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-semibold ng-muted">
+                    Backup Encryption Passphrase (min 8 chars)
+                  </label>
+                  <input
+                    type="password"
+                    value={ghPassphrase}
+                    onChange={(e) => setGhPassphrase(e.target.value)}
+                    placeholder={
+                      cloudBackupStatus?.hasSavedPassphrase
+                        ? 'Passphrase saved (leave blank to reuse)'
+                        : 'Keep this safe to decrypt after redeploys'
+                    }
+                    autoComplete="new-password"
+                    className="w-full px-3 py-2.5 rounded-xl border ng-input text-sm"
+                  />
+                </div>
+                <div className="md:col-span-2 flex flex-wrap items-center gap-2.5 pt-1">
+                  <button
+                    type="submit"
+                    disabled={ghBusy}
+                    className="px-4 py-2.5 rounded-xl text-xs font-semibold border ng-border disabled:opacity-50 min-h-[40px]"
+                  >
+                    {ghBusy ? 'Checking repo...' : 'Verify & Connect Private Repo'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ghBusy || !cloudBackupStatus?.github.configured}
+                    onClick={() => void handlePushGithubSnapshot()}
+                    className="px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[40px]"
+                  >
+                    Push Encrypted Snapshot
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ghBusy || !cloudBackupStatus?.github.configured}
+                    onClick={() => void handleRestoreGithubSnapshot()}
+                    className="px-4 py-2.5 rounded-xl text-xs font-semibold border ng-border disabled:opacity-50 min-h-[40px]"
+                  >
+                    Restore from GitHub
+                  </button>
+                </div>
+              </form>
             </div>
           </div>
         )}

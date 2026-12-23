@@ -7,7 +7,7 @@ import { getDb } from './db.ts';
 import { getPublicUploadUrl, type UploadBucket } from './uploads.ts';
 
 // Minimal structural types matching megajs runtime objects
-interface MegaNode {
+export interface MegaNode {
   nodeId?: string;
   name: string | null;
   size?: number;
@@ -17,13 +17,13 @@ interface MegaNode {
   mkdir(name: string): Promise<MegaNode>;
   upload(
     options: { name: string; size?: number },
-    data?: fs.ReadStream
+    data?: fs.ReadStream | Buffer
   ): { complete: Promise<MegaNode> };
   download(options?: { start?: number; end?: number }): NodeJS.ReadableStream;
   delete(permanent?: boolean): Promise<void>;
 }
 
-interface MegaClient {
+export interface MegaClient {
   ready: Promise<MegaClient>;
   root: MegaNode;
   files: Record<string, MegaNode>;
@@ -31,7 +31,7 @@ interface MegaClient {
   close?(): Promise<void>;
 }
 
-interface ResolvedMegaConfig {
+export interface ResolvedMegaConfig {
   email: string;
   password: string;
   folder: string;
@@ -105,7 +105,7 @@ function getOrCreateMasterKey(): Buffer {
   return generated;
 }
 
-function encryptSecret(plainText: string): string {
+export function encryptSecret(plainText: string): string {
   const key = getOrCreateMasterKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -114,7 +114,7 @@ function encryptSecret(plainText: string): string {
   return `${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`;
 }
 
-function decryptSecret(payload: string): string | null {
+export function decryptSecret(payload: string): string | null {
   try {
     const [ivB64, tagB64, dataB64] = payload.split('.');
     if (!ivB64 || !tagB64 || !dataB64) return null;
@@ -131,7 +131,7 @@ function decryptSecret(payload: string): string | null {
   }
 }
 
-function getActiveMegaConfig(): ResolvedMegaConfig | null {
+export function getActiveMegaConfig(): ResolvedMegaConfig | null {
   if (MEGA_CONFIG.email && MEGA_CONFIG.password) {
     return {
       email: MEGA_CONFIG.email,
@@ -231,7 +231,7 @@ export function clearMegaAdminConfig(): MegaPublicStatus {
   return getMegaStatus();
 }
 
-async function getMegaClient(cfg: ResolvedMegaConfig): Promise<MegaClient> {
+export async function getMegaClient(cfg: ResolvedMegaConfig): Promise<MegaClient> {
   const signature = `${cfg.email}:${cfg.folder}:${cfg.source}`;
   if (clientPromise && clientConfigSignature !== signature) {
     resetClientCache();
@@ -255,13 +255,13 @@ async function getMegaClient(cfg: ResolvedMegaConfig): Promise<MegaClient> {
   return clientPromise;
 }
 
-async function getOrCreateFolder(parent: MegaNode, name: string): Promise<MegaNode> {
+export async function getOrCreateFolder(parent: MegaNode, name: string): Promise<MegaNode> {
   const existing = (parent.children || []).find((child) => child.directory && child.name === name);
   if (existing) return existing;
   return parent.mkdir(name);
 }
 
-async function getAppRootFolder(client: MegaClient, folderName: string): Promise<MegaNode> {
+export async function getAppRootFolder(client: MegaClient, folderName: string): Promise<MegaNode> {
   const folder = await getOrCreateFolder(client.root, folderName);
   rootAppFolderId = folder.nodeId || null;
   return folder;
