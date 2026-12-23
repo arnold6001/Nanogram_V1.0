@@ -1,6 +1,19 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
-import { getAuth, GoogleAuthProvider, signInAnonymously, type Auth } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  getAuth,
+  GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
+  inMemoryPersistence,
+  signInAnonymously,
+  signInWithPopup,
+  signOut,
+  type Auth,
+  type UserCredential,
+} from 'firebase/auth';
 import { getDatabase, type Database } from 'firebase/database';
 import {
   collection,
@@ -45,7 +58,22 @@ export function getFirebaseApp(): FirebaseApp {
 }
 
 const primaryApp = getFirebaseApp();
-export const auth: Auth = getAuth(primaryApp);
+
+function createAuth(appInstance: FirebaseApp): Auth {
+  if (typeof window === 'undefined') {
+    return getAuth(appInstance);
+  }
+  try {
+    return initializeAuth(appInstance, {
+      persistence: [indexedDBLocalPersistence, browserLocalPersistence, inMemoryPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(appInstance);
+  }
+}
+
+export const auth: Auth = createAuth(primaryApp);
 const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '(default)';
 export const db =
   firestoreDatabaseId === '(default)'
@@ -56,6 +84,50 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function getFirebaseAuth(): Auth {
   return auth;
+}
+
+export async function signInWithGooglePopup(): Promise<UserCredential> {
+  // Always use popup resolver explicitly so storage-partitioned browsers never fall into redirect mode.
+  if (auth.currentUser?.isAnonymous) {
+    try {
+      await signOut(auth);
+    } catch {
+      // Proceed even if clearing anonymous state fails.
+    }
+  }
+  return signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
+}
+
+export function formatGoogleAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || 'Google sign-in failed.');
+  if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+    return 'Google sign-in window was closed before finishing. Please try again.';
+  }
+  if (code === 'auth/cancelled-popup-request' || msg.includes('cancelled-popup-request')) {
+    return 'A Google sign-in window is already open. Complete it or try again.';
+  }
+  if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+    return 'Your browser blocked the Google sign-in popup. Allow popups for this site or sign in with email/username below.';
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
+    return 'This domain needs to be added under Firebase Authentication → Authorized domains.';
+  }
+  if (
+    code === 'auth/missing-initial-state' ||
+    msg.toLowerCase().includes('missing initial state') ||
+    msg.toLowerCase().includes('sessionstorage')
+  ) {
+    return 'Your browser blocked sign-in storage for the popup (common in private windows, strict tracking protection, or embedded previews). Open Nanogram in a normal Chrome/Safari tab with popups allowed, or sign in with email, username, or phone below.';
+  }
+  if (
+    msg.includes('the client is offline') ||
+    msg.includes('does not exist') ||
+    msg.includes('NOT_FOUND')
+  ) {
+    return 'Cloud Firestore is not created yet for this Firebase project. Create the default database in Firebase Console and try again.';
+  }
+  return msg;
 }
 
 export function getFirebaseDatabase(): Database {
@@ -182,7 +254,11 @@ function clampString(value: string | null | undefined, maxLength: number): strin
 function safeFirestoreUrl(raw: string | null | undefined): string {
   const val = clampString(raw, FIREBASE_LIMITS.url);
   if (!val || val.includes('..')) return '';
-  if (/^\/uploads\/[a-zA-Z0-9_\-./]+$/.test(val) || /^https?:\/\/.+$/.test(val)) {
+  if (
+    /^\/uploads\/[a-zA-Z0-9_\-./]+$/.test(val) ||
+    /^\/api\/media\/mega\/[a-zA-Z0-9_-]{4,32}$/.test(val) ||
+    /^https?:\/\/.+$/.test(val)
+  ) {
     return val;
   }
   return '';

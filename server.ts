@@ -12,6 +12,7 @@ import messageRoutes from './server/routes/messages.ts';
 import notificationRoutes from './server/routes/notifications.ts';
 import socialRoutes from './server/routes/social.ts';
 import { ensureVapidConfigured } from './server/notifications.ts';
+import { megaMediaRouter } from './server/megaStorage.ts';
 
 async function startServer() {
   ensureDirectories();
@@ -26,7 +27,49 @@ async function startServer() {
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
+  });
+
+  // Same-origin proxy for Firebase Auth handler (/__, eliminates storage-partitioned missing-initial-state errors when VITE_FIREBASE_AUTH_DOMAIN matches this host)
+  const firebaseAuthProxyTarget = (
+    process.env.FIREBASE_AUTH_PROXY_TARGET || 'https://nanogram-98a71.firebaseapp.com'
+  ).replace(/\/+$/, '');
+  app.use(['/__/auth', '/__/firebase'], async (req, res) => {
+    try {
+      const targetUrl = `${firebaseAuthProxyTarget}${req.originalUrl}`;
+      const forwardHeaders: Record<string, string> = {};
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lower = k.toLowerCase();
+        if (
+          lower === 'host' ||
+          lower === 'connection' ||
+          lower === 'content-length' ||
+          lower === 'accept-encoding' ||
+          v === undefined
+        ) {
+          continue;
+        }
+        forwardHeaders[k] = Array.isArray(v) ? v.join(', ') : v;
+      }
+      const upstream = await fetch(targetUrl, {
+        method: req.method,
+        headers: forwardHeaders,
+        redirect: 'manual',
+      });
+      res.status(upstream.status);
+      upstream.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (lower === 'content-encoding' || lower === 'content-length' || lower === 'transfer-encoding') {
+          return;
+        }
+        res.setHeader(key, value);
+      });
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.send(buf);
+    } catch {
+      res.status(502).send('Unable to reach Firebase Auth handler.');
+    }
   });
 
   // Static media uploads (no directory listing, strict nosniff)
@@ -48,6 +91,7 @@ async function startServer() {
   });
 
   // API routes
+  app.use('/api/media/mega', megaMediaRouter);
   app.use('/api/auth', authRoutes);
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);

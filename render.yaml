@@ -57,3 +57,9 @@ services:
         value: 1:278477616831:web:14617f0205a07a1b98b80a
       - key: VITE_FIREBASE_MEASUREMENT_ID
         value: G-SEDTGCJY94
+      - key: MEGA_EMAIL
+        sync: false
+      - key: MEGA_PASSWORD
+        sync: false
+      - key: MEGA_FOLDER
+        value: Nanogram

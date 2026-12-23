@@ -7,9 +7,9 @@ import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
 import { getClientIp } from '../security.ts';
 import { syncPostHashtags } from '../social-data.ts';
+import { saveUploadedMedia } from '../megaStorage.ts';
 import {
   getMediaKindFromMime,
-  getPublicUploadUrl,
   uploadAvatar,
   uploadChronicleMedia,
   uploadInsightMedia,
@@ -564,13 +564,13 @@ router.patch('/profile', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // POST /api/profile/avatar
-router.post('/profile/avatar', requireAuth, uploadAvatar.single('file'), (req: AuthedRequest, res) => {
+router.post('/profile/avatar', requireAuth, uploadAvatar.single('file'), async (req: AuthedRequest, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'Please select an image file.' });
     return;
   }
 
-  const avatarUrl = getPublicUploadUrl('avatars', req.file.filename);
+  const avatarUrl = await saveUploadedMedia('avatars', req.file);
   const db = getDb();
   db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(avatarUrl, req.user!.id);
 
@@ -899,14 +899,14 @@ router.get('/saved-posts', requireAuth, (req: AuthedRequest, res) => {
 });
 
 // POST /api/posts
-router.post('/posts', requireAuth, uploadPostMedia.single('media'), (req: AuthedRequest, res) => {
+router.post('/posts', requireAuth, uploadPostMedia.single('media'), async (req: AuthedRequest, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'Please attach a photo or video.' });
     return;
   }
 
   const caption = String(req.body.caption || '').trim().slice(0, 600);
-  const mediaUrl = getPublicUploadUrl('posts', req.file.filename);
+  const mediaUrl = await saveUploadedMedia('posts', req.file);
   const mediaKind = getMediaKindFromMime(req.file.mimetype);
   const now = Date.now();
 
@@ -955,14 +955,14 @@ router.post('/posts', requireAuth, uploadPostMedia.single('media'), (req: Authed
 });
 
 // POST /api/insights
-router.post('/insights', requireAuth, uploadInsightMedia.single('media'), (req: AuthedRequest, res) => {
+router.post('/insights', requireAuth, uploadInsightMedia.single('media'), async (req: AuthedRequest, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'Please attach a vertical video or photo for your Insight.' });
     return;
   }
 
   const caption = String(req.body.caption || '').trim().slice(0, 600);
-  const mediaUrl = getPublicUploadUrl('insights', req.file.filename);
+  const mediaUrl = await saveUploadedMedia('insights', req.file);
   const mediaKind = getMediaKindFromMime(req.file.mimetype);
   const now = Date.now();
 
@@ -1311,7 +1311,7 @@ router.post(
     { name: 'media', maxCount: 1 },
     { name: 'audio', maxCount: 1 },
   ]),
-  (req: AuthedRequest, res) => {
+  async (req: AuthedRequest, res) => {
     const files = (req.files || {}) as Record<string, Express.Multer.File[]>;
     const mediaFile = files.media?.[0];
     const audioFile = files.audio?.[0];
@@ -1322,9 +1322,9 @@ router.post(
     }
 
     const caption = String(req.body.caption || '').trim().slice(0, 200);
-    const mediaUrl = getPublicUploadUrl('chronicles', mediaFile.filename);
+    const mediaUrl = await saveUploadedMedia('chronicles', mediaFile);
     const mediaKind = getMediaKindFromMime(mediaFile.mimetype);
-    const audioUrl = audioFile ? getPublicUploadUrl('chronicles', audioFile.filename) : '';
+    const audioUrl = audioFile ? await saveUploadedMedia('chronicles', audioFile) : '';
     const audioTitle = audioFile
       ? String(req.body.audioTitle || '').trim().slice(0, 80) || 'Original audio'
       : '';

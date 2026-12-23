@@ -8,14 +8,14 @@ import {
 } from 'react';
 import {
   onAuthStateChanged,
-  signInWithPopup,
   signOut as firebaseSignOut,
   type User as FirebaseUser,
 } from 'firebase/auth';
 import {
   auth,
   fetchSyncedCounts,
-  googleProvider,
+  formatGoogleAuthError,
+  signInWithGooglePopup,
   syncUserDataToFirestore,
   type CloudSyncSummary,
 } from '../lib/firebase';
@@ -36,17 +36,6 @@ const FirebaseContext = createContext<FirebaseContextValue | null>(null);
 
 function formatSyncError(err: unknown): string {
   if (!(err instanceof Error)) return 'Could not connect to Cloud Firestore.';
-  if (err.message.includes('popup-closed-by-user')) return 'Google sign-in popup was closed.';
-  if (err.message.includes('auth/unauthorized-domain')) {
-    return 'This domain is not yet authorized in Firebase Authentication.';
-  }
-  if (
-    err.message.includes('the client is offline') ||
-    err.message.includes('does not exist') ||
-    err.message.includes('NOT_FOUND')
-  ) {
-    return 'Cloud Firestore is not created yet for this Firebase project. Create the default database in Firebase Console and try again.';
-  }
   if (err.message.startsWith('{')) {
     try {
       const parsed = JSON.parse(err.message) as { error?: string };
@@ -55,7 +44,7 @@ function formatSyncError(err: unknown): string {
       return 'Firestore permission denied.';
     }
   }
-  return err.message;
+  return formatGoogleAuthError(err);
 }
 
 export function FirebaseProvider({ children }: { children: ReactNode }) {
@@ -125,7 +114,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
   const connectGoogle = useCallback(async (): Promise<boolean> => {
     setSyncError('');
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGooglePopup();
       if (user) {
         setSyncing(true);
         try {

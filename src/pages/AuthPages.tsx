@@ -11,10 +11,9 @@ import {
   ShieldCheck,
   XCircle,
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { auth, ensureFirebaseSession, googleProvider } from '../lib/firebase';
+import { ensureFirebaseSession, formatGoogleAuthError, signInWithGooglePopup } from '../lib/firebase';
 import type { AuthUser } from '../types';
 
 type AuthMode = 'login' | 'register' | 'forgot';
@@ -150,7 +149,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     setError('');
     setStatusMessage('');
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithGooglePopup();
       const idToken = await cred.user.getIdToken();
       const res = await apiRequest<{ token: string; user: AuthUser; isNewUser?: boolean }>(
         '/api/auth/google',
@@ -163,14 +162,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
       signIn(res.token, res.user);
       onNavigate('/');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google sign-in failed.';
-      if (msg.includes('popup-closed-by-user')) {
-        setError('Google sign-in popup was closed.');
-      } else if (msg.includes('auth/unauthorized-domain')) {
-        setError('This domain needs to be added under Firebase Authentication → Authorized domains.');
-      } else {
-        setError(msg);
-      }
+      setError(formatGoogleAuthError(err));
     } finally {
       setGoogleBusy(false);
     }

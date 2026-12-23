@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nanogram-shell-v1';
+const CACHE_NAME = 'nanogram-shell-v2';
 const SHELL_ASSETS = [
   '/icon.svg',
   '/pwa-192x192.png',
@@ -34,7 +34,11 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/uploads/')) return;
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/uploads/') ||
+    url.pathname.startsWith('/__/')
+  ) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

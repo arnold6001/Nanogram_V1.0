@@ -7,7 +7,8 @@ import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
 import { getClientIp, resolveSafeUploadPath } from '../security.ts';
-import { getMediaKindFromMime, getPublicUploadUrl, uploadMessageMedia } from '../uploads.ts';
+import { deleteMegaFileByUrl, isMegaMediaUrl, saveUploadedMedia } from '../megaStorage.ts';
+import { getMediaKindFromMime, uploadMessageMedia } from '../uploads.ts';
 
 const router = Router();
 
@@ -18,6 +19,7 @@ const sendMessageSchema = z.object({
   replyToId: z.number().int().positive().optional(),
   mediaUrl: z.union([
     z.string().regex(/^\/uploads\/messages\/[\w.-]+$/),
+    z.string().regex(/^\/api\/media\/mega\/[a-zA-Z0-9_-]{4,32}$/),
     z.string().url(),
   ]).optional(),
   mediaKind: z.enum(['image', 'video', 'audio']).optional(),
@@ -38,13 +40,14 @@ function isBlockedPair(db: ReturnType<typeof getDb>, firstUserId: number, second
   `).get(firstUserId, secondUserId, secondUserId, firstUserId));
 }
 
-router.post('/upload', requireAuth, uploadMessageMedia.single('media'), (req: AuthedRequest, res) => {
+router.post('/upload', requireAuth, uploadMessageMedia.single('media'), async (req: AuthedRequest, res) => {
   if (!req.file) {
     res.status(400).json({ error: 'Choose an image, video, or audio file to send.' });
     return;
   }
+  const mediaUrl = await saveUploadedMedia('messages', req.file);
   res.status(201).json({
-    mediaUrl: getPublicUploadUrl('messages', req.file.filename),
+    mediaUrl,
     mediaKind: getMediaKindFromMime(req.file.mimetype),
   });
 });
@@ -453,17 +456,21 @@ router.delete('/:messageId', requireAuth, (req: AuthedRequest, res) => {
       SELECT COUNT(*) AS count FROM messages WHERE media_url = ? AND id != ?
     `).get(message.media_url, messageId) as { count: number };
     if (remaining.count === 0) {
-      const filename = message.media_url.split('/').pop() || '';
-      const mediaPath = resolveSafeUploadPath(UPLOAD_SUBDIRS.messages, filename);
-      if (!mediaPath) {
-        res.status(500).json({ error: 'Could not safely remove this message attachment.' });
-        return;
-      }
-      try {
-        fs.unlinkSync(mediaPath);
-      } catch (err) {
-        if (!(err instanceof Error) || !('code' in err) || err.code !== 'ENOENT') {
-          throw err;
+      if (isMegaMediaUrl(message.media_url)) {
+        void deleteMegaFileByUrl(message.media_url);
+      } else {
+        const filename = message.media_url.split('/').pop() || '';
+        const mediaPath = resolveSafeUploadPath(UPLOAD_SUBDIRS.messages, filename);
+        if (!mediaPath) {
+          res.status(500).json({ error: 'Could not safely remove this message attachment.' });
+          return;
+        }
+        try {
+          fs.unlinkSync(mediaPath);
+        } catch (err) {
+          if (!(err instanceof Error) || !('code' in err) || err.code !== 'ENOENT') {
+            throw err;
+          }
         }
       }
     }
