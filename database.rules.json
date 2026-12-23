@@ -1,23 +1,67 @@
 {
   "rules": {
-    ".read": "auth != null",
-    ".write": "auth != null",
+    ".read": false,
+    ".write": false,
     "presence": {
       "$userId": {
         ".read": "auth != null",
-        ".write": "auth != null"
+        ".write": "auth != null",
+        ".validate": "newData.hasChildren(['online', 'lastSeen']) && newData.child('online').isBoolean() && newData.child('lastSeen').isNumber()"
       }
     },
     "stories": {
+      ".read": "auth != null",
       "$storyId": {
         ".read": "auth != null",
-        ".write": "auth != null"
+        ".write": "auth != null",
+        ".validate": "!newData.exists() || (newData.hasChildren(['id', 'userId', 'username', 'mediaUrl', 'mediaType', 'createdAt', 'expiresAt']) && newData.child('username').isString() && newData.child('mediaUrl').isString() && (newData.child('mediaType').val() === 'image' || newData.child('mediaType').val() === 'video') && newData.child('createdAt').isNumber() && newData.child('expiresAt').isNumber())",
+        "viewers": {
+          "$viewerId": {
+            ".validate": "newData.isNumber()"
+          }
+        },
+        "likes": {
+          "$likerId": {
+            ".validate": "newData.isBoolean()"
+          }
+        }
       }
     },
     "chats": {
       "$chatId": {
         ".read": "auth != null",
-        ".write": "auth != null"
+        ".write": "auth != null",
+        "lastMessage": {
+          ".validate": "newData.isString()"
+        },
+        "lastUpdated": {
+          ".validate": "newData.isNumber()"
+        },
+        "unreadCount": {
+          "$userId": {
+            ".validate": "newData.isNumber() && newData.val() >= 0"
+          }
+        },
+        "typingUsers": {
+          "$userId": {
+            ".validate": "newData.isBoolean()"
+          }
+        },
+        "messages": {
+          "$messageId": {
+            ".validate": "!newData.exists() || (newData.hasChildren(['id', 'senderId', 'text', 'createdAt']) && newData.child('senderId').isNumber() && newData.child('text').isString() && newData.child('createdAt').isNumber())",
+            "reactions": {
+              "$reactorId": {
+                ".validate": "newData.isString()"
+              }
+            },
+            "seenBy": {
+              "$readerId": {
+                ".validate": "newData.isBoolean()"
+              }
+            }
+          }
+        }
       }
     }
   }

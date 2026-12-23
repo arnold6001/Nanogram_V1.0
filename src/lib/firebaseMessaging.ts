@@ -21,7 +21,7 @@ export interface FirebaseChatMessage {
   id: string;
   senderId: number;
   text: string;
-  mediaUrl?: string;
+  mediaUrl?: string | null;
   mediaType?: 'text' | 'image' | 'video' | 'audio';
   replyTo?: { messageId: string; senderName: string; snippet: string } | null;
   reactions?: Record<string, string>;
@@ -55,7 +55,7 @@ export async function sendFirebaseMessage(input: {
     id: messageRef.key!,
     senderId: input.senderId,
     text: input.text,
-    mediaUrl: input.mediaUrl,
+    mediaUrl: input.mediaUrl ?? null,
     mediaType: input.mediaType || 'text',
     replyTo: input.replyTo || null,
     reactions: {},
