@@ -15,6 +15,7 @@ import { NotificationsPage } from './pages/NotificationsPage';
 import { PostDetailPage } from './pages/PostDetailPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { SearchPage } from './pages/SearchPage';
+import { SavedPage } from './pages/SavedPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function NanogramRouter() {
@@ -165,6 +166,7 @@ function NanogramRouter() {
 
   const profileMatch = pathname.match(/^\/profile\/([^/]+)/);
   const postMatch = pathname.match(/^\/post\/(\d+)/);
+  const searchTagMatch = pathname.match(/^\/search\/tag\/([^/]+)/);
 
   let content = (
     <FeedPage
@@ -175,7 +177,15 @@ function NanogramRouter() {
   );
 
   if (pathname.startsWith('/search')) {
-    content = <SearchPage onNavigate={navigate} onStartMessage={handleStartMessage} />;
+    content = (
+      <SearchPage
+        initialQuery={searchTagMatch ? `#${decodeURIComponent(searchTagMatch[1])}` : ''}
+        onNavigate={navigate}
+        onStartMessage={handleStartMessage}
+      />
+    );
+  } else if (pathname.startsWith('/saved')) {
+    content = <SavedPage onNavigate={navigate} />;
   } else if (pathname.startsWith('/insights')) {
     content = (
       <InsightsPage

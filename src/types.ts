@@ -26,6 +26,8 @@ export interface UserSummary {
   hasBadge?: boolean;
   nantaggersCount?: number;
   isNantagged: boolean;
+  followStatus?: 'none' | 'pending' | 'following';
+  isPrivate?: boolean;
   isSelf?: boolean;
 }
 
@@ -39,6 +41,7 @@ export interface PostItem {
   likesCount: number;
   commentsCount: number;
   isLiked: boolean;
+  isSaved?: boolean;
   createdAt: number;
   author: {
     id: number;
@@ -47,6 +50,7 @@ export interface PostItem {
     avatarUrl: string;
     hasBadge?: boolean;
     isNantagged: boolean;
+    followStatus?: 'none' | 'pending' | 'following';
   };
 }
 
@@ -121,6 +125,9 @@ export interface UserProfile {
   postsCount: number;
   insightsCount: number;
   isNantagged: boolean;
+  followStatus?: 'none' | 'pending' | 'following';
+  isPrivate?: boolean;
+  canViewPosts?: boolean;
   isSelf: boolean;
 }
 

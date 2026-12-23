@@ -99,6 +99,7 @@ export function FeedPage({ refreshKey, onNavigate, onOpenCreate }: FeedPageProps
                 post={post}
                 onNavigate={onNavigate}
                 onUpdate={handleUpdatePost}
+                onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
               />
             ))}
           </div>

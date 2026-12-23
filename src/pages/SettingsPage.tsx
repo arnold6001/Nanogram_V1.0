@@ -65,6 +65,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   // Privacy state
   const [isPrivate, setIsPrivate] = useState(Boolean(user?.isPrivate));
   const [showActivity, setShowActivity] = useState(user?.showActivity !== false);
+  const [blockedUsers, setBlockedUsers] = useState<Array<{ id: number; username: string; displayName: string; avatarUrl: string }>>([]);
 
   // Push notifications state
   const [pushStatus, setPushStatus] = useState<PushClientStatus>({
@@ -81,6 +82,13 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   useEffect(() => {
     void getPushStatus().then(setPushStatus);
   }, []);
+
+  useEffect(() => {
+    if (section !== 'privacy') return;
+    apiRequest<{ users: typeof blockedUsers }>('/api/users/blocked')
+      .then((res) => setBlockedUsers(res.users))
+      .catch((err) => setError((err as Error).message));
+  }, [section]);
 
   if (!user) return null;
 
@@ -205,6 +213,16 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
       );
       updateUser({ isPrivate: res.isPrivate, showActivity: res.showActivity });
       setNotice('Privacy preferences saved.');
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const unblockUser = async (targetId: number) => {
+    try {
+      await apiRequest(`/api/users/${targetId}/block`, { method: 'DELETE' });
+      setBlockedUsers((prev) => prev.filter((blocked) => blocked.id !== targetId));
+      setNotice('Account unblocked.');
     } catch (err) {
       setError((err as Error).message);
     }
@@ -786,6 +804,28 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
                     />
                   </button>
                 </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Blocked accounts</h3>
+                  <p className="text-xs ng-muted">Blocked members cannot appear in your feed, search, or conversations.</p>
+                </div>
+                {blockedUsers.length === 0 ? (
+                  <p className="text-xs ng-muted">You have not blocked anyone.</p>
+                ) : (
+                  blockedUsers.map((blocked) => (
+                    <div key={blocked.id} className="flex items-center justify-between gap-3 ng-surface-alt rounded-xl p-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate">{blocked.displayName}</div>
+                        <div className="text-xs ng-muted">@{blocked.username}</div>
+                      </div>
+                      <button type="button" onClick={() => unblockUser(blocked.id)} className="px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold">
+                        Unblock
+                      </button>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           )}

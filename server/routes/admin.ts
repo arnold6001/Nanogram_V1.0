@@ -14,6 +14,7 @@ import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAdmin, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { syncPostHashtags } from '../social-data.ts';
 import {
   constantTimeEqual,
   generateSessionToken,
@@ -48,6 +49,10 @@ const badgeSchema = z.object({
 
 const roleSchema = z.object({
   role: z.enum(['user', 'admin']),
+});
+
+const reportResolutionSchema = z.object({
+  status: z.enum(['reviewed', 'dismissed']),
 });
 
 const MAX_FAILED_ATTEMPTS = 5;
@@ -349,6 +354,62 @@ router.get('/users', requireAdmin, (_req, res) => {
       createdAt: u.created_at,
     })),
   });
+});
+
+// GET /api/admin/reports
+router.get('/reports', requireAdmin, (_req, res) => {
+  const rows = getDb().prepare(`
+    SELECT r.id, r.reason, r.status, r.created_at,
+           reporter.username AS reporter_username,
+           target.id AS target_id, target.username AS target_username, target.display_name AS target_display_name
+    FROM account_reports r
+    JOIN users reporter ON reporter.id = r.reporter_id
+    JOIN users target ON target.id = r.target_id
+    ORDER BY CASE r.status WHEN 'open' THEN 0 ELSE 1 END, r.created_at DESC
+    LIMIT 500
+  `).all() as Array<{
+    id: number; reason: string; status: 'open' | 'reviewed' | 'dismissed'; created_at: number;
+    reporter_username: string; target_id: number; target_username: string; target_display_name: string;
+  }>;
+  res.json({
+    reports: rows.map((row) => ({
+      id: row.id,
+      reason: row.reason,
+      status: row.status,
+      createdAt: row.created_at,
+      reporterUsername: row.reporter_username,
+      target: { id: row.target_id, username: row.target_username, displayName: row.target_display_name },
+    })),
+  });
+});
+
+// PATCH /api/admin/reports/:id
+router.patch('/reports/:id', requireAdmin, (req: AuthedRequest, res) => {
+  const reportId = Number(req.params.id);
+  const parsed = reportResolutionSchema.safeParse(req.body);
+  if (!Number.isInteger(reportId) || reportId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Invalid report update.' });
+    return;
+  }
+  const db = getDb();
+  const info = db.prepare(`
+    UPDATE account_reports
+    SET status = ?, reviewed_by = ?, reviewed_at = ?
+    WHERE id = ? AND status = 'open'
+  `).run(parsed.data.status, req.user!.id, Date.now(), reportId);
+  if (info.changes === 0) {
+    res.status(404).json({ error: 'Open report not found.' });
+    return;
+  }
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: `report_${parsed.data.status}`,
+    actorUsername: req.user!.username,
+    targetLabel: `report:${reportId}`,
+    ipAddress: getClientIp(req),
+  });
+  res.json({ ok: true, status: parsed.data.status });
 });
 
 // PATCH /api/admin/users/:id/role (Grant or revoke administrator access)
@@ -849,6 +910,12 @@ router.get('/backup', requireAdmin, (req: AuthedRequest, res) => {
       ORDER BY id ASC
     `).all(),
     nantags: db.prepare('SELECT follower_id, following_id, created_at FROM nantags').all(),
+    follow_requests: db.prepare('SELECT requester_id, target_id, created_at FROM follow_requests').all(),
+    user_blocks: db.prepare('SELECT blocker_id, blocked_id, created_at FROM user_blocks').all(),
+    account_reports: db.prepare(`
+      SELECT reporter_id, target_id, reason, status, created_at, reviewed_at
+      FROM account_reports
+    `).all(),
     posts: db.prepare(`
       SELECT id, user_id, post_type, caption, media_url, media_kind, shares_count, created_at
       FROM posts ORDER BY id ASC
@@ -862,6 +929,7 @@ router.get('/backup', requireAdmin, (req: AuthedRequest, res) => {
       SELECT id, chronicle_id, user_id, body, created_at FROM chronicle_comments ORDER BY id ASC
     `).all(),
     likes: db.prepare('SELECT user_id, post_id, created_at FROM likes').all(),
+    saved_posts: db.prepare('SELECT user_id, post_id, created_at FROM saved_posts').all(),
     comments: db.prepare('SELECT id, post_id, user_id, body, created_at FROM comments ORDER BY id ASC').all(),
     messages: db.prepare(`
       SELECT id, sender_id, receiver_id, body, shared_post_id, read_at, created_at FROM messages ORDER BY id ASC
@@ -892,6 +960,10 @@ const backupRestoreSchema = z.object({
   version: z.number().int().min(1),
   users: z.array(z.record(z.string(), z.unknown())).max(100000),
   nantags: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  follow_requests: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  user_blocks: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  account_reports: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  saved_posts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   posts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicles: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicle_reactions: z.array(z.record(z.string(), z.unknown())).optional().default([]),
@@ -976,6 +1048,28 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
       if (f && t && f !== t) insertNantag.run(f, t, Number(raw.created_at) || Date.now());
     }
 
+    const insertFollowRequest = db.prepare(
+      'INSERT OR IGNORE INTO follow_requests (requester_id, target_id, created_at) VALUES (?, ?, ?)'
+    );
+    for (const raw of data.follow_requests) {
+      const requesterId = userIdMap.get(Number(raw.requester_id));
+      const targetId = userIdMap.get(Number(raw.target_id));
+      if (requesterId && targetId && requesterId !== targetId) {
+        insertFollowRequest.run(requesterId, targetId, Number(raw.created_at) || Date.now());
+      }
+    }
+
+    const insertBlock = db.prepare(
+      'INSERT OR IGNORE INTO user_blocks (blocker_id, blocked_id, created_at) VALUES (?, ?, ?)'
+    );
+    for (const raw of data.user_blocks) {
+      const blockerId = userIdMap.get(Number(raw.blocker_id));
+      const blockedId = userIdMap.get(Number(raw.blocked_id));
+      if (blockerId && blockedId && blockerId !== blockedId) {
+        insertBlock.run(blockerId, blockedId, Number(raw.created_at) || Date.now());
+      }
+    }
+
     const existingPostCheck = db.prepare(
       'SELECT id FROM posts WHERE user_id = ? AND media_url = ? AND created_at = ? LIMIT 1'
     );
@@ -993,19 +1087,23 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
       const existing = existingPostCheck.get(uid, mediaUrl, createdAt) as { id: number } | undefined;
       if (existing) {
         if (Number.isInteger(oldId)) postIdMap.set(oldId, existing.id);
+        syncPostHashtags(db, existing.id, String(raw.caption || ''));
         continue;
       }
 
+      const caption = String(raw.caption || '');
       const info = insertPost.run(
         uid,
         raw.post_type === 'insight' ? 'insight' : 'post',
-        String(raw.caption || ''),
+        caption,
         mediaUrl,
         raw.media_kind === 'video' ? 'video' : 'image',
         Math.max(0, Number(raw.shares_count) || 0),
         createdAt
       );
-      if (Number.isInteger(oldId)) postIdMap.set(oldId, Number(info.lastInsertRowid));
+      const restoredPostId = Number(info.lastInsertRowid);
+      if (Number.isInteger(oldId)) postIdMap.set(oldId, restoredPostId);
+      syncPostHashtags(db, restoredPostId, caption);
       restoredPosts += 1;
     }
 
@@ -1046,6 +1144,15 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
       const uid = userIdMap.get(Number(raw.user_id));
       const pid = postIdMap.get(Number(raw.post_id));
       if (uid && pid) insertLike.run(uid, pid, Number(raw.created_at) || Date.now());
+    }
+
+    const insertSavedPost = db.prepare(
+      'INSERT OR IGNORE INTO saved_posts (user_id, post_id, created_at) VALUES (?, ?, ?)'
+    );
+    for (const raw of data.saved_posts) {
+      const uid = userIdMap.get(Number(raw.user_id));
+      const pid = postIdMap.get(Number(raw.post_id));
+      if (uid && pid) insertSavedPost.run(uid, pid, Number(raw.created_at) || Date.now());
     }
 
     const insertComment = db.prepare(
@@ -1129,6 +1236,31 @@ router.post('/restore', requireAdmin, (req: AuthedRequest, res) => {
         raw.status === 'resolved' ? 'resolved' : 'pending',
         createdAt,
         raw.resolved_at ? Number(raw.resolved_at) : null
+      );
+    }
+
+    const existingReport = db.prepare(`
+      SELECT id FROM account_reports
+      WHERE reporter_id = ? AND target_id = ? AND reason = ? AND created_at = ?
+    `);
+    const insertReport = db.prepare(`
+      INSERT INTO account_reports (reporter_id, target_id, reason, status, created_at, reviewed_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    for (const raw of data.account_reports) {
+      const reporterId = userIdMap.get(Number(raw.reporter_id));
+      const targetId = userIdMap.get(Number(raw.target_id));
+      const reason = String(raw.reason || '');
+      const createdAt = Number(raw.created_at) || Date.now();
+      if (!reporterId || !targetId || reporterId === targetId || !reason ||
+        existingReport.get(reporterId, targetId, reason, createdAt)) continue;
+      insertReport.run(
+        reporterId,
+        targetId,
+        reason,
+        raw.status === 'reviewed' || raw.status === 'dismissed' ? raw.status : 'open',
+        createdAt,
+        raw.reviewed_at ? Number(raw.reviewed_at) : null
       );
     }
   });

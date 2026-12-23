@@ -1,56 +1,115 @@
 import { useEffect, useState } from 'react';
-import { MessageCircle, Search } from 'lucide-react';
+import { Hash, MessageCircle, Search } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { PostCard } from '../components/PostCard';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
 import { formatCount } from '../lib/format';
-import type { UserSummary } from '../types';
+import type { PostItem, UserSummary } from '../types';
 
 interface SearchPageProps {
+  initialQuery?: string;
   onNavigate: (path: string) => void;
   onStartMessage: (userId: number) => void;
 }
 
-export function SearchPage({ onNavigate, onStartMessage }: SearchPageProps) {
-  const [query, setQuery] = useState('');
+export function SearchPage({ initialQuery = '', onNavigate, onStartMessage }: SearchPageProps) {
+  const [query, setQuery] = useState(initialQuery);
   const [users, setUsers] = useState<UserSummary[]>([]);
+  const [posts, setPosts] = useState<PostItem[]>([]);
+  const [trendingTags, setTrendingTags] = useState<Array<{ tag: string; postsCount: number }>>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [searchError, setSearchError] = useState('');
+
+  useEffect(() => {
+    setQuery(initialQuery);
+  }, [initialQuery]);
+
+  useEffect(() => {
+    apiRequest<{ tags: Array<{ tag: string; postsCount: number }> }>('/api/hashtags/trending')
+      .then((res) => setTrendingTags(res.tags))
+      .catch((err) => setSearchError((err as Error).message));
+  }, []);
 
   useEffect(() => {
     setLoading(true);
+    setSearchError('');
+    const searchTag = query.trim().startsWith('#') ? query.trim().slice(1) : '';
     const timer = setTimeout(() => {
-      apiRequest<{ users: UserSummary[] }>(`/api/users/search?q=${encodeURIComponent(query)}`)
-        .then((res) => setUsers(res.users))
-        .catch(() => {})
+      const request = searchTag
+        ? apiRequest<{ posts: PostItem[] }>(`/api/hashtags/${encodeURIComponent(searchTag)}/posts`)
+            .then((res) => {
+              setPosts(res.posts);
+              setUsers([]);
+              setNextOffset(null);
+            })
+        : apiRequest<{ users: UserSummary[]; nextOffset: number | null }>(
+            `/api/users/search?q=${encodeURIComponent(query)}&limit=50`
+          )
+            .then((res) => {
+              setUsers(res.users);
+              setPosts([]);
+              setNextOffset(res.nextOffset);
+            });
+      request.catch(() => {
+        setUsers([]);
+        setPosts([]);
+        setSearchError('Search could not be completed. Please try again.');
+      })
         .finally(() => setLoading(false));
     }, 180);
     return () => clearTimeout(timer);
   }, [query]);
 
+  const loadMoreUsers = async () => {
+    if (nextOffset === null || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const res = await apiRequest<{ users: UserSummary[]; nextOffset: number | null }>(
+        `/api/users/search?q=${encodeURIComponent(query)}&limit=50&offset=${nextOffset}`
+      );
+      setUsers((prev) => [...prev, ...res.users]);
+      setNextOffset(res.nextOffset);
+    } catch (err) {
+      setSearchError((err as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
   const toggleNantag = async (target: UserSummary) => {
     try {
-      const res = await apiRequest<{ isNantagged: boolean; nantaggersCount: number }>(
+      const res = await apiRequest<{ isNantagged: boolean; followStatus: 'none' | 'pending' | 'following'; nantaggersCount: number }>(
         `/api/nantag/${target.id}`,
         { method: 'POST' }
       );
       setUsers((prev) =>
         prev.map((u) =>
           u.id === target.id
-            ? { ...u, isNantagged: res.isNantagged, nantaggersCount: res.nantaggersCount }
+            ? {
+                ...u,
+                isNantagged: res.isNantagged,
+                followStatus: res.followStatus,
+                nantaggersCount: res.nantaggersCount,
+              }
             : u
         )
       );
-    } catch {
-      // ignore
+    } catch (err) {
+      setSearchError((err as Error).message);
     }
   };
+
+  const isTagSearch = query.trim().startsWith('#');
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 lg:py-10 space-y-6">
       <div className="space-y-1">
-        <h1 className="font-display text-2xl font-bold tracking-tight">Discover People</h1>
+        <h1 className="font-display text-2xl font-bold tracking-tight">Discover</h1>
         <p className="text-sm ng-muted">
-          Verified accounts appear here instantly. Search by username or display name and Nantag them.
+          Find every active member or explore posts by hashtag.
         </p>
       </div>
 
@@ -60,19 +119,60 @@ export function SearchPage({ onNavigate, onStartMessage }: SearchPageProps) {
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search usernames or names..."
+          placeholder="Search people or #hashtags..."
           autoFocus
           className="w-full pl-11 pr-4 py-3 rounded-2xl border ng-border ng-surface text-sm outline-none min-h-[48px]"
           style={{ color: 'var(--ng-text)' }}
         />
       </div>
+      {searchError && (
+        <p role="alert" className="text-sm" style={{ color: 'var(--ng-danger)' }}>
+          {searchError}
+        </p>
+      )}
+
+      {!query.trim() && trendingTags.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-sm font-semibold">Trending hashtags</h2>
+          <div className="flex flex-wrap gap-2">
+            {trendingTags.map((tag) => (
+              <button
+                type="button"
+                key={tag.tag}
+                onClick={() => setQuery(`#${tag.tag}`)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border ng-border ng-surface text-xs font-semibold"
+              >
+                <Hash className="w-3 h-3" />
+                {tag.tag}
+                <span className="ng-muted">{formatCount(tag.postsCount)}</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       <div className="ng-surface border rounded-2xl divide-y" style={{ borderColor: 'var(--ng-border)' }}>
         {loading ? (
           <p className="text-sm ng-muted text-center py-10">Searching Nanogram...</p>
+        ) : isTagSearch ? (
+          posts.length === 0 ? (
+            <p className="text-sm ng-muted text-center py-10">No posts found for {query}.</p>
+          ) : (
+            <div className="p-3 space-y-4">
+              {posts.map((post) => (
+                <PostCard
+                  key={post.id}
+                  post={post}
+                  onNavigate={onNavigate}
+                  onUpdate={(updated) => setPosts((prev) => prev.map((item) => item.id === updated.id ? updated : item))}
+                  onDelete={(id) => setPosts((prev) => prev.filter((item) => item.id !== id))}
+                />
+              ))}
+            </div>
+          )
         ) : users.length === 0 ? (
           <p className="text-sm ng-muted text-center py-10">
-            No verified users matched "{query}".
+            No active members matched "{query}".
           </p>
         ) : (
           users.map((person) => (
@@ -98,6 +198,7 @@ export function SearchPage({ onNavigate, onStartMessage }: SearchPageProps) {
                   {person.bio && (
                     <p className="text-xs ng-muted truncate mt-0.5 max-w-md">{person.bio}</p>
                   )}
+                  {person.isPrivate && <p className="text-[11px] ng-muted mt-0.5">Private account</p>}
                 </div>
               </button>
 
@@ -123,7 +224,13 @@ export function SearchPage({ onNavigate, onStartMessage }: SearchPageProps) {
                         : undefined
                     }
                   >
-                    {person.isNantagged ? 'Nantagged' : 'Nantag'}
+                    {person.followStatus === 'pending'
+                        ? 'Requested'
+                        : person.isNantagged
+                          ? 'Nantagged'
+                          : person.isPrivate
+                            ? 'Request'
+                            : 'Nantag'}
                   </button>
                 </div>
               )}
@@ -131,6 +238,16 @@ export function SearchPage({ onNavigate, onStartMessage }: SearchPageProps) {
           ))
         )}
       </div>
+      {!loading && !isTagSearch && nextOffset !== null && (
+        <button
+          type="button"
+          onClick={loadMoreUsers}
+          disabled={loadingMore}
+          className="w-full py-3 rounded-xl border ng-border text-sm font-semibold disabled:opacity-50"
+        >
+          {loadingMore ? 'Loading members...' : 'Load more members'}
+        </button>
+      )}
     </div>
   );
 }

@@ -14,6 +14,13 @@ const sendMessageSchema = z.object({
   sharedPostId: z.number().int().positive().optional(),
 });
 
+function isBlockedPair(db: ReturnType<typeof getDb>, firstUserId: number, secondUserId: number): boolean {
+  return Boolean(db.prepare(`
+    SELECT 1 FROM user_blocks
+    WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)
+  `).get(firstUserId, secondUserId, secondUserId, firstUserId));
+}
+
 // GET /api/messages/conversations
 router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
@@ -28,13 +35,14 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
 
   const conversations = peers
     .map(({ peer_id }) => {
+      if (isBlockedPair(db, viewerId, peer_id)) return null;
       const peer = db.prepare(`
-        SELECT id, username, display_name, avatar_url, has_badge, is_banned
+        SELECT id, username, display_name, avatar_url, has_badge, is_banned, role
         FROM users WHERE id = ?
       `).get(peer_id) as
-        | { id: number; username: string; display_name: string; avatar_url: string; has_badge: number; is_banned: number }
+        | { id: number; username: string; display_name: string; avatar_url: string; has_badge: number; is_banned: number; role: string }
         | undefined;
-      if (!peer) return null;
+      if (!peer || peer.role !== 'user' || peer.is_banned === 1) return null;
 
       const last = db.prepare(`
         SELECT id, sender_id, body, shared_post_id, created_at
@@ -87,10 +95,10 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
 
   const peer = db.prepare(`
     SELECT id, username, display_name, avatar_url, has_badge
-    FROM users WHERE id = ? AND is_verified = 1
+    FROM users WHERE id = ? AND role = 'user' AND is_banned = 0
   `).get(peerId) as { id: number; username: string; display_name: string; avatar_url: string; has_badge: number } | undefined;
 
-  if (!peer) {
+  if (!peer || isBlockedPair(db, viewerId, peerId)) {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
@@ -178,10 +186,10 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
 
   const db = getDb();
   const receiver = db.prepare(`
-    SELECT id, username, is_verified, is_banned FROM users WHERE id = ?
-  `).get(receiverId) as { id: number; username: string; is_verified: number; is_banned: number } | undefined;
+    SELECT id, username, role, is_banned FROM users WHERE id = ?
+  `).get(receiverId) as { id: number; username: string; role: string; is_banned: number } | undefined;
 
-  if (!receiver || receiver.is_verified !== 1 || receiver.is_banned === 1) {
+  if (!receiver || receiver.role !== 'user' || receiver.is_banned === 1 || isBlockedPair(db, req.user!.id, receiverId)) {
     res.status(404).json({ error: 'Recipient not found or unavailable.' });
     return;
   }

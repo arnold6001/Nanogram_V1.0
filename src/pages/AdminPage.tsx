@@ -8,6 +8,7 @@ import {
   Copy,
   Database,
   Download,
+  Flag,
   KeyRound,
   LogOut,
   Mail,
@@ -62,6 +63,15 @@ interface AdminPasswordRequest {
   } | null;
 }
 
+interface AdminReport {
+  id: number;
+  reason: string;
+  status: 'open' | 'reviewed' | 'dismissed';
+  createdAt: number;
+  reporterUsername: string;
+  target: { id: number; username: string; displayName: string };
+}
+
 interface AdminContentPost {
   id: number;
   postType: 'post' | 'insight';
@@ -100,12 +110,13 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [authBusy, setAuthBusy] = useState(false);
 
   // Dashboard state
-  const [tab, setTab] = useState<'overview' | 'users' | 'resets' | 'content' | 'backup' | 'logs'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'reports' | 'resets' | 'content' | 'backup' | 'logs'>('overview');
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [storageInfo, setStorageInfo] = useState<AdminStorageInfo | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<{ id: number; username: string } | null>(null);
   const [users, setUsers] = useState<AdminUserRow[]>([]);
   const [resetRequests, setResetRequests] = useState<AdminPasswordRequest[]>([]);
+  const [reports, setReports] = useState<AdminReport[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [busyUserId, setBusyUserId] = useState<number | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
@@ -139,7 +150,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const loadDashboard = useCallback(async () => {
     if (!getAdminToken()) return;
     try {
-      const [overviewRes, usersRes, resetsRes, contentRes, logsRes] = await Promise.all([
+      const [overviewRes, usersRes, resetsRes, contentRes, logsRes, reportsRes] = await Promise.all([
         apiRequest<{
           stats: AdminStats;
           smtpConfigured: boolean;
@@ -158,6 +169,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           `/api/admin/logs?category=${encodeURIComponent(logCategory)}&level=${encodeURIComponent(logLevel)}`,
           { useAdminToken: true }
         ),
+        apiRequest<{ reports: AdminReport[] }>('/api/admin/reports', { useAdminToken: true }),
       ]);
       setStats(overviewRes.stats);
       setSmtpConfigured(overviewRes.smtpConfigured);
@@ -165,6 +177,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       if (overviewRes.currentAdmin) setCurrentAdmin(overviewRes.currentAdmin);
       setUsers(usersRes.users);
       setResetRequests(resetsRes.requests);
+      setReports(reportsRes.reports);
       setPosts(contentRes.posts);
       setChronicles(contentRes.chronicles);
       setLogs(logsRes.logs);
@@ -362,6 +375,24 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           ? `@${target.username} can now sign in to the admin panel with their account credentials.`
           : `Administrator access was revoked for @${target.username}.`
       );
+      await loadDashboard();
+    } catch (err) {
+      showNotice('error', (err as Error).message);
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
+  const resolveReport = async (report: AdminReport, status: 'reviewed' | 'dismissed') => {
+    setBusyUserId(report.target.id);
+    setNotice(null);
+    try {
+      await apiRequest(`/api/admin/reports/${report.id}`, {
+        method: 'PATCH',
+        useAdminToken: true,
+        body: { status },
+      });
+      showNotice('ok', `Report #${report.id} marked ${status}.`);
       await loadDashboard();
     } catch (err) {
       showNotice('error', (err as Error).message);
@@ -614,6 +645,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             {[
               { id: 'overview' as const, label: 'Overview', icon: Shield, badge: 0 },
               { id: 'users' as const, label: 'Users', icon: Users, badge: 0 },
+              { id: 'reports' as const, label: 'Reports', icon: Flag, badge: reports.filter((report) => report.status === 'open').length },
               { id: 'resets' as const, label: 'Reset Requests', icon: Mail, badge: stats?.pendingResets || 0 },
               { id: 'content' as const, label: 'Moderation', icon: Video, badge: 0 },
               { id: 'backup' as const, label: 'Backup & Restore', icon: Database, badge: 0 },
@@ -1065,6 +1097,53 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        )}
+
+        {tab === 'reports' && (
+          <div className="space-y-4">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Account reports</h1>
+              <p className="text-sm ng-muted">Review member reports. Dismissing a report does not automatically block or restrict an account.</p>
+            </div>
+            <div className="ng-surface border rounded-2xl divide-y" style={{ borderColor: 'var(--ng-border)' }}>
+              {reports.length === 0 ? (
+                <p className="text-sm ng-muted text-center py-10">No account reports.</p>
+              ) : (
+                reports.map((report) => (
+                  <div key={report.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="text-sm font-semibold">
+                        @{report.target.username} · {report.reason.replaceAll('_', ' ')}
+                      </div>
+                      <div className="text-xs ng-muted">
+                        Reported by @{report.reporterUsername} · {formatExactTimestamp(report.createdAt)} · {report.status}
+                      </div>
+                    </div>
+                    {report.status === 'open' && (
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={busyUserId === report.target.id}
+                          onClick={() => resolveReport(report, 'reviewed')}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold ng-btn-primary disabled:opacity-50"
+                        >
+                          Mark reviewed
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyUserId === report.target.id}
+                          onClick={() => resolveReport(report, 'dismissed')}
+                          className="px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold disabled:opacity-50"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
             </div>
           </div>
         )}

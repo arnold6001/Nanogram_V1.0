@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Clapperboard, Grid3X3, MessageCircle, Settings, X } from 'lucide-react';
+import { Camera, Check, Clapperboard, Flag, Grid3X3, MessageCircle, Settings, ShieldOff, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -14,6 +14,12 @@ interface ProfilePageProps {
   onStartMessage: (userId: number) => void;
 }
 
+interface FollowRequest {
+  id: number;
+  createdAt: number;
+  user: { id: number; username: string; displayName: string; avatarUrl: string; hasBadge: boolean };
+}
+
 export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePageProps) {
   const { updateUser } = useAuth();
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -26,6 +32,10 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   const [editBio, setEditBio] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [followRequests, setFollowRequests] = useState<FollowRequest[]>([]);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('other');
+  const [actionBusy, setActionBusy] = useState(false);
 
   const loadProfile = useCallback(async () => {
     setLoading(true);
@@ -41,6 +51,12 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
       setInsights(res.insights);
       setEditName(res.profile.displayName);
       setEditBio(res.profile.bio);
+      if (res.profile.isSelf) {
+        const requestRes = await apiRequest<{ requests: FollowRequest[] }>('/api/follow-requests');
+        setFollowRequests(requestRes.requests);
+      } else {
+        setFollowRequests([]);
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -55,17 +71,75 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   const handleToggleNantag = async () => {
     if (!profile || profile.isSelf) return;
     try {
-      const res = await apiRequest<{ isNantagged: boolean; nantaggersCount: number }>(
+      const res = await apiRequest<{
+        isNantagged: boolean;
+        followStatus: 'none' | 'pending' | 'following';
+        nantaggersCount: number;
+      }>(
         `/api/nantag/${profile.id}`,
         { method: 'POST' }
       );
       setProfile((prev) =>
         prev
-          ? { ...prev, isNantagged: res.isNantagged, nantaggersCount: res.nantaggersCount }
+          ? {
+              ...prev,
+              isNantagged: res.isNantagged,
+              followStatus: res.followStatus,
+              nantaggersCount: res.nantaggersCount,
+            }
           : prev
       );
-    } catch {
-      // ignore
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const decideFollowRequest = async (request: FollowRequest, action: 'accept' | 'reject') => {
+    setActionBusy(true);
+    setError('');
+    try {
+      await apiRequest(`/api/follow-requests/${request.id}`, {
+        method: 'PATCH',
+        body: { action },
+      });
+      setFollowRequests((prev) => prev.filter((item) => item.id !== request.id));
+      if (action === 'accept') {
+        setProfile((prev) => prev ? { ...prev, nantaggersCount: prev.nantaggersCount + 1 } : prev);
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const blockProfile = async () => {
+    if (!profile || !window.confirm(`Block @${profile.username}? Their content and messages will be hidden.`)) return;
+    setActionBusy(true);
+    try {
+      await apiRequest(`/api/users/${profile.id}/block`, { method: 'POST' });
+      onNavigate('/search');
+    } catch (err) {
+      setError((err as Error).message);
+      setActionBusy(false);
+    }
+  };
+
+  const submitProfileReport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    setActionBusy(true);
+    setError('');
+    try {
+      await apiRequest(`/api/users/${profile.id}/report`, {
+        method: 'POST',
+        body: { reason: reportReason },
+      });
+      setReportOpen(false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setActionBusy(false);
     }
   };
 
@@ -182,11 +256,20 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                   <button
                     type="button"
                     onClick={handleToggleNantag}
+                    disabled={actionBusy}
                     className={`px-5 py-1.5 rounded-lg text-xs font-semibold min-h-[34px] ${
-                      profile.isNantagged ? 'ng-surface-alt border ng-border' : 'ng-btn-primary'
+                      profile.isNantagged || profile.followStatus === 'pending'
+                        ? 'ng-surface-alt border ng-border'
+                        : 'ng-btn-primary'
                     }`}
                   >
-                    {profile.isNantagged ? 'Nantagged' : 'Nantag'}
+                    {profile.followStatus === 'pending'
+                      ? 'Requested'
+                      : profile.isNantagged
+                        ? 'Nantagged'
+                        : profile.isPrivate
+                          ? 'Request to Nantag'
+                          : 'Nantag'}
                   </button>
                   <button
                     type="button"
@@ -195,6 +278,25 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     Message
+                  </button>
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={blockProfile}
+                    aria-label={`Block ${profile.username}`}
+                    title="Block account"
+                    className="min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center"
+                  >
+                    <ShieldOff className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReportOpen(true)}
+                    aria-label={`Report ${profile.username}`}
+                    title="Report account"
+                    className="min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center"
+                  >
+                    <Flag className="w-4 h-4" />
                   </button>
                 </>
               )}
@@ -222,6 +324,35 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
           </div>
         </div>
       </section>
+
+      {profile.isSelf && followRequests.length > 0 && (
+        <section className="ng-surface border rounded-2xl p-4 space-y-3">
+          <h2 className="font-display font-bold">Follow requests ({followRequests.length})</h2>
+          {followRequests.map((request) => (
+            <div key={request.id} className="flex items-center justify-between gap-3">
+              <button type="button" onClick={() => onNavigate(`/profile/${request.user.username}`)} className="flex items-center gap-2 min-w-0 text-left">
+                <Avatar src={request.user.avatarUrl} name={request.user.displayName} size="xs" />
+                <span className="text-sm font-semibold truncate">@{request.user.username}</span>
+              </button>
+              <div className="flex gap-2">
+                <button type="button" disabled={actionBusy} onClick={() => decideFollowRequest(request, 'accept')} className="p-2 rounded-lg text-white disabled:opacity-50" style={{ backgroundColor: 'var(--ng-brand-blue)' }} aria-label="Accept follow request">
+                  <Check className="w-4 h-4" />
+                </button>
+                <button type="button" disabled={actionBusy} onClick={() => decideFollowRequest(request, 'reject')} className="p-2 rounded-lg border ng-border disabled:opacity-50" aria-label="Decline follow request">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      )}
+
+      {profile.isPrivate && !profile.canViewPosts && (
+        <div className="ng-surface border rounded-2xl p-8 text-center space-y-2">
+          <h2 className="font-display font-bold">This account is private</h2>
+          <p className="text-sm ng-muted">Send a follow request to see this member's posts.</p>
+        </div>
+      )}
 
       {/* Tabs + Clean 3-column Instagram Grid */}
       <div className="space-y-4">
@@ -340,6 +471,26 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
               </div>
             </form>
           </div>
+        </div>
+      )}
+      {reportOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setReportOpen(false)}>
+          <form onSubmit={submitProfileReport} className="w-full max-w-sm ng-surface border rounded-2xl p-5 space-y-4" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Report @{profile.username}</h2>
+              <button type="button" onClick={() => setReportOpen(false)} aria-label="Close report dialog"><X className="w-4 h-4" /></button>
+            </div>
+            <select value={reportReason} onChange={(event) => setReportReason(event.target.value as typeof reportReason)} className="w-full p-2.5 rounded-xl border ng-border ng-surface-alt text-sm">
+              <option value="spam">Spam</option>
+              <option value="harassment">Harassment</option>
+              <option value="hate_or_abuse">Hate or abuse</option>
+              <option value="impersonation">Impersonation</option>
+              <option value="other">Other</option>
+            </select>
+            <button type="submit" disabled={actionBusy} className="w-full py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50">
+              {actionBusy ? 'Submitting...' : 'Submit report'}
+            </button>
+          </form>
         </div>
       )}
     </div>

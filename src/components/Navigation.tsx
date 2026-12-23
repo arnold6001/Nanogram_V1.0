@@ -1,5 +1,6 @@
 import {
   Clapperboard,
+  Bookmark,
   Heart,
   Home,
   LogOut,
@@ -32,6 +33,7 @@ export function Navigation({
 
   const isHome = currentPath === '/' || currentPath === '/feed';
   const isSearch = currentPath.startsWith('/search');
+  const isSaved = currentPath.startsWith('/saved');
   const isInsights = currentPath.startsWith('/insights');
   const isMessages = currentPath.startsWith('/messages');
   const isNotifications = currentPath.startsWith('/notifications');
@@ -41,6 +43,7 @@ export function Navigation({
   const navItems = [
     { id: 'home', label: 'Home', path: '/', icon: Home, active: isHome, badge: 0 },
     { id: 'search', label: 'Search', path: '/search', icon: Search, active: isSearch, badge: 0 },
+    { id: 'saved', label: 'Saved', path: '/saved', icon: Bookmark, active: isSaved, badge: 0 },
     { id: 'insights', label: 'Insights', path: '/insights', icon: Clapperboard, active: isInsights, badge: 0 },
     { id: 'messages', label: 'Messages', path: '/messages', icon: MessageCircle, active: isMessages, badge: unreadMessagesCount },
     { id: 'notifications', label: 'Notifications', path: '/notifications', icon: Heart, active: isNotifications, badge: unreadNotificationsCount },
@@ -158,6 +161,15 @@ export function Navigation({
         </button>
 
         <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => onNavigate('/saved')}
+            aria-label="Saved posts"
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+            style={{ color: isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
+          >
+            <Bookmark className="w-5 h-5" />
+          </button>
           <button
             type="button"
             onClick={() => onNavigate('/notifications')}

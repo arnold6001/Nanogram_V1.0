@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Clapperboard, Heart, MessageSquare, Send, X } from 'lucide-react';
+import { Bookmark, Clapperboard, Heart, MessageSquare, MoreHorizontal, Send, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
@@ -59,18 +59,55 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const handleNantag = async (item: PostItem) => {
     if (item.author.id === user?.id) return;
     try {
-      const res = await apiRequest<{ isNantagged: boolean }>(`/api/nantag/${item.author.id}`, {
-        method: 'POST',
-      });
+      const res = await apiRequest<{ isNantagged: boolean; followStatus: 'none' | 'pending' | 'following' }>(
+        `/api/nantag/${item.author.id}`,
+        { method: 'POST' }
+      );
       setInsights((prev) =>
         prev.map((i) =>
           i.author.id === item.author.id
-            ? { ...i, author: { ...i.author, isNantagged: res.isNantagged } }
+            ? { ...i, author: { ...i.author, isNantagged: res.isNantagged, followStatus: res.followStatus } }
             : i
         )
       );
     } catch {
       // ignore
+    }
+  };
+
+  const toggleSave = async (item: PostItem) => {
+    try {
+      const res = await apiRequest<{ isSaved: boolean }>(`/api/posts/${item.id}/save`, {
+        method: 'POST',
+        body: { saved: !item.isSaved },
+      });
+      setInsights((prev) => prev.map((post) => post.id === item.id ? { ...post, isSaved: res.isSaved } : post));
+    } catch {
+      return;
+    }
+  };
+
+  const editInsightCaption = async (item: PostItem) => {
+    const caption = window.prompt('Edit caption', item.caption);
+    if (caption === null || caption.length > 600) return;
+    try {
+      const res = await apiRequest<{ caption: string }>(`/api/posts/${item.id}`, {
+        method: 'PATCH',
+        body: { caption },
+      });
+      setInsights((prev) => prev.map((post) => post.id === item.id ? { ...post, caption: res.caption } : post));
+    } catch {
+      return;
+    }
+  };
+
+  const deleteInsight = async (item: PostItem) => {
+    if (!window.confirm('Delete this Insight? This cannot be undone.')) return;
+    try {
+      await apiRequest(`/api/posts/${item.id}`, { method: 'DELETE' });
+      setInsights((prev) => prev.filter((post) => post.id !== item.id));
+    } catch {
+      return;
     }
   };
 
@@ -178,7 +215,11 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                   onClick={() => handleNantag(item)}
                   className="ml-1 px-3 py-1 rounded-lg text-xs font-semibold border border-white/40 bg-white/15 backdrop-blur-xs hover:bg-white/25 whitespace-nowrap shrink-0"
                 >
-                  {item.author.isNantagged ? 'Nantagged' : 'Nantag'}
+                  {item.author.followStatus === 'pending'
+                    ? 'Requested'
+                    : item.author.isNantagged
+                      ? 'Nantagged'
+                      : 'Nantag'}
                 </button>
               )}
             </div>
@@ -190,6 +231,15 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
 
           {/* Right Vertical Engagement Rail */}
           <div className="absolute right-3.5 bottom-6 flex flex-col items-center gap-5 text-white">
+            <button type="button" onClick={() => toggleSave(item)} aria-label={item.isSaved ? 'Unsave Insight' : 'Save Insight'} className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center">
+              <Bookmark className="w-7 h-7 drop-shadow" fill={item.isSaved ? 'currentColor' : 'none'} />
+              <span className="text-[10px]">{item.isSaved ? 'Saved' : 'Save'}</span>
+            </button>
+            {user?.id === item.author.id && (
+              <button type="button" onClick={() => editInsightCaption(item)} aria-label="Edit Insight caption" className="min-w-[44px] min-h-[44px] flex items-center justify-center">
+                <MoreHorizontal className="w-7 h-7 drop-shadow" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleLike(item)}
@@ -223,6 +273,11 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
               <Send className="w-7 h-7 drop-shadow" />
               <span className="text-xs font-mono-num">{formatCount(item.sharesCount)}</span>
             </button>
+            {user?.id === item.author.id && (
+              <button type="button" onClick={() => deleteInsight(item)} aria-label="Delete Insight" className="min-w-[44px] min-h-[44px] flex items-center justify-center text-red-200">
+                <X className="w-6 h-6 drop-shadow" />
+              </button>
+            )}
           </div>
         </section>
       ))}

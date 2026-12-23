@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Heart, MessageCircle, Send } from 'lucide-react';
+import { Bookmark, Flag, Heart, MessageCircle, MoreHorizontal, Pencil, Send, ShieldOff, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
@@ -13,10 +13,11 @@ interface PostCardProps {
   post: PostItem;
   onNavigate: (path: string) => void;
   onUpdate: (updated: PostItem) => void;
+  onDelete?: (postId: number) => void;
   defaultOpenComments?: boolean;
 }
 
-export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = false }: PostCardProps) {
+export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComments = false }: PostCardProps) {
   const { user } = useAuth();
   const [commentsOpen, setCommentsOpen] = useState(defaultOpenComments);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -26,6 +27,13 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
   const [shareOpen, setShareOpen] = useState(false);
   const [nantagBusy, setNantagBusy] = useState(false);
   const [showHeartPop, setShowHeartPop] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [captionDraft, setCaptionDraft] = useState(post.caption);
+  const [savingAction, setSavingAction] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('spam');
+  const [actionError, setActionError] = useState('');
   const lastTapRef = useRef<number>(0);
 
   const isSelf = user?.id === post.author.id;
@@ -58,12 +66,13 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
     if (nantagBusy || isSelf) return;
     setNantagBusy(true);
     try {
-      const res = await apiRequest<{ isNantagged: boolean }>(`/api/nantag/${post.author.id}`, {
-        method: 'POST',
-      });
+      const res = await apiRequest<{ isNantagged: boolean; followStatus: 'none' | 'pending' | 'following' }>(
+        `/api/nantag/${post.author.id}`,
+        { method: 'POST' }
+      );
       onUpdate({
         ...post,
-        author: { ...post.author, isNantagged: res.isNantagged },
+        author: { ...post.author, isNantagged: res.isNantagged, followStatus: res.followStatus },
       });
     } catch {
       // ignore
@@ -109,6 +118,105 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
     }
   };
 
+  const toggleSaved = async () => {
+    if (savingAction) return;
+    setSavingAction(true);
+    setActionError('');
+    try {
+      const res = await apiRequest<{ isSaved: boolean }>(`/api/posts/${post.id}/save`, {
+        method: 'POST',
+        body: { saved: !post.isSaved },
+      });
+      onUpdate({ ...post, isSaved: res.isSaved });
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const saveCaption = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingAction(true);
+    setActionError('');
+    try {
+      const res = await apiRequest<{ caption: string }>(`/api/posts/${post.id}`, {
+        method: 'PATCH',
+        body: { caption: captionDraft },
+      });
+      onUpdate({ ...post, caption: res.caption });
+      setEditing(false);
+      setMenuOpen(false);
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const deletePost = async () => {
+    if (!window.confirm('Delete this post? This cannot be undone.')) return;
+    setSavingAction(true);
+    setActionError('');
+    try {
+      await apiRequest(`/api/posts/${post.id}`, { method: 'DELETE' });
+      onDelete?.(post.id);
+      if (!onDelete) onNavigate('/');
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const blockAuthor = async () => {
+    if (!window.confirm(`Block @${post.author.username}? Their content and messages will be hidden from you.`)) return;
+    setSavingAction(true);
+    setActionError('');
+    try {
+      await apiRequest(`/api/users/${post.author.id}/block`, { method: 'POST' });
+      onNavigate('/search');
+    } catch (err) {
+      setActionError((err as Error).message);
+      setSavingAction(false);
+    }
+  };
+
+  const submitReport = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingAction(true);
+    setActionError('');
+    try {
+      await apiRequest(`/api/users/${post.author.id}/report`, {
+        method: 'POST',
+        body: { reason: reportReason },
+      });
+      setReportOpen(false);
+      setMenuOpen(false);
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const renderCaption = (caption: string) =>
+    caption.split(/(#[\p{L}\p{N}_]{1,30})/gu).map((part, index) =>
+      part.startsWith('#') ? (
+        <button
+          key={`${part}-${index}`}
+          type="button"
+          onClick={() => onNavigate(`/search/tag/${encodeURIComponent(part.slice(1).toLowerCase())}`)}
+          className="font-medium hover:underline"
+          style={{ color: 'var(--ng-brand-blue)' }}
+        >
+          {part}
+        </button>
+      ) : (
+        part
+      )
+    );
+
   return (
     <article className="ng-surface border rounded-2xl overflow-hidden">
       {/* Header */}
@@ -143,8 +251,45 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
                 color: post.author.isNantagged ? 'var(--ng-text-muted)' : 'var(--ng-brand-blue)',
               }}
             >
-              {post.author.isNantagged ? 'Nantagged' : 'Nantag'}
+              {post.author.followStatus === 'pending'
+                ? 'Requested'
+                : post.author.isNantagged
+                  ? 'Nantagged'
+                  : 'Nantag'}
             </button>
+          )}
+        </div>
+        <div className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setMenuOpen((open) => !open)}
+            aria-label="Post actions"
+            className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full ng-muted"
+          >
+            <MoreHorizontal className="w-5 h-5" />
+          </button>
+          {menuOpen && (
+            <div className="absolute right-0 top-9 z-20 min-w-44 ng-surface border ng-border rounded-xl shadow-lg p-1.5">
+              {isSelf ? (
+                <>
+                  <button type="button" onClick={() => { setCaptionDraft(post.caption); setEditing(true); }} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5">
+                    <Pencil className="w-3.5 h-3.5" /> Edit caption
+                  </button>
+                  <button type="button" disabled={savingAction} onClick={deletePost} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg disabled:opacity-50" style={{ color: 'var(--ng-danger)' }}>
+                    <Trash2 className="w-3.5 h-3.5" /> Delete post
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" disabled={savingAction} onClick={blockAuthor} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg disabled:opacity-50">
+                    <ShieldOff className="w-3.5 h-3.5" /> Block @{post.author.username}
+                  </button>
+                  <button type="button" onClick={() => setReportOpen(true)} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg">
+                    <Flag className="w-3.5 h-3.5" /> Report account
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -202,6 +347,16 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
           >
             <Send className="w-[22px] h-[22px]" strokeWidth={1.9} />
           </button>
+          <button
+            type="button"
+            onClick={toggleSaved}
+            disabled={savingAction}
+            aria-label={post.isSaved ? 'Remove saved post' : 'Save post'}
+            className="min-w-[32px] min-h-[32px] ml-auto flex items-center justify-center disabled:opacity-50"
+            style={{ color: post.isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
+          >
+            <Bookmark className="w-[22px] h-[22px]" fill={post.isSaved ? 'currentColor' : 'none'} strokeWidth={1.9} />
+          </button>
         </div>
 
         <div className="text-sm font-semibold font-mono-num">
@@ -223,7 +378,7 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
               <span>{post.author.username}</span>
               {post.author.hasBadge && <VerifiedBadge size="xs" />}
             </button>
-            <span>{post.caption}</span>
+            <span>{renderCaption(post.caption)}</span>
           </p>
         )}
 
@@ -293,6 +448,46 @@ export function PostCard({ post, onNavigate, onUpdate, defaultOpenComments = fal
           onClose={() => setShareOpen(false)}
           onShared={(newCount) => onUpdate({ ...post, sharesCount: newCount })}
         />
+      )}
+      {actionError && (
+        <p className="px-4 pb-3 text-xs" style={{ color: 'var(--ng-danger)' }}>{actionError}</p>
+      )}
+      {editing && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setEditing(false)}>
+          <form onSubmit={saveCaption} className="w-full max-w-md ng-surface border rounded-2xl p-5 space-y-3" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Edit caption</h2>
+              <button type="button" onClick={() => setEditing(false)} aria-label="Close edit caption"><X className="w-4 h-4" /></button>
+            </div>
+            <textarea autoFocus maxLength={600} rows={4} value={captionDraft} onChange={(event) => setCaptionDraft(event.target.value)} className="w-full p-3 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none" />
+            <button type="submit" disabled={savingAction} className="w-full py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50">
+              {savingAction ? 'Saving...' : 'Save caption'}
+            </button>
+          </form>
+        </div>
+      )}
+      {reportOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setReportOpen(false)}>
+          <form onSubmit={submitReport} className="w-full max-w-sm ng-surface border rounded-2xl p-5 space-y-4" onClick={(event) => event.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold">Report @{post.author.username}</h2>
+              <button type="button" onClick={() => setReportOpen(false)} aria-label="Close report dialog"><X className="w-4 h-4" /></button>
+            </div>
+            <label className="block space-y-1">
+              <span className="text-xs font-semibold ng-muted">Reason</span>
+              <select value={reportReason} onChange={(event) => setReportReason(event.target.value as typeof reportReason)} className="w-full p-2.5 rounded-xl border ng-border ng-surface-alt text-sm">
+                <option value="spam">Spam</option>
+                <option value="harassment">Harassment</option>
+                <option value="hate_or_abuse">Hate or abuse</option>
+                <option value="impersonation">Impersonation</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <button type="submit" disabled={savingAction} className="w-full py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50">
+              {savingAction ? 'Submitting...' : 'Submit report'}
+            </button>
+          </form>
+        </div>
       )}
     </article>
   );

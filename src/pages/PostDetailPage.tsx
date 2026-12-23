@@ -47,6 +47,7 @@ export function PostDetailPage({ postId, onNavigate }: PostDetailPageProps) {
           post={post}
           onNavigate={onNavigate}
           onUpdate={(updated) => setPost(updated)}
+          onDelete={() => onNavigate('/')}
           defaultOpenComments
         />
       )}
