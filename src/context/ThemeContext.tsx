@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { apiRequest, getAuthToken } from '../lib/api';
 import type { ThemeMode } from '../types';
 
@@ -43,7 +43,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [theme]);
 
-  const setTheme = (next: ThemeMode, syncServer = true) => {
+  const setTheme = useCallback((next: ThemeMode, syncServer = true) => {
     const normalized = normalizeTheme(next);
     setThemeState(normalized);
     if (syncServer && getAuthToken()) {
@@ -52,7 +52,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         body: { theme: normalized },
       }).catch(() => {});
     }
-  };
+  }, []);
 
   return <ThemeContext.Provider value={{ theme, setTheme }}>{children}</ThemeContext.Provider>;
 }

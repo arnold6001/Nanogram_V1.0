@@ -528,7 +528,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </h1>
             <p className="text-sm ng-muted">
               {setupRequired
-                ? 'Create the first administrator account with a private username, email, and strong password.'
+                ? 'Create an admin with unused details, or claim your existing Nanogram account using its current password.'
                 : 'Enter your administrator username, email, and password.'}
             </p>
           </div>
@@ -573,7 +573,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
             <div className="space-y-1">
               <label className="text-xs font-semibold ng-muted">
-                {setupRequired ? 'Choose Strong Password (min 8 chars)' : 'Admin Password'}
+                {setupRequired ? 'Current Account Password or New Admin Password' : 'Admin Password'}
               </label>
               <input
                 type="password"
@@ -582,7 +582,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 minLength={setupRequired ? 8 : 1}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={setupRequired ? 'At least 8 characters' : 'Enter admin password'}
+                placeholder={setupRequired ? 'Existing password to claim, or at least 8 characters for a new admin' : 'Enter admin password'}
                 className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
                 style={{ color: 'var(--ng-text)' }}
               />

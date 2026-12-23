@@ -86,6 +86,7 @@ export const IS_CUSTOM_PERSISTENT_PATH = Boolean(
 
 export const UPLOAD_SUBDIRS = {
   avatars: path.join(UPLOADS_DIR, 'avatars'),
+  messages: path.join(UPLOADS_DIR, 'messages'),
   posts: path.join(UPLOADS_DIR, 'posts'),
   chronicles: path.join(UPLOADS_DIR, 'chronicles'),
   insights: path.join(UPLOADS_DIR, 'insights'),

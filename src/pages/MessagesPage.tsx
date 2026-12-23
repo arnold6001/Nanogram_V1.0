@@ -1,11 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, MessageCircle, Search, Send } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ImagePlus,
+  MessageCircle,
+  Mic,
+  Pencil,
+  Reply,
+  Search,
+  Send,
+  SmilePlus,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
 import type { ConversationItem, DirectMessage, UserSummary } from '../types';
+
+const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
 
 interface MessagesPageProps {
   initialPeerId?: number | null;
@@ -26,7 +41,20 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<UserSummary[]>([]);
   const [sending, setSending] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<DirectMessage | null>(null);
+  const [editingMessage, setEditingMessage] = useState<DirectMessage | null>(null);
+  const [attachment, setAttachment] = useState<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [peerTyping, setPeerTyping] = useState(false);
+  const [reactionMenuMessageId, setReactionMenuMessageId] = useState<number | null>(null);
+  const [messageError, setMessageError] = useState('');
   const endRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const typingTimeoutRef = useRef<number | null>(null);
+  const typingActiveRef = useRef(false);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -42,19 +70,29 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
       const res = await apiRequest<{
         peer: { id: number; username: string; displayName: string; avatarUrl: string; hasBadge?: boolean };
         messages: DirectMessage[];
+        isPeerTyping: boolean;
       }>(`/api/messages/thread/${peerId}`);
       setActivePeer(res.peer);
       setMessages(res.messages);
+      setPeerTyping(res.isPeerTyping);
+      setMessageError('');
       setSearchQuery('');
       setSearchResults([]);
+      setReplyTarget(null);
+      setEditingMessage(null);
       loadConversations();
     } catch {
-      // ignore
+      setMessageError('Could not open this conversation.');
     }
   }, [loadConversations]);
 
   useEffect(() => {
     loadConversations();
+  }, [loadConversations]);
+
+  useEffect(() => {
+    const interval = window.setInterval(loadConversations, 8000);
+    return () => window.clearInterval(interval);
   }, [loadConversations]);
 
   useEffect(() => {
@@ -67,14 +105,17 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Light polling while viewing an active thread
+  // Keep the open conversation fresh for read receipts and typing status.
   useEffect(() => {
     if (!activePeer) return;
     const interval = window.setInterval(() => {
-      apiRequest<{ messages: DirectMessage[] }>(`/api/messages/thread/${activePeer.id}`)
-        .then((res) => setMessages(res.messages))
+      apiRequest<{ messages: DirectMessage[]; isPeerTyping: boolean }>(`/api/messages/thread/${activePeer.id}`)
+        .then((res) => {
+          setMessages(res.messages);
+          setPeerTyping(res.isPeerTyping);
+        })
         .catch(() => {});
-    }, 5000);
+    }, 2500);
     return () => window.clearInterval(interval);
   }, [activePeer]);
 
@@ -93,22 +134,150 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
 
   const sendMessage = async (e: FormEvent) => {
     e.preventDefault();
-    if (!activePeer || !draft.trim() || sending) return;
+    if (!activePeer || sending) return;
+    if (editingMessage && !draft.trim()) return;
+    if (!editingMessage && !draft.trim() && !attachment) return;
     setSending(true);
+    setMessageError('');
     try {
+      if (editingMessage) {
+        const res = await apiRequest<{ body: string; editedAt: number }>(`/api/messages/${editingMessage.id}`, {
+          method: 'PATCH',
+          body: { body: draft.trim() },
+        });
+        setMessages((prev) => prev.map((msg) => msg.id === editingMessage.id
+          ? { ...msg, body: res.body, editedAt: res.editedAt }
+          : msg));
+        setEditingMessage(null);
+        setDraft('');
+        return;
+      }
+
       const res = await apiRequest<{ message: DirectMessage }>('/api/messages', {
         method: 'POST',
-        body: { receiverId: activePeer.id, body: draft.trim() },
+        body: {
+          receiverId: activePeer.id,
+          body: draft.trim(),
+          replyToId: replyTarget?.id,
+          mediaUrl: attachment?.mediaUrl,
+          mediaKind: attachment?.mediaKind,
+        },
       });
       setMessages((prev) => [...prev, res.message]);
       setDraft('');
+      setReplyTarget(null);
+      setAttachment(null);
       loadConversations();
-    } catch {
-      // ignore
+    } catch (err) {
+      setMessageError((err as Error).message);
     } finally {
       setSending(false);
     }
   };
+
+  const uploadAttachment = async (file: File) => {
+    setUploading(true);
+    setMessageError('');
+    try {
+      const formData = new FormData();
+      formData.append('media', file);
+      const res = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+        '/api/messages/upload',
+        { method: 'POST', body: formData }
+      );
+      setAttachment(res);
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const announceTyping = () => {
+    if (!activePeer) return;
+    if (!typingActiveRef.current) {
+      typingActiveRef.current = true;
+      void apiRequest(`/api/messages/typing/${activePeer.id}`, {
+        method: 'POST',
+        body: { isTyping: true },
+      }).catch(() => {});
+    }
+    if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = window.setTimeout(() => {
+      typingActiveRef.current = false;
+      void apiRequest(`/api/messages/typing/${activePeer.id}`, {
+        method: 'POST',
+        body: { isTyping: false },
+      }).catch(() => {});
+    }, 1400);
+  };
+
+  const toggleReaction = async (messageId: number, emoji: string) => {
+    if (!activePeer) return;
+    try {
+      await apiRequest(`/api/messages/${messageId}/reaction`, {
+        method: 'POST',
+        body: { emoji },
+      });
+      setReactionMenuMessageId(null);
+      const res = await apiRequest<{ messages: DirectMessage[] }>(`/api/messages/thread/${activePeer.id}`);
+      setMessages(res.messages);
+    } catch (err) {
+      setMessageError((err as Error).message);
+    }
+  };
+
+  const unsendMessage = async (message: DirectMessage) => {
+    if (!window.confirm('Unsend this message for everyone in the conversation?')) return;
+    try {
+      await apiRequest(`/api/messages/${message.id}`, { method: 'DELETE' });
+      setMessages((prev) => prev.map((item) => item.id === message.id
+        ? { ...item, body: '', sharedPost: null, mediaUrl: null, mediaKind: null, isUnsent: true, reactions: [] }
+        : item));
+      loadConversations();
+    } catch (err) {
+      setMessageError((err as Error).message);
+    }
+  };
+
+  const startVoiceRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setMessageError('Voice recording is not supported by this browser.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      streamRef.current = stream;
+      const recorder = new MediaRecorder(stream);
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+        setRecording(false);
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const extension = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+        void uploadAttachment(new File([blob], `voice-message.${extension}`, { type: blob.type }));
+      };
+      recorderRef.current = recorder;
+      recorder.start();
+      setRecording(true);
+      setMessageError('');
+    } catch {
+      setMessageError('Microphone access was denied or unavailable.');
+    }
+  };
+
+  useEffect(() => () => {
+    if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
+    streamRef.current?.getTracks().forEach((track) => track.stop());
+    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+  }, []);
+
+  const lastOutgoingMessageId = [...messages].reverse().find((message) => message.fromSelf)?.id;
 
   return (
     <div className="max-w-5xl mx-auto px-0 sm:px-6 py-0 sm:py-6 h-[calc(100vh-110px)] lg:h-screen flex">
@@ -241,15 +410,35 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
                     key={msg.id}
                     className={`flex flex-col ${msg.fromSelf ? 'items-end' : 'items-start'}`}
                   >
+                    {msg.replyTo && (
+                      <div className={`max-w-[78%] sm:max-w-[65%] px-3 py-1.5 mb-1 rounded-xl text-[11px] ng-muted border ng-border ${
+                        msg.fromSelf ? 'mr-1' : 'ml-1'
+                      }`}>
+                        Replying to: {msg.replyTo.body || 'Message unavailable'}
+                      </div>
+                    )}
                     <div
                       className={`max-w-[78%] sm:max-w-[65%] rounded-2xl overflow-hidden ${
                         msg.fromSelf ? 'ng-btn-primary' : 'ng-surface-alt border ng-border'
                       }`}
                     >
+                      {msg.isUnsent ? (
+                        <p className="px-3.5 py-2.5 text-sm italic opacity-75">Message unsent</p>
+                      ) : (
+                        <>
+                      {msg.mediaUrl && msg.mediaKind === 'image' && (
+                        <img src={msg.mediaUrl} alt="Shared image" className="max-h-80 max-w-full object-contain" />
+                      )}
+                      {msg.mediaUrl && msg.mediaKind === 'video' && (
+                        <video src={msg.mediaUrl} controls playsInline className="max-h-80 max-w-full" />
+                      )}
+                      {msg.mediaUrl && msg.mediaKind === 'audio' && (
+                        <audio src={msg.mediaUrl} controls className="max-w-[min(18rem,75vw)] px-2 py-2" />
+                      )}
                       {msg.sharedPost && (
                         <button
                           type="button"
-                          onClick={() => onNavigate(`/post/${msg.sharedPost!.id}`)}
+                          onClick={() => onNavigate(`/post/${msg.sharedPost?.id}`)}
                           className="block w-full text-left border-b border-white/10"
                         >
                           <div className="w-60 aspect-[4/3] bg-black/15">
@@ -271,34 +460,189 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
                         </button>
                       )}
                       {msg.body && <p className="px-3.5 py-2.5 text-sm leading-relaxed">{msg.body}</p>}
+                        </>
+                      )}
                     </div>
-                    <span className="text-[10px] ng-muted font-mono-num mt-1 px-1">
-                      {formatRelativeTime(msg.createdAt)}
-                    </span>
+                    {msg.reactions.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1">
+                        {msg.reactions.map((reaction) => (
+                          <button
+                            key={reaction.emoji}
+                            type="button"
+                            onClick={() => toggleReaction(msg.id, reaction.emoji)}
+                            aria-label={`${reaction.emoji} reaction, ${reaction.count} total`}
+                            className={`px-2 py-0.5 rounded-full border text-xs ng-surface ${
+                              reaction.reactedByMe ? 'border-blue-500' : 'ng-border'
+                            }`}
+                          >
+                            {reaction.emoji} {reaction.count}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <div className={`flex items-center gap-2 mt-1 px-1 ${msg.fromSelf ? 'flex-row-reverse' : ''}`}>
+                      <span className="text-[10px] ng-muted font-mono-num">
+                        {formatRelativeTime(msg.createdAt)}{msg.editedAt ? ' · edited' : ''}
+                      </span>
+                      {!msg.isUnsent && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (editingMessage) setDraft('');
+                              setEditingMessage(null);
+                              setAttachment(null);
+                              setReplyTarget(msg);
+                            }}
+                            aria-label="Reply to message"
+                            className="text-[10px] ng-muted hover:opacity-70 flex items-center gap-1"
+                          >
+                            <Reply className="w-3 h-3" /> Reply
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReactionMenuMessageId((current) => current === msg.id ? null : msg.id)}
+                            aria-label="React to message"
+                            className="ng-muted hover:opacity-70"
+                          >
+                            <SmilePlus className="w-3.5 h-3.5" />
+                          </button>
+                          {msg.fromSelf && (
+                            <>
+                              {!msg.isUnsent && msg.body && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingMessage(msg);
+                                    setReplyTarget(null);
+                                    setAttachment(null);
+                                    setDraft(msg.body);
+                                  }}
+                                  aria-label="Edit message"
+                                  className="ng-muted hover:opacity-70"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => void unsendMessage(msg)}
+                                aria-label="Unsend message"
+                                className="ng-muted hover:opacity-70"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </>
+                          )}
+                        </>
+                      )}
+                    </div>
+                    {reactionMenuMessageId === msg.id && (
+                      <div className="flex gap-1 mt-1 p-1 rounded-full ng-surface border ng-border">
+                        {MESSAGE_REACTIONS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => void toggleReaction(msg.id, emoji)}
+                            aria-label={`React with ${emoji}`}
+                            className="w-8 h-8 rounded-full hover:bg-black/10"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {msg.fromSelf && msg.id === lastOutgoingMessageId && msg.readAt && (
+                      <span className="text-[10px] ng-muted mt-0.5 px-1">Seen</span>
+                    )}
                   </div>
                 ))}
+                {peerTyping && <p className="text-xs ng-muted">Typing…</p>}
                 <div ref={endRef} />
               </div>
 
-              <form onSubmit={sendMessage} className="p-3 border-t ng-border flex items-center gap-2">
-                <input
-                  type="text"
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  placeholder="Write a message..."
-                  maxLength={1000}
-                  className="flex-1 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                  style={{ color: 'var(--ng-text)' }}
-                />
-                <button
-                  type="submit"
-                  disabled={!draft.trim() || sending}
-                  aria-label="Send message"
-                  className="min-w-[44px] min-h-[44px] rounded-xl ng-btn-primary flex items-center justify-center disabled:opacity-45"
-                >
-                  <Send className="w-4 h-4" />
-                </button>
-              </form>
+              <div className="border-t ng-border p-3 space-y-2">
+                {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
+                {(replyTarget || editingMessage || attachment) && (
+                  <div className="flex items-center gap-2 text-xs ng-muted">
+                    <span className="flex-1 truncate">
+                      {editingMessage
+                        ? 'Editing message'
+                        : replyTarget
+                          ? `Replying to ${replyTarget.fromSelf ? 'yourself' : `@${activePeer.username}`}: ${replyTarget.body || 'attachment'}`
+                          : attachment?.mediaKind === 'audio'
+                            ? 'Voice message ready'
+                            : `${attachment?.mediaKind} ready to send`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (editingMessage) setDraft('');
+                        setReplyTarget(null);
+                        setEditingMessage(null);
+                        setAttachment(null);
+                      }}
+                      aria-label="Cancel reply, edit, or attachment"
+                      className="p-1"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+                <form onSubmit={sendMessage} className="flex items-center gap-2">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*,video/*,audio/*"
+                    className="hidden"
+                    onChange={(event) => {
+                      const file = event.currentTarget.files?.[0];
+                      if (file) void uploadAttachment(file);
+                      event.currentTarget.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={uploading || Boolean(editingMessage)}
+                    aria-label="Attach image, video, or audio"
+                    className="min-w-[40px] min-h-[40px] rounded-xl ng-muted flex items-center justify-center disabled:opacity-40"
+                  >
+                    <ImagePlus className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => recording ? recorderRef.current?.stop() : void startVoiceRecording()}
+                    disabled={uploading || Boolean(editingMessage)}
+                    aria-label={recording ? 'Stop voice recording' : 'Record voice message'}
+                    className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center disabled:opacity-40 ${
+                      recording ? 'text-red-500' : 'ng-muted'
+                    }`}
+                  >
+                    {recording ? <Check className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+                  </button>
+                  <input
+                    type="text"
+                    value={draft}
+                    onChange={(event) => {
+                      setDraft(event.target.value);
+                      if (!editingMessage) announceTyping();
+                    }}
+                    placeholder={editingMessage ? 'Edit your message...' : 'Write a message...'}
+                    maxLength={1000}
+                    className="flex-1 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={(!draft.trim() && !attachment) || sending || uploading}
+                    aria-label={editingMessage ? 'Save edited message' : 'Send message'}
+                    className="min-w-[44px] min-h-[44px] rounded-xl ng-btn-primary flex items-center justify-center disabled:opacity-45"
+                  >
+                    {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                  </button>
+                </form>
+              </div>
             </>
           ) : (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-2">

@@ -18,12 +18,13 @@ export function FeedPage({ refreshKey, onNavigate, onOpenCreate }: FeedPageProps
   const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
+  const [followingOnly, setFollowingOnly] = useState(false);
 
   const loadFeed = useCallback(async () => {
     setLoading(true);
     try {
       const [postRes, chronRes] = await Promise.all([
-        apiRequest<{ posts: PostItem[] }>('/api/posts'),
+        apiRequest<{ posts: PostItem[] }>(`/api/posts${followingOnly ? '?feed=following' : ''}`),
         apiRequest<{ groups: ChronicleGroup[] }>('/api/chronicles'),
       ]);
       setPosts(postRes.posts);
@@ -33,7 +34,7 @@ export function FeedPage({ refreshKey, onNavigate, onOpenCreate }: FeedPageProps
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [followingOnly]);
 
   useEffect(() => {
     loadFeed();
@@ -54,6 +55,28 @@ export function FeedPage({ refreshKey, onNavigate, onOpenCreate }: FeedPageProps
   return (
     <div className="flex justify-center gap-8 px-4 py-5 lg:py-8 max-w-[1040px] mx-auto">
       <div className="w-full max-w-[620px] space-y-5">
+        <div className="flex items-center gap-2" role="tablist" aria-label="Feed">
+          {[
+            { label: 'For you', selected: !followingOnly, onClick: () => setFollowingOnly(false) },
+            { label: 'Following', selected: followingOnly, onClick: () => setFollowingOnly(true) },
+          ].map((tab) => (
+            <button
+              key={tab.label}
+              type="button"
+              role="tab"
+              aria-selected={tab.selected}
+              onClick={tab.onClick}
+              className="px-4 py-2 rounded-full text-sm font-semibold transition-colors"
+              style={{
+                backgroundColor: tab.selected ? 'var(--ng-accent)' : 'var(--ng-surface-alt)',
+                color: tab.selected ? 'var(--ng-accent-fg)' : 'var(--ng-text-muted)',
+              }}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         <ChronicleBar
           groups={chronicles}
           onOpenGroup={(idx) => setActiveChronicleIdx(idx)}
@@ -79,16 +102,20 @@ export function FeedPage({ refreshKey, onNavigate, onOpenCreate }: FeedPageProps
         ) : posts.length === 0 ? (
           <div className="ng-surface border rounded-2xl p-10 text-center space-y-3">
             <ImagePlus className="w-9 h-9 mx-auto ng-muted" />
-            <h2 className="font-display text-lg font-bold">Your feed is quiet</h2>
+            <h2 className="font-display text-lg font-bold">
+              {followingOnly ? 'Your Following feed is quiet' : 'Your feed is quiet'}
+            </h2>
             <p className="text-sm ng-muted max-w-xs mx-auto">
-              Share your first photo or video post to kick off Nanogram.
+              {followingOnly
+                ? 'Follow accounts to see their posts here.'
+                : 'Share your first photo or video post to kick off Nanogram.'}
             </p>
             <button
               type="button"
-              onClick={() => onOpenCreate('post')}
+              onClick={() => followingOnly ? onNavigate('/search') : onOpenCreate('post')}
               className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary min-h-[44px]"
             >
-              Create First Post
+              {followingOnly ? 'Find people' : 'Create First Post'}
             </button>
           </div>
         ) : (

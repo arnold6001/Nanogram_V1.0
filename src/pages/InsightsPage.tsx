@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Bookmark, Clapperboard, Heart, MessageSquare, MoreHorizontal, Send, X } from 'lucide-react';
+import { Bookmark, Clapperboard, Heart, MessageSquare, MoreHorizontal, Send, Volume2, VolumeX, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
@@ -23,6 +23,7 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [commentPost, setCommentPost] = useState<PostItem | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentBody, setCommentBody] = useState('');
+  const [soundEnabledId, setSoundEnabledId] = useState<number | null>(null);
 
   const loadInsights = useCallback(async () => {
     setLoading(true);
@@ -184,10 +185,22 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
             alt={item.caption || item.author.displayName}
             className="w-full h-full object-cover"
             autoPlay
-            muted
+            muted={soundEnabledId !== item.id}
             loop
             controls={item.mediaKind === 'video'}
           />
+
+          {item.mediaKind === 'video' && (
+            <button
+              type="button"
+              onClick={() => setSoundEnabledId((current) => current === item.id ? null : item.id)}
+              aria-label={soundEnabledId === item.id ? 'Mute Insight' : 'Unmute Insight'}
+              aria-pressed={soundEnabledId === item.id}
+              className="absolute top-4 right-4 z-10 min-w-[44px] min-h-[44px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm"
+            >
+              {soundEnabledId === item.id ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+            </button>
+          )}
 
           {/* Bottom Scrim + Author / Caption */}
           <div className="absolute inset-x-0 bottom-0 p-5 pr-20 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white space-y-2.5">

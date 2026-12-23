@@ -118,7 +118,7 @@ router.post('/setup', (req, res) => {
     return;
   }
 
-  if (HAS_ENV_ADMIN || hasStoredAdmin()) {
+  if (HAS_ENV_ADMIN) {
     recordFailedAttempt(ip);
     res.status(403).json({ error: 'Administrator account is already configured.' });
     return;
@@ -139,19 +139,61 @@ router.post('/setup', (req, res) => {
     return;
   }
 
-  const conflict = db.prepare('SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?').get(username, email);
-  if (conflict) {
-    res.status(409).json({ error: 'That username or email is already in use by another account.' });
+  const setupResult = db.transaction((): { id: number; username: string; email: string } | { status: number; error: string } => {
+    if (hasStoredAdmin()) {
+      return { status: 403, error: 'Administrator account is already configured.' };
+    }
+
+    const existingAccount = db.prepare(`
+      SELECT id, password_hash
+      FROM users
+      WHERE LOWER(username) = ? AND LOWER(email) = ? AND role = 'user' AND is_banned = 0
+      LIMIT 1
+    `).get(username, email) as { id: number; password_hash: string } | undefined;
+
+    if (existingAccount) {
+      if (!verifyPassword(parsed.data.password, existingAccount.password_hash)) {
+        return { status: 401, error: 'Could not verify an existing account with those details. Enter its current password or use unused admin details.' };
+      }
+
+      db.prepare(`
+        UPDATE users SET role = 'admin', is_verified = 1, has_badge = 1
+        WHERE id = ? AND role = 'user' AND is_banned = 0
+      `).run(existingAccount.id);
+
+      return { id: existingAccount.id, username, email };
+    }
+
+    const conflict = db.prepare('SELECT id FROM users WHERE LOWER(username) = ? OR LOWER(email) = ?').get(username, email);
+    if (conflict) {
+      return { status: 409, error: 'That username or email is already in use. To claim an existing account, enter its matching username, email, and current password.' };
+    }
+
+    const info = db.prepare(`
+      INSERT INTO users (username, email, display_name, password_hash, role, is_verified, has_badge, is_banned, theme_preference, created_at)
+      VALUES (?, ?, 'Platform Admin', ?, 'admin', 1, 1, 0, 'dark', ?)
+    `).run(username, email, hashPassword(parsed.data.password), Date.now());
+
+    return { id: Number(info.lastInsertRowid), username, email };
+  }).immediate();
+
+  if ('status' in setupResult) {
+    if (setupResult.status !== 409) recordFailedAttempt(ip);
+    if (setupResult.status === 401) {
+      recordActivityLog({
+        level: 'warning',
+        category: 'admin',
+        action: 'admin_setup_failed',
+        actorUsername: 'redacted',
+        details: 'Rejected administrator claim with invalid existing-account credentials.',
+        ipAddress: ip,
+      });
+    }
+    res.status(setupResult.status).json({ error: setupResult.error });
     return;
   }
 
-  const now = Date.now();
-  const info = db.prepare(`
-    INSERT INTO users (username, email, display_name, password_hash, role, is_verified, has_badge, is_banned, theme_preference, created_at)
-    VALUES (?, ?, 'Platform Admin', ?, 'admin', 1, 1, 0, 'dark', ?)
-  `).run(username, email, hashPassword(parsed.data.password), now);
-
-  const adminId = Number(info.lastInsertRowid);
+  const { id: adminId } = setupResult;
   const token = createAdminSession(adminId);
   clearFailedAttempts(ip);
 
@@ -159,9 +201,9 @@ router.post('/setup', (req, res) => {
     level: 'info',
     category: 'admin',
     action: 'admin_claimed',
-    actorUsername: 'owner',
+    actorUsername: setupResult.username,
     targetLabel: 'admin-console',
-    details: 'Sole owner administrator account configured.',
+    details: 'First administrator account configured.',
     ipAddress: ip,
   });
 

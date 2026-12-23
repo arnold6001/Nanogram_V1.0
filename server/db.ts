@@ -266,6 +266,11 @@ function initializeSchema(db: Database.Database): void {
       body TEXT NOT NULL DEFAULT '',
       shared_post_id INTEGER,
       read_at INTEGER,
+      edited_at INTEGER,
+      unsent_at INTEGER,
+      reply_to_id INTEGER,
+      media_url TEXT,
+      media_kind TEXT,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (receiver_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -273,6 +278,25 @@ function initializeSchema(db: Database.Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_messages_pair ON messages(sender_id, receiver_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS message_reactions (
+      message_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id),
+      FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS message_typing (
+      user_id INTEGER NOT NULL,
+      peer_id INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, peer_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (peer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
 
     CREATE TABLE IF NOT EXISTS activity_logs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -351,6 +375,23 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!userCols.some((c) => c.name === 'has_badge')) {
     db.exec('ALTER TABLE users ADD COLUMN has_badge INTEGER NOT NULL DEFAULT 0');
+  }
+
+  const messageCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
+  if (!messageCols.some((c) => c.name === 'edited_at')) {
+    db.exec('ALTER TABLE messages ADD COLUMN edited_at INTEGER');
+  }
+  if (!messageCols.some((c) => c.name === 'unsent_at')) {
+    db.exec('ALTER TABLE messages ADD COLUMN unsent_at INTEGER');
+  }
+  if (!messageCols.some((c) => c.name === 'reply_to_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN reply_to_id INTEGER');
+  }
+  if (!messageCols.some((c) => c.name === 'media_url')) {
+    db.exec('ALTER TABLE messages ADD COLUMN media_url TEXT');
+  }
+  if (!messageCols.some((c) => c.name === 'media_kind')) {
+    db.exec('ALTER TABLE messages ADD COLUMN media_kind TEXT');
   }
 }
 

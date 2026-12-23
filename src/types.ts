@@ -153,6 +153,13 @@ export interface DirectMessage {
   fromSelf: boolean;
   body: string;
   createdAt: number;
+  editedAt: number | null;
+  isUnsent: boolean;
+  readAt: number | null;
+  replyTo: { id: number; body: string; fromSelf: boolean } | null;
+  mediaUrl: string | null;
+  mediaKind: 'image' | 'video' | 'audio' | null;
+  reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
   sharedPost: {
     id: number;
     postType: 'post' | 'insight';

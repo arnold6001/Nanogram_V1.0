@@ -668,6 +668,7 @@ router.post('/nantag/:targetUserId', requireAuth, (req: AuthedRequest, res) => {
 router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
   const viewerId = req.user!.id;
+  const feedMode = req.query.feed === 'following' ? 'following' : 'for-you';
 
   const rows = db.prepare(`
     SELECT
@@ -684,6 +685,9 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
+      AND (? = 'for-you' OR u.id = ? OR EXISTS (
+        SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
+      ))
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
@@ -691,7 +695,12 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
       )
     ORDER BY p.created_at DESC
     LIMIT 60
-  `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
+  `).all(
+    viewerId, viewerId, viewerId, viewerId,
+    viewerId, viewerId,
+    feedMode, viewerId, viewerId,
+    viewerId, viewerId
+  ) as Parameters<typeof hydratePost>[0][];
 
   res.json({ posts: rows.map(hydratePost) });
 });
