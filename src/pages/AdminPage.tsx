@@ -346,6 +346,30 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setNotice({ type, text });
   };
 
+  const toggleAdminRole = async (target: AdminUserRow) => {
+    setBusyUserId(target.id);
+    setNotice(null);
+    const role = target.role === 'admin' ? 'user' : 'admin';
+    try {
+      await apiRequest(`/api/admin/users/${target.id}/role`, {
+        method: 'PATCH',
+        useAdminToken: true,
+        body: { role },
+      });
+      showNotice(
+        'ok',
+        role === 'admin'
+          ? `@${target.username} can now sign in to the admin panel with their account credentials.`
+          : `Administrator access was revoked for @${target.username}.`
+      );
+      await loadDashboard();
+    } catch (err) {
+      showNotice('error', (err as Error).message);
+    } finally {
+      setBusyUserId(null);
+    }
+  };
+
   const toggleBadge = async (target: AdminUserRow) => {
     setBusyUserId(target.id);
     setNotice(null);
@@ -473,8 +497,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </h1>
             <p className="text-sm ng-muted">
               {setupRequired
-                ? 'Choose your private owner username, email, and strong password once to lock this console.'
-                : 'Owner access only. Enter your private username, email, and password.'}
+                ? 'Create the first administrator account with a private username, email, and strong password.'
+                : 'Enter your administrator username, email, and password.'}
             </p>
           </div>
 
@@ -688,7 +712,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               <div>
                 <h1 className="font-display text-2xl font-bold">Users & Verified Badges</h1>
                 <p className="text-sm ng-muted">
-                  Award blue verified badges, manage active sessions, and moderate accounts. Only you hold administrator access.
+                  Manage administrator access, verified badges, active sessions, and account moderation.
                 </p>
               </div>
               <div className="relative w-full sm:w-64">
@@ -776,6 +800,18 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                         </td>
                         <td className="py-3 px-4 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isBusy || isSelf}
+                              onClick={() => toggleAdminRole(u)}
+                              title={u.role === 'admin' ? 'Revoke administrator access' : 'Grant administrator access'}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border ng-border text-xs font-semibold disabled:opacity-45 whitespace-nowrap"
+                              style={{ color: u.role === 'admin' ? 'var(--ng-danger)' : 'var(--ng-brand-blue)' }}
+                            >
+                              <Shield className="w-3.5 h-3.5" />
+                              {u.role === 'admin' ? 'Remove Admin' : 'Make Admin'}
+                            </button>
+
                             <button
                               type="button"
                               disabled={isBusy}

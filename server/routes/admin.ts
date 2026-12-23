@@ -46,6 +46,10 @@ const badgeSchema = z.object({
   hasBadge: z.boolean(),
 });
 
+const roleSchema = z.object({
+  role: z.enum(['user', 'admin']),
+});
+
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
@@ -162,7 +166,7 @@ router.post('/setup', (req, res) => {
   });
 });
 
-// POST /api/admin/login — Sole owner only; requires exact username, email, and password
+// POST /api/admin/login — Requires an administrator's username, email, and password
 router.post('/login', (req, res) => {
   const ip = getClientIp(req);
   const limit = checkRateLimit(ip);
@@ -183,26 +187,13 @@ router.post('/login', (req, res) => {
   const password = parsed.data.password;
   const db = getDb();
 
-  // When environment admin credentials are configured, ONLY those credentials are accepted (no DB fallback).
-  if (HAS_ENV_ADMIN) {
-    const userMatches = !ENV_ADMIN.username || constantTimeEqual(username, ENV_ADMIN.username);
-    const emailMatches = !ENV_ADMIN.email || constantTimeEqual(email, ENV_ADMIN.email);
-    const passMatches = constantTimeEqual(password, ENV_ADMIN.password);
-
-    if (!userMatches || !emailMatches || !passMatches) {
-      recordFailedAttempt(ip);
-      recordActivityLog({
-        level: 'warning',
-        category: 'admin',
-        action: 'admin_login_failed',
-        actorUsername: 'redacted',
-        details: 'Rejected unauthorized admin login attempt.',
-        ipAddress: ip,
-      });
-      res.status(401).json({ error: 'Invalid administrator credentials.' });
-      return;
-    }
-
+  // Environment credentials keep the configured owner login available alongside database admins.
+  const envCredentialsMatch =
+    HAS_ENV_ADMIN &&
+    (!ENV_ADMIN.username || constantTimeEqual(username, ENV_ADMIN.username)) &&
+    (!ENV_ADMIN.email || constantTimeEqual(email, ENV_ADMIN.email)) &&
+    constantTimeEqual(password, ENV_ADMIN.password);
+  if (envCredentialsMatch) {
     const adminUsername = ENV_ADMIN.username || username;
     const adminEmail = ENV_ADMIN.email || email;
     let row = db
@@ -231,9 +222,6 @@ router.post('/login', (req, res) => {
       }
     }
 
-    // Revoke any stray admin sessions belonging to other user IDs
-    db.prepare("DELETE FROM sessions WHERE role = 'admin' AND user_id != ?").run(row.id);
-
     const token = createAdminSession(row.id);
     clearFailedAttempts(ip);
     recordActivityLog({
@@ -241,7 +229,7 @@ router.post('/login', (req, res) => {
       category: 'admin',
       action: 'admin_login',
       actorUsername: 'owner',
-      details: 'Owner signed into administration panel.',
+      details: 'Administrator signed into administration panel.',
       ipAddress: ip,
     });
 
@@ -249,23 +237,19 @@ router.post('/login', (req, res) => {
     return;
   }
 
-  // First-run claimed mode (no env credentials set): allow ONLY the single owner admin row,
-  // and require username, email, AND password to match simultaneously.
+  // Database admins authenticate with their existing account password.
   const admin = db.prepare(`
     SELECT id, username, email, password_hash, role, is_banned
     FROM users
-    WHERE role = 'admin'
-    ORDER BY id ASC
+    WHERE role = 'admin' AND LOWER(username) = ? AND LOWER(email) = ?
     LIMIT 1
-  `).get() as
+  `).get(username, email) as
     | { id: number; username: string; email: string; password_hash: string; role: string; is_banned: number }
     | undefined;
 
   const matchesAll =
     Boolean(admin) &&
     admin!.is_banned !== 1 &&
-    constantTimeEqual(username, admin!.username.toLowerCase()) &&
-    constantTimeEqual(email, admin!.email.toLowerCase()) &&
     verifyPassword(password, admin!.password_hash);
 
   if (!matchesAll || !admin) {
@@ -282,15 +266,14 @@ router.post('/login', (req, res) => {
     return;
   }
 
-  db.prepare("DELETE FROM sessions WHERE role = 'admin' AND user_id != ?").run(admin.id);
   const token = createAdminSession(admin.id);
   clearFailedAttempts(ip);
   recordActivityLog({
     level: 'info',
     category: 'admin',
     action: 'admin_login',
-    actorUsername: 'owner',
-    details: 'Owner signed into administration panel.',
+    actorUsername: admin.username,
+    details: 'Administrator signed into administration panel.',
     ipAddress: ip,
   });
 
@@ -368,6 +351,63 @@ router.get('/users', requireAdmin, (_req, res) => {
   });
 });
 
+// PATCH /api/admin/users/:id/role (Grant or revoke administrator access)
+router.patch('/users/:id/role', requireAdmin, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.id);
+  const parsed = roleSchema.safeParse(req.body);
+  if (!Number.isInteger(targetId) || targetId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Invalid role request.' });
+    return;
+  }
+  if (targetId === req.user!.id) {
+    res.status(400).json({ error: 'You cannot change your own administrator role.' });
+    return;
+  }
+
+  const db = getDb();
+  const user = db.prepare('SELECT id, username, role, is_banned FROM users WHERE id = ?').get(targetId) as
+    | { id: number; username: string; role: 'user' | 'admin'; is_banned: number }
+    | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  if (user.role === parsed.data.role) {
+    res.json({ id: targetId, role: user.role });
+    return;
+  }
+  if (parsed.data.role === 'admin' && user.is_banned === 1) {
+    res.status(400).json({ error: 'Restore this account before granting administrator access.' });
+    return;
+  }
+  if (parsed.data.role === 'user') {
+    const adminCount = (db.prepare("SELECT COUNT(*) AS count FROM users WHERE role = 'admin'").get() as { count: number }).count;
+    if (adminCount <= 1) {
+      res.status(409).json({ error: 'The last administrator cannot be removed.' });
+      return;
+    }
+  }
+
+  db.prepare('UPDATE users SET role = ? WHERE id = ?').run(parsed.data.role, targetId);
+  if (parsed.data.role === 'user') {
+    db.prepare("DELETE FROM sessions WHERE user_id = ? AND role = 'admin'").run(targetId);
+  }
+
+  recordActivityLog({
+    level: 'warning',
+    category: 'admin',
+    action: parsed.data.role === 'admin' ? 'admin_granted' : 'admin_revoked',
+    actorUsername: req.user!.username,
+    targetLabel: `@${user.username}`,
+    details: parsed.data.role === 'admin'
+      ? 'Granted administrator access to this account.'
+      : 'Revoked administrator access and signed out admin sessions.',
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ id: targetId, role: parsed.data.role });
+});
+
 // PATCH /api/admin/users/:id/badge (Award or revoke blue verified badge)
 router.patch('/users/:id/badge', requireAdmin, (req: AuthedRequest, res) => {
   const targetId = Number(req.params.id);
@@ -385,7 +425,6 @@ router.patch('/users/:id/badge', requireAdmin, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
-
   db.prepare('UPDATE users SET has_badge = ? WHERE id = ?').run(parsed.data.hasBadge ? 1 : 0, targetId);
 
   recordActivityLog({
@@ -498,11 +537,15 @@ router.delete('/users/:id', requireAdmin, (req: AuthedRequest, res) => {
   }
 
   const db = getDb();
-  const user = db.prepare('SELECT id, username FROM users WHERE id = ?').get(targetId) as
-    | { id: number; username: string }
+  const user = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(targetId) as
+    | { id: number; username: string; role: string }
     | undefined;
   if (!user) {
     res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  if (user.role === 'admin') {
+    res.status(400).json({ error: 'Revoke administrator access before deleting this account.' });
     return;
   }
 
