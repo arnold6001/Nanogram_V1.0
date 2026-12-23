@@ -469,7 +469,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               <span>Restricted Console</span>
             </div>
             <h1 className="font-display text-2xl font-bold tracking-tight">
-              {setupRequired ? 'Claim Admin Account' : 'Nanogram Admin Sign In'}
+              {setupRequired ? 'LOGIN INTO ADMIN PANEL' : 'Nanogram Admin Sign In'}
             </h1>
             <p className="text-sm ng-muted">
               {setupRequired
