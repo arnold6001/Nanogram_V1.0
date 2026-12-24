@@ -11,6 +11,9 @@ services:
         value: production
       - key: APP_URL
         value: https://nanogram-7761.onrender.com
+      # Built-in SQLite auto-creates the database & all tables on startup (zero external DB required).
+      # To keep data forever across every Render redeploy, upgrade to Starter + attach a Persistent Disk
+      # mounted at /var/data, and uncomment the disk block below + change paths to /var/data/nanogram.db & /var/data/uploads.
       - key: DATABASE_PATH
         value: data/nanogram.db
       - key: UPLOADS_DIR
@@ -41,25 +44,15 @@ services:
         sync: false
       - key: VAPID_SUBJECT
         value: mailto:arnoldkipruto193@gmail.com
-      - key: VITE_FIREBASE_API_KEY
-        sync: false
-      - key: VITE_FIREBASE_AUTH_DOMAIN
-        value: nanogram-98a71.firebaseapp.com
-      - key: VITE_FIREBASE_DATABASE_URL
-        value: https://nanogram-98a71-default-rtdb.firebaseio.com
-      - key: VITE_FIREBASE_PROJECT_ID
-        value: nanogram-98a71
-      - key: VITE_FIREBASE_STORAGE_BUCKET
-        value: nanogram-98a71.firebasestorage.app
-      - key: VITE_FIREBASE_MESSAGING_SENDER_ID
-        value: "278477616831"
-      - key: VITE_FIREBASE_APP_ID
-        value: 1:278477616831:web:14617f0205a07a1b98b80a
-      - key: VITE_FIREBASE_MEASUREMENT_ID
-        value: G-SEDTGCJY94
       - key: MEGA_EMAIL
         sync: false
       - key: MEGA_PASSWORD
         sync: false
       - key: MEGA_FOLDER
         value: Nanogram
+      - key: BACKUP_PASSPHRASE
+        sync: false
+    # disk:
+    #   name: nanogram-data
+    #   mountPath: /var/data
+    #   sizeGB: 5

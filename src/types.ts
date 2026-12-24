@@ -31,6 +31,16 @@ export interface UserSummary {
   isSelf?: boolean;
 }
 
+export interface PostTag {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge?: boolean;
+  x: number;
+  y: number;
+}
+
 export interface PostItem {
   id: number;
   postType: 'post' | 'insight';
@@ -43,6 +53,7 @@ export interface PostItem {
   isLiked: boolean;
   isSaved?: boolean;
   createdAt: number;
+  taggedUsers?: PostTag[];
   author: {
     id: number;
     username: string;
@@ -88,6 +99,54 @@ export interface ChronicleCommentItem {
   };
 }
 
+export interface ChronicleTextOverlay {
+  id: string;
+  text: string;
+  x: number; // 0..100 percent
+  y: number; // 0..100 percent
+  color: string;
+  bgStyle: 'none' | 'solid' | 'translucent';
+  fontStyle: 'classic' | 'modern' | 'neon' | 'typewriter' | 'strong';
+  align: 'left' | 'center' | 'right';
+  size: number; // px relative to preview
+  rotation: number; // degrees
+}
+
+export interface ChronicleStickerOverlay {
+  id: string;
+  type: 'emoji' | 'mention' | 'location' | 'time' | 'hashtag' | 'question' | 'music';
+  text: string;
+  subText?: string;
+  x: number; // 0..100 percent
+  y: number; // 0..100 percent
+  scale: number;
+  rotation: number;
+  style?: 'light' | 'dark' | 'gradient';
+}
+
+export interface ChronicleEditorMeta {
+  filterCss?: string;
+  filterName?: string;
+  rotation?: number;
+  flipX?: boolean;
+  zoom?: number;
+  fitMode?: 'cover' | 'contain';
+  vignette?: number;
+  texts?: ChronicleTextOverlay[];
+  stickers?: ChronicleStickerOverlay[];
+  bakedImage?: boolean;
+  pollPosition?: { x: number; y: number };
+}
+
+export interface ChroniclePoll {
+  question: string;
+  optionA: string;
+  optionB: string;
+  votesA: number;
+  votesB: number;
+  myVote: 'a' | 'b' | null;
+}
+
 export interface ChronicleItem {
   id: number;
   caption: string;
@@ -96,6 +155,9 @@ export interface ChronicleItem {
   audioUrl?: string;
   audioTitle?: string;
   audioArtist?: string;
+  editorMeta?: ChronicleEditorMeta | null;
+  audience?: 'public' | 'close_friends';
+  poll?: ChroniclePoll | null;
   expiresAt: number;
   createdAt: number;
   reactionsCount?: number;

@@ -4,7 +4,7 @@ import multer from 'multer';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { PORT, ROOT_DIR, UPLOADS_DIR, ensureDirectories } from './server/config.ts';
-import { getDb } from './server/db.ts';
+import { closeDbSafely, getDb } from './server/db.ts';
 import { recordActivityLog } from './server/logger.ts';
 import adminRoutes from './server/routes/admin.ts';
 import authRoutes from './server/routes/auth.ts';
@@ -136,9 +136,22 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[Nanogram Server] Running on http://localhost:${PORT}`);
   });
+
+  const gracefulShutdown = () => {
+    server.close(() => {
+      closeDbSafely();
+      process.exit(0);
+    });
+    setTimeout(() => {
+      closeDbSafely();
+      process.exit(0);
+    }, 5000).unref();
+  };
+  process.once('SIGTERM', gracefulShutdown);
+  process.once('SIGINT', gracefulShutdown);
 }
 
 startServer().catch((err) => {

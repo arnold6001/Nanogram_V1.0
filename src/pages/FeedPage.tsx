@@ -217,6 +217,7 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           initialGroupIndex={activeChronicleIdx}
           onClose={() => setActiveChronicleIdx(null)}
           onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
+          onNavigateTag={(tag) => onNavigate(`/search/tag/${encodeURIComponent(tag)}`)}
           onUpdateItem={(userId: number, itemId: number, patch: Partial<ChronicleItem>) => {
             setChronicles((prev) =>
               prev.map((group) =>

@@ -1,11 +1,12 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Bookmark, Flag, Heart, MessageCircle, MoreHorizontal, Pencil, Send, ShieldOff, Trash2, X } from 'lucide-react';
+import { Bookmark, Flag, Heart, MessageCircle, MoreHorizontal, Pencil, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { CommentItem, PostItem } from '../types';
 import { Avatar } from './Avatar';
 import { MediaFrame } from './MediaFrame';
+import { applyMentionSelection, getActiveMentionQuery, MentionDropdown, RichText } from './RichText';
 import { ShareModal } from './ShareModal';
 import { VerifiedBadge } from './VerifiedBadge';
 
@@ -34,9 +35,13 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('spam');
   const [actionError, setActionError] = useState('');
+  const [showTags, setShowTags] = useState(false);
   const lastTapRef = useRef<number>(0);
 
   const isSelf = user?.id === post.author.id;
+  const taggedUsers = post.taggedUsers ?? [];
+  const commentMentionQuery = getActiveMentionQuery(commentText);
+  const editMentionQuery = editing ? getActiveMentionQuery(captionDraft) : null;
 
   const sendLikeRequest = async (forceLike = false) => {
     if (forceLike && post.isLiked) return;
@@ -200,23 +205,6 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     }
   };
 
-  const renderCaption = (caption: string) =>
-    caption.split(/(#[\p{L}\p{N}_]{1,30})/gu).map((part, index) =>
-      part.startsWith('#') ? (
-        <button
-          key={`${part}-${index}`}
-          type="button"
-          onClick={() => onNavigate(`/search/tag/${encodeURIComponent(part.slice(1).toLowerCase())}`)}
-          className="font-medium hover:underline"
-          style={{ color: 'var(--ng-brand-blue)' }}
-        >
-          {part}
-        </button>
-      ) : (
-        part
-      )
-    );
-
   return (
     <article className="ng-surface border rounded-2xl overflow-hidden">
       {/* Header */}
@@ -313,6 +301,39 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
             />
           </div>
         )}
+        {taggedUsers.length > 0 && showTags && (
+          <div className="absolute inset-0 pointer-events-none">
+            {taggedUsers.map((tag) => (
+              <button
+                key={tag.id}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate(`/profile/${encodeURIComponent(tag.username)}`);
+                }}
+                className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-black/80 text-white text-[11px] font-semibold shadow-lg hover:bg-black/95 transition-colors whitespace-nowrap"
+                style={{ left: `${tag.x * 100}%`, top: `${tag.y * 100}%` }}
+              >
+                @{tag.username}
+              </button>
+            ))}
+          </div>
+        )}
+        {taggedUsers.length > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowTags((prev) => !prev);
+            }}
+            aria-label={showTags ? 'Hide tagged people' : 'Show tagged people'}
+            title={showTags ? 'Hide tagged people' : `${taggedUsers.length} tagged`}
+            className="absolute bottom-3 left-3 h-7 px-2 rounded-full bg-black/70 text-white flex items-center gap-1 text-[11px] font-semibold hover:bg-black/85 transition-colors"
+          >
+            <Tag className="w-3.5 h-3.5" />
+            <span>{taggedUsers.length}</span>
+          </button>
+        )}
       </div>
 
       {/* Instagram-style Actions & Copy */}
@@ -378,7 +399,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
               <span>{post.author.username}</span>
               {post.author.hasBadge && <VerifiedBadge size="xs" />}
             </button>
-            <span>{renderCaption(post.caption)}</span>
+            <span><RichText text={post.caption} onNavigate={onNavigate} /></span>
           </p>
         )}
 
@@ -407,7 +428,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
                       <span>{comment.author.username}</span>
                       {comment.author.hasBadge && <VerifiedBadge size="xs" />}
                     </span>
-                    <span className="leading-relaxed">{comment.body}</span>
+                    <span className="leading-relaxed">
+                      <RichText text={comment.body} onNavigate={onNavigate} />
+                    </span>
                     <div className="text-[11px] ng-muted font-mono-num mt-0.5">
                       {formatRelativeTime(comment.createdAt)}
                     </div>
@@ -418,28 +441,36 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           </div>
         )}
 
-        {/* Inline Instagram-style borderless comment bar */}
-        <form onSubmit={submitComment} className="pt-2.5 border-t ng-border flex items-center gap-2">
-          <input
-            type="text"
-            value={commentText}
-            onChange={(e) => setCommentText(e.target.value)}
-            placeholder="Add a comment..."
-            maxLength={500}
-            className="flex-1 bg-transparent text-sm outline-none py-1"
-            style={{ color: 'var(--ng-text)' }}
-          />
-          {commentText.trim() && (
-            <button
-              type="submit"
-              disabled={submittingComment}
-              className="text-xs font-semibold shrink-0 disabled:opacity-40"
-              style={{ color: 'var(--ng-brand-blue)' }}
-            >
-              Post
-            </button>
+        {/* Inline Instagram-style borderless comment bar with @mention autocomplete */}
+        <div className="space-y-1.5">
+          {commentMentionQuery !== null && (
+            <MentionDropdown
+              query={commentMentionQuery}
+              onSelect={(selected) => setCommentText((prev) => applyMentionSelection(prev, selected.username))}
+            />
           )}
-        </form>
+          <form onSubmit={submitComment} className="pt-2.5 border-t ng-border flex items-center gap-2">
+            <input
+              type="text"
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              placeholder="Add a comment..."
+              maxLength={500}
+              className="flex-1 bg-transparent text-sm outline-none py-1"
+              style={{ color: 'var(--ng-text)' }}
+            />
+            {commentText.trim() && (
+              <button
+                type="submit"
+                disabled={submittingComment}
+                className="text-xs font-semibold shrink-0 disabled:opacity-40"
+                style={{ color: 'var(--ng-brand-blue)' }}
+              >
+                Post
+              </button>
+            )}
+          </form>
+        </div>
       </div>
 
       {shareOpen && (
@@ -460,6 +491,12 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
               <button type="button" onClick={() => setEditing(false)} aria-label="Close edit caption"><X className="w-4 h-4" /></button>
             </div>
             <textarea autoFocus maxLength={600} rows={4} value={captionDraft} onChange={(event) => setCaptionDraft(event.target.value)} className="w-full p-3 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none" />
+            {editMentionQuery !== null && (
+              <MentionDropdown
+                query={editMentionQuery}
+                onSelect={(selected) => setCaptionDraft((prev) => applyMentionSelection(prev, selected.username))}
+              />
+            )}
             <button type="submit" disabled={savingAction} className="w-full py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50">
               {savingAction ? 'Saving...' : 'Save caption'}
             </button>

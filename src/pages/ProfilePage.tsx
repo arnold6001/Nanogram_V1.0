@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Check, Clapperboard, Flag, Grid3X3, MessageCircle, Settings, ShieldOff, X } from 'lucide-react';
+import { Camera, Check, Clapperboard, Flag, Grid3X3, MessageCircle, Settings, ShieldOff, Tag, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -25,7 +25,10 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [insights, setInsights] = useState<PostItem[]>([]);
-  const [tab, setTab] = useState<'posts' | 'insights'>('posts');
+  const [tagged, setTagged] = useState<PostItem[]>([]);
+  const [taggedLoaded, setTaggedLoaded] = useState(false);
+  const [taggedLoading, setTaggedLoading] = useState(false);
+  const [tab, setTab] = useState<'posts' | 'insights' | 'tagged'>('posts');
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
@@ -49,6 +52,8 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
       setProfile(res.profile);
       setPosts(res.posts);
       setInsights(res.insights);
+      setTagged([]);
+      setTaggedLoaded(false);
       setEditName(res.profile.displayName);
       setEditBio(res.profile.bio);
       if (res.profile.isSelf) {
@@ -67,6 +72,28 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   useEffect(() => {
     loadProfile();
   }, [loadProfile]);
+
+  useEffect(() => {
+    if (tab !== 'tagged' || taggedLoaded || !profile) return;
+    let cancelled = false;
+    setTaggedLoading(true);
+    apiRequest<{ posts: PostItem[] }>(`/api/users/${encodeURIComponent(profile.username)}/tagged`)
+      .then((res) => {
+        if (!cancelled) {
+          setTagged(res.posts);
+          setTaggedLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTagged([]);
+      })
+      .finally(() => {
+        if (!cancelled) setTaggedLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, taggedLoaded, profile]);
 
   const handleToggleNantag = async () => {
     if (!profile || profile.isSelf) return;
@@ -200,7 +227,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
     );
   }
 
-  const activeItems = tab === 'posts' ? posts : insights;
+  const activeItems = tab === 'posts' ? posts : tab === 'insights' ? insights : tagged;
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6 lg:py-10 space-y-8">
@@ -377,11 +404,27 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
             <Clapperboard className="w-3.5 h-3.5" />
             Insights
           </button>
+          <button
+            type="button"
+            onClick={() => setTab('tagged')}
+            className={`flex items-center gap-2 pt-3 text-xs font-semibold tracking-wide border-t-2 -mt-px transition-colors ${
+              tab === 'tagged' ? 'border-current' : 'border-transparent ng-muted'
+            }`}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            Tagged
+          </button>
         </div>
 
-        {activeItems.length === 0 ? (
+        {tab === 'tagged' && taggedLoading ? (
+          <div className="py-16 text-center text-sm ng-muted">Loading tagged posts...</div>
+        ) : activeItems.length === 0 ? (
           <div className="py-16 text-center text-sm ng-muted">
-            No {tab === 'posts' ? 'posts' : 'Insights'} shared yet.
+            {tab === 'posts'
+              ? 'No posts shared yet.'
+              : tab === 'insights'
+                ? 'No Insights shared yet.'
+                : `No posts tagging @${profile.username} yet.`}
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-1 sm:gap-2">

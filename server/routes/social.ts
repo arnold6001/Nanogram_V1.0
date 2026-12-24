@@ -6,7 +6,13 @@ import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
 import { getClientIp } from '../security.ts';
-import { syncPostHashtags } from '../social-data.ts';
+import {
+  extractMentions,
+  getPostTags,
+  notifyMentionedUsers,
+  syncPostHashtags,
+  syncPostTags,
+} from '../social-data.ts';
 import { saveUploadedMedia } from '../megaStorage.ts';
 import {
   getMediaKindFromMime,
@@ -75,6 +81,7 @@ function hydratePost(row: {
     isLiked: row.is_liked === 1,
     isSaved: row.is_saved === 1,
     createdAt: row.created_at,
+    taggedUsers: getPostTags(getDb(), row.id),
     author: {
       id: row.user_id,
       username: row.username,
@@ -84,6 +91,55 @@ function hydratePost(row: {
       isNantagged: row.is_nantagged === 1,
       followStatus: row.is_nantagged === 1 ? 'following' : row.is_follow_requested === 1 ? 'pending' : 'none',
     },
+  };
+}
+
+function parseJsonField<T>(raw: unknown): T | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeExternalAudioUrl(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    const allowedHosts = ['audio-ssl.itunes.apple.com', 'audio.itunes.apple.com', 'itunes.apple.com'];
+    if (!allowedHosts.some((h) => host === h || host.endsWith(`.${h}`))) return '';
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
+function getChroniclePoll(db: ReturnType<typeof getDb>, chronicleId: number, viewerId: number) {
+  const poll = db
+    .prepare('SELECT question, option_a, option_b FROM chronicle_polls WHERE chronicle_id = ?')
+    .get(chronicleId) as { question: string; option_a: string; option_b: string } | undefined;
+  if (!poll) return null;
+
+  const counts = db
+    .prepare(
+      `SELECT choice, COUNT(*) AS cnt FROM chronicle_poll_votes WHERE chronicle_id = ? GROUP BY choice`
+    )
+    .all(chronicleId) as Array<{ choice: 'a' | 'b'; cnt: number }>;
+  const mine = db
+    .prepare('SELECT choice FROM chronicle_poll_votes WHERE chronicle_id = ? AND user_id = ?')
+    .get(chronicleId, viewerId) as { choice: 'a' | 'b' } | undefined;
+
+  return {
+    question: poll.question,
+    optionA: poll.option_a,
+    optionB: poll.option_b,
+    votesA: counts.find((c) => c.choice === 'a')?.cnt || 0,
+    votesB: counts.find((c) => c.choice === 'b')?.cnt || 0,
+    myVote: mine?.choice ?? null,
   };
 }
 
@@ -399,6 +455,52 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
     posts: allItems.filter((item) => item.postType === 'post'),
     insights: allItems.filter((item) => item.postType === 'insight'),
   });
+});
+
+// GET /api/users/:username/tagged
+router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => {
+  const viewerId = req.user!.id;
+  const username = String(req.params.username || '').trim().toLowerCase();
+  const db = getDb();
+  const target = db
+    .prepare("SELECT id, is_private, is_banned, role FROM users WHERE LOWER(username) = ? LIMIT 1")
+    .get(username) as { id: number; is_private: number; is_banned: number; role: string } | undefined;
+  if (!target || target.role !== 'user' || target.is_banned === 1 || isBlocked(db, viewerId, target.id)) {
+    res.status(404).json({ error: 'Profile not found.' });
+    return;
+  }
+  const rows = db
+    .prepare(
+      `
+      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.shares_count, p.created_at,
+             u.username, u.display_name, u.avatar_url, u.has_badge,
+             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
+             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
+             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS is_liked,
+             EXISTS(SELECT 1 FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS is_saved,
+             EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id) AS is_follow_requested,
+             EXISTS(SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged
+      FROM post_tags pt
+      JOIN posts p ON p.id = pt.post_id
+      JOIN users u ON u.id = p.user_id
+      WHERE pt.user_id = ? AND u.is_banned = 0 AND u.role = 'user'
+        AND (u.id = ? OR u.is_private = 0 OR EXISTS (
+          SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
+        ))
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+          WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+             OR (b.blocker_id = u.id AND b.blocked_id = ?)
+        )
+      ORDER BY pt.created_at DESC
+      LIMIT 60
+    `
+    )
+    .all(viewerId, viewerId, viewerId, viewerId, target.id, viewerId, viewerId, viewerId, viewerId) as Parameters<
+    typeof hydratePost
+  >[0][];
+
+  res.json({ posts: rows.map((row) => hydratePost(row)) });
 });
 
 // GET /api/hashtags/trending
@@ -800,6 +902,22 @@ router.patch('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     syncPostHashtags(db, postId, parsed.data.caption);
   });
   updatePost();
+  notifyMentionedUsers(db, extractMentions(parsed.data.caption), { id: req.user!.id, username: req.user!.username }, {
+    contextLabel: `in a ${post.post_type === 'insight' ? 'Insight' : 'post'}`,
+    bodyPreview: parsed.data.caption,
+    targetUrl: `/post/${postId}`,
+    postId,
+  });
+  const taggedUsers =
+    Array.isArray((req.body as { taggedUsers?: unknown })?.taggedUsers)
+      ? syncPostTags(
+          db,
+          postId,
+          (req.body as { taggedUsers?: unknown }).taggedUsers,
+          { id: req.user!.id, username: req.user!.username },
+          post.post_type
+        )
+      : getPostTags(db, postId);
   recordActivityLog({
     level: 'info',
     category: 'content',
@@ -808,7 +926,7 @@ router.patch('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     targetLabel: `${post.post_type}:${postId}`,
     ipAddress: getClientIp(req),
   });
-  res.json({ id: postId, caption: parsed.data.caption });
+  res.json({ id: postId, caption: parsed.data.caption, taggedUsers });
 });
 
 // DELETE /api/posts/:id (Delete the signed-in user's post)
@@ -918,6 +1036,17 @@ router.post('/posts', requireAuth, uploadPostMedia.single('media'), async (req: 
 
   const postId = Number(info.lastInsertRowid);
   syncPostHashtags(db, postId, caption);
+  const rawTagged = parseJsonField<unknown>(req.body.taggedUsers);
+  const taggedUsers = rawTagged
+    ? syncPostTags(db, postId, rawTagged, { id: req.user!.id, username: req.user!.username }, 'post')
+    : [];
+  notifyMentionedUsers(db, extractMentions(caption), { id: req.user!.id, username: req.user!.username }, {
+    contextLabel: 'in a post',
+    bodyPreview: caption,
+    targetUrl: `/post/${postId}`,
+    postId,
+    excludeUserIds: taggedUsers.map((t) => t.id),
+  });
 
   recordActivityLog({
     level: 'info',
@@ -942,6 +1071,7 @@ router.post('/posts', requireAuth, uploadPostMedia.single('media'), async (req: 
       isLiked: false,
       isSaved: false,
       createdAt: now,
+      taggedUsers,
       author: {
         id: req.user!.id,
         username: req.user!.username,
@@ -974,6 +1104,17 @@ router.post('/insights', requireAuth, uploadInsightMedia.single('media'), async 
 
   const postId = Number(info.lastInsertRowid);
   syncPostHashtags(db, postId, caption);
+  const rawTagged = parseJsonField<unknown>(req.body.taggedUsers);
+  const taggedUsers = rawTagged
+    ? syncPostTags(db, postId, rawTagged, { id: req.user!.id, username: req.user!.username }, 'insight')
+    : [];
+  notifyMentionedUsers(db, extractMentions(caption), { id: req.user!.id, username: req.user!.username }, {
+    contextLabel: 'in an Insight',
+    bodyPreview: caption,
+    targetUrl: `/post/${postId}`,
+    postId,
+    excludeUserIds: taggedUsers.map((t) => t.id),
+  });
 
   recordActivityLog({
     level: 'info',
@@ -998,6 +1139,7 @@ router.post('/insights', requireAuth, uploadInsightMedia.single('media'), async 
       isLiked: false,
       isSaved: false,
       createdAt: now,
+      taggedUsers,
       author: {
         id: req.user!.id,
         username: req.user!.username,
@@ -1136,6 +1278,13 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     targetUrl: `/post/${postId}`,
     postId,
   });
+  notifyMentionedUsers(db, extractMentions(parsed.data.body), { id: req.user!.id, username: req.user!.username }, {
+    contextLabel: 'in a comment',
+    bodyPreview: parsed.data.body,
+    targetUrl: `/post/${postId}`,
+    postId,
+    excludeUserIds: [post.user_id],
+  });
 
   const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ?').get(postId) as { cnt: number };
 
@@ -1231,6 +1380,7 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
   const rows = db.prepare(`
     SELECT c.id, c.user_id, c.caption, c.media_url, c.media_kind,
            c.audio_url, c.audio_title, c.audio_artist,
+           c.editor_meta, c.audience,
            c.expires_at, c.created_at,
            u.username, u.display_name, u.avatar_url, u.has_badge,
            (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count
@@ -1240,16 +1390,20 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
+      AND (u.id = ? OR c.audience != 'close_friends' OR EXISTS (
+        SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
+      ))
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
            OR (b.blocker_id = u.id AND b.blocked_id = ?)
       )
     ORDER BY c.created_at ASC
-  `).all(now, viewerId, viewerId, viewerId, viewerId) as Array<{
+  `).all(now, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Array<{
     id: number; user_id: number; caption: string; media_url: string;
     media_kind: 'image' | 'video';
     audio_url: string; audio_title: string; audio_artist: string;
+    editor_meta: string; audience: 'public' | 'close_friends';
     expires_at: number; created_at: number;
     username: string; display_name: string; avatar_url: string; has_badge: number;
     comments_count: number;
@@ -1262,6 +1416,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       items: Array<{
         id: number; caption: string; mediaUrl: string; mediaKind: 'image' | 'video';
         audioUrl: string; audioTitle: string; audioArtist: string;
+        editorMeta: Record<string, unknown> | null;
+        audience: 'public' | 'close_friends';
+        poll: ReturnType<typeof getChroniclePoll>;
         expiresAt: number; createdAt: number;
         reactionsCount: number; commentsCount: number; myReaction: string | null;
         reactionBreakdown: Array<{ emoji: string; count: number }>;
@@ -1291,6 +1448,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       audioUrl: row.audio_url || '',
       audioTitle: row.audio_title || '',
       audioArtist: row.audio_artist || '',
+      editorMeta: parseJsonField<Record<string, unknown>>(row.editor_meta),
+      audience: row.audience === 'close_friends' ? 'close_friends' : 'public',
+      poll: getChroniclePoll(db, row.id, viewerId),
       expiresAt: row.expires_at,
       createdAt: row.created_at,
       reactionsCount: reactions.reactionsCount,
@@ -1324,41 +1484,111 @@ router.post(
     const caption = String(req.body.caption || '').trim().slice(0, 200);
     const mediaUrl = await saveUploadedMedia('chronicles', mediaFile);
     const mediaKind = getMediaKindFromMime(mediaFile.mimetype);
-    const audioUrl = audioFile ? await saveUploadedMedia('chronicles', audioFile) : '';
-    const audioTitle = audioFile
+
+    const externalAudioUrl = !audioFile ? sanitizeExternalAudioUrl(req.body.audioUrl) : '';
+    const audioUrl = audioFile ? await saveUploadedMedia('chronicles', audioFile) : externalAudioUrl;
+    const hasAudio = Boolean(audioUrl);
+    const audioTitle = hasAudio
       ? String(req.body.audioTitle || '').trim().slice(0, 80) || 'Original audio'
       : '';
-    const audioArtist = audioFile
+    const audioArtist = hasAudio
       ? String(req.body.audioArtist || '').trim().slice(0, 60) || `@${req.user!.username}`
       : '';
+
+    const audience: 'public' | 'close_friends' =
+      req.body.audience === 'close_friends' ? 'close_friends' : 'public';
+    const rawEditorMeta = String(req.body.editorMeta || '').trim();
+    const parsedMeta = rawEditorMeta.length <= 16384 ? parseJsonField<Record<string, unknown>>(rawEditorMeta) : null;
+    const safeEditorMeta = parsedMeta ? JSON.stringify(parsedMeta) : '';
+
     const now = Date.now();
     const expiresAt = now + CHRONICLE_TTL_MS;
 
     const db = getDb();
     const info = db.prepare(`
-      INSERT INTO chronicles (user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(req.user!.id, caption, mediaUrl, mediaKind, audioUrl, audioTitle, audioArtist, expiresAt, now);
+      INSERT INTO chronicles (
+        user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist,
+        editor_meta, audience, expires_at, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      req.user!.id,
+      caption,
+      mediaUrl,
+      mediaKind,
+      audioUrl,
+      audioTitle,
+      audioArtist,
+      safeEditorMeta,
+      audience,
+      expiresAt,
+      now
+    );
+
+    const chronicleId = Number(info.lastInsertRowid);
+
+    // Optional interactive Poll sticker stored in SQLite
+    const rawPoll = parseJsonField<{ question?: unknown; optionA?: unknown; optionB?: unknown }>(req.body.poll);
+    let savedPoll: ReturnType<typeof getChroniclePoll> = null;
+    if (rawPoll) {
+      const question = String(rawPoll.question || '').trim().slice(0, 120);
+      const optionA = String(rawPoll.optionA || '').trim().slice(0, 40);
+      const optionB = String(rawPoll.optionB || '').trim().slice(0, 40);
+      if (question && optionA && optionB) {
+        db.prepare(`
+          INSERT OR REPLACE INTO chronicle_polls (chronicle_id, question, option_a, option_b, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(chronicleId, question, optionA, optionB, now);
+        savedPoll = {
+          question,
+          optionA,
+          optionB,
+          votesA: 0,
+          votesB: 0,
+          myVote: null,
+        };
+      }
+    }
+
+    // Notify @mentioned users in both caption and Mention stickers
+    const stickerMentions = Array.isArray(parsedMeta?.stickers)
+      ? (parsedMeta!.stickers as Array<{ type?: unknown; text?: unknown }>)
+          .filter((s) => s && s.type === 'mention' && typeof s.text === 'string')
+          .map((s) => String(s.text).replace(/^@+/, '').trim())
+      : [];
+    notifyMentionedUsers(
+      db,
+      [...extractMentions(caption), ...stickerMentions],
+      { id: req.user!.id, username: req.user!.username },
+      {
+        contextLabel: 'in a Chronicle',
+        bodyPreview: caption || 'Tap to view the Chronicle.',
+        targetUrl: '/',
+      }
+    );
 
     recordActivityLog({
       level: 'info',
       category: 'content',
       action: 'chronicle_created',
       actorUsername: req.user!.username,
-      targetLabel: `chronicle:${Number(info.lastInsertRowid)}`,
-      details: `${mediaKind} Chronicle${audioUrl ? ' with song' : ''} expiring in 24h.`,
+      targetLabel: `chronicle:${chronicleId}`,
+      details: `${mediaKind} Chronicle${audioUrl ? ' with song' : ''}${savedPoll ? ' + poll' : ''} expiring in 24h.`,
       ipAddress: getClientIp(req),
     });
 
     res.status(201).json({
       chronicle: {
-        id: Number(info.lastInsertRowid),
+        id: chronicleId,
         caption,
         mediaUrl,
         mediaKind,
         audioUrl,
         audioTitle,
         audioArtist,
+        editorMeta: parsedMeta,
+        audience,
+        poll: savedPoll,
         expiresAt,
         createdAt: now,
         reactionsCount: 0,
@@ -1369,6 +1599,44 @@ router.post(
     });
   }
 );
+
+// POST /api/chronicles/:id/poll/vote — Vote or switch vote on an interactive Chronicle poll sticker
+router.post('/chronicles/:id/poll/vote', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  const choice = (req.body as { choice?: unknown })?.choice;
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0 || (choice !== 'a' && choice !== 'b')) {
+    res.status(400).json({ error: 'Choose a valid poll option.' });
+    return;
+  }
+
+  const db = getDb();
+  const chronicle = db
+    .prepare(
+      `SELECT c.id, c.user_id, c.expires_at
+       FROM chronicles c JOIN users u ON u.id = c.user_id
+       WHERE c.id = ? AND u.is_banned = 0`
+    )
+    .get(chronicleId) as { id: number; user_id: number; expires_at: number } | undefined;
+
+  if (!chronicle || chronicle.expires_at <= Date.now() || !canViewAccount(db, req.user!.id, chronicle.user_id)) {
+    res.status(404).json({ error: 'This Chronicle is no longer active.' });
+    return;
+  }
+
+  const exists = db.prepare('SELECT 1 FROM chronicle_polls WHERE chronicle_id = ?').get(chronicleId);
+  if (!exists) {
+    res.status(404).json({ error: 'Poll not found.' });
+    return;
+  }
+
+  db.prepare(
+    `INSERT INTO chronicle_poll_votes (chronicle_id, user_id, choice, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(chronicle_id, user_id) DO UPDATE SET choice = excluded.choice, created_at = excluded.created_at`
+  ).run(chronicleId, req.user!.id, choice, Date.now());
+
+  res.json({ poll: getChroniclePoll(db, chronicleId, req.user!.id) });
+});
 
 // POST /api/chronicles/:id/react (toggle or switch emoji reaction)
 router.post('/chronicles/:id/react', requireAuth, (req: AuthedRequest, res) => {
@@ -1517,6 +1785,12 @@ router.post('/chronicles/:id/comments', requireAuth, (req: AuthedRequest, res) =
     title: `@${req.user!.username} commented on your Chronicle`,
     body: parsed.data.body.slice(0, 120),
     targetUrl: '/',
+  });
+  notifyMentionedUsers(db, extractMentions(parsed.data.body), { id: req.user!.id, username: req.user!.username }, {
+    contextLabel: 'in a Chronicle comment',
+    bodyPreview: parsed.data.body,
+    targetUrl: '/',
+    excludeUserIds: [chronicle.user_id],
   });
 
   res.status(201).json({

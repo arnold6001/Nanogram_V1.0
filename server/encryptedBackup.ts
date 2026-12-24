@@ -96,7 +96,10 @@ export const backupRestoreSchema = z.object({
   account_reports: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   saved_posts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   posts: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  post_tags: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicles: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  chronicle_polls: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  chronicle_poll_votes: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicle_reactions: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicle_comments: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   likes: z.array(z.record(z.string(), z.unknown())).optional().default([]),
@@ -205,7 +208,8 @@ export function buildBackupPayload() {
   const chronicles = db
     .prepare(
       `
-      SELECT id, user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at
+      SELECT id, user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist,
+             editor_meta, audience, expires_at, created_at
       FROM chronicles ORDER BY id ASC
     `
     )
@@ -235,7 +239,14 @@ export function buildBackupPayload() {
       )
       .all(),
     posts,
+    post_tags: db.prepare('SELECT post_id, user_id, tag_x, tag_y, created_at FROM post_tags').all(),
     chronicles,
+    chronicle_polls: db
+      .prepare('SELECT chronicle_id, question, option_a, option_b, created_at FROM chronicle_polls')
+      .all(),
+    chronicle_poll_votes: db
+      .prepare('SELECT chronicle_id, user_id, choice, created_at FROM chronicle_poll_votes')
+      .all(),
     chronicle_reactions: db
       .prepare('SELECT chronicle_id, user_id, emoji, created_at FROM chronicle_reactions')
       .all(),
@@ -390,12 +401,32 @@ export function restoreBackupPayload(rawInput: unknown): RestoreResult {
       restoredPosts += 1;
     }
 
+    const insertPostTag = db.prepare(
+      'INSERT OR IGNORE INTO post_tags (post_id, user_id, tag_x, tag_y, created_at) VALUES (?, ?, ?, ?, ?)'
+    );
+    for (const raw of data.post_tags) {
+      const pid = postIdMap.get(Number(raw.post_id));
+      const uid = userIdMap.get(Number(raw.user_id));
+      if (pid && uid) {
+        insertPostTag.run(
+          pid,
+          uid,
+          Math.min(0.96, Math.max(0.04, Number(raw.tag_x) || 0.5)),
+          Math.min(0.96, Math.max(0.04, Number(raw.tag_y) || 0.5)),
+          Number(raw.created_at) || Date.now()
+        );
+      }
+    }
+
     const existingChronCheck = db.prepare(
       'SELECT id FROM chronicles WHERE user_id = ? AND media_url = ? AND created_at = ? LIMIT 1'
     );
     const insertChron = db.prepare(`
-      INSERT INTO chronicles (user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist, expires_at, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO chronicles (
+        user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist,
+        editor_meta, audience, expires_at, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     for (const raw of data.chronicles) {
       const oldId = Number(raw.id);
@@ -418,11 +449,34 @@ export function restoreBackupPayload(rawInput: unknown): RestoreResult {
         String(raw.audio_url || ''),
         String(raw.audio_title || ''),
         String(raw.audio_artist || ''),
+        String(raw.editor_meta || ''),
+        raw.audience === 'close_friends' ? 'close_friends' : 'public',
         Number(raw.expires_at) || createdAt + 24 * 60 * 60 * 1000,
         createdAt
       );
       if (Number.isInteger(oldId)) chronicleIdMap.set(oldId, Number(info.lastInsertRowid));
       restoredChronicles += 1;
+    }
+
+    const insertPoll = db.prepare(
+      'INSERT OR IGNORE INTO chronicle_polls (chronicle_id, question, option_a, option_b, created_at) VALUES (?, ?, ?, ?, ?)'
+    );
+    for (const raw of data.chronicle_polls) {
+      const cid = chronicleIdMap.get(Number(raw.chronicle_id));
+      const q = String(raw.question || '').trim();
+      const a = String(raw.option_a || '').trim();
+      const b = String(raw.option_b || '').trim();
+      if (cid && q && a && b) insertPoll.run(cid, q, a, b, Number(raw.created_at) || Date.now());
+    }
+
+    const insertPollVote = db.prepare(
+      'INSERT OR IGNORE INTO chronicle_poll_votes (chronicle_id, user_id, choice, created_at) VALUES (?, ?, ?, ?)'
+    );
+    for (const raw of data.chronicle_poll_votes) {
+      const cid = chronicleIdMap.get(Number(raw.chronicle_id));
+      const uid = userIdMap.get(Number(raw.user_id));
+      const choice = raw.choice === 'b' ? 'b' : raw.choice === 'a' ? 'a' : null;
+      if (cid && uid && choice) insertPollVote.run(cid, uid, choice, Number(raw.created_at) || Date.now());
     }
 
     const insertLike = db.prepare('INSERT OR IGNORE INTO likes (user_id, post_id, created_at) VALUES (?, ?, ?)');

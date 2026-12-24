@@ -19,10 +19,24 @@ function openSqliteSafely(targetPath: string): Database.Database {
   const db = new Database(targetPath);
   // Use portable DELETE journal mode to avoid -wal/-shm sidecar lock failures on container/overlay filesystems.
   db.pragma('journal_mode = DELETE');
+  db.pragma('synchronous = FULL');
+  db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   // Quick read/write probe to confirm the file is actually usable
   db.prepare('SELECT 1').get();
   return db;
+}
+
+export function closeDbSafely(): void {
+  if (!dbInstance) return;
+  try {
+    dbInstance.pragma('optimize');
+    dbInstance.close();
+  } catch {
+    // ignore close errors during shutdown
+  } finally {
+    dbInstance = null;
+  }
 }
 
 export function getDb(): Database.Database {
@@ -201,6 +215,19 @@ function initializeSchema(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_post_hashtags_hashtag ON post_hashtags(hashtag_id, post_id);
 
+    CREATE TABLE IF NOT EXISTS post_tags (
+      post_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      tag_x REAL NOT NULL DEFAULT 0.5,
+      tag_y REAL NOT NULL DEFAULT 0.5,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id),
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_post_tags_user ON post_tags(user_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS chronicles (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL,
@@ -210,8 +237,29 @@ function initializeSchema(db: Database.Database): void {
       audio_url TEXT NOT NULL DEFAULT '',
       audio_title TEXT NOT NULL DEFAULT '',
       audio_artist TEXT NOT NULL DEFAULT '',
+      editor_meta TEXT NOT NULL DEFAULT '',
+      audience TEXT NOT NULL DEFAULT 'public' CHECK(audience IN ('public', 'close_friends')),
       expires_at INTEGER NOT NULL,
       created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS chronicle_polls (
+      chronicle_id INTEGER PRIMARY KEY,
+      question TEXT NOT NULL,
+      option_a TEXT NOT NULL,
+      option_b TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS chronicle_poll_votes (
+      chronicle_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      choice TEXT NOT NULL CHECK(choice IN ('a', 'b')),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (chronicle_id, user_id),
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
@@ -405,6 +453,12 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!chronicleCols.some((c) => c.name === 'audio_artist')) {
     db.exec("ALTER TABLE chronicles ADD COLUMN audio_artist TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chronicleCols.some((c) => c.name === 'editor_meta')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN editor_meta TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chronicleCols.some((c) => c.name === 'audience')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN audience TEXT NOT NULL DEFAULT 'public'");
   }
 }
 

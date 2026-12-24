@@ -238,9 +238,7 @@ async function testConnection() {
     }
   }
 }
-if (typeof window !== 'undefined') {
-  void testConnection();
-}
+// Firebase Firestore startup probe disabled — Nanogram runs on its built-in SQLite database.
 
 function clampString(value: string | null | undefined, maxLength: number): string {
   return String(value ?? '').trim().slice(0, maxLength);

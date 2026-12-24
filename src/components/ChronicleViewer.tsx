@@ -2,20 +2,28 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
+  MapPin,
   MessageCircle,
+  Music,
   Pause,
   Play,
   Send,
+  Star,
   Trash2,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
-import { useAuth } from '../context/AuthContext';
-import { listenToActiveFirebaseStories, markFirebaseStoryViewed, toggleFirebaseStoryLike, type FirebaseStory } from '../lib/firebaseStories';
-import type { ChronicleCommentItem, ChronicleGroup, ChronicleItem } from '../types';
+import type {
+  ChronicleCommentItem,
+  ChronicleGroup,
+  ChronicleItem,
+  ChroniclePoll,
+  ChronicleTextOverlay,
+} from '../types';
 import { Avatar } from './Avatar';
 import { MediaFrame } from './MediaFrame';
+import { RichText } from './RichText';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface ChronicleViewerProps {
@@ -23,20 +31,36 @@ interface ChronicleViewerProps {
   initialGroupIndex: number;
   onClose: () => void;
   onNavigateProfile: (username: string) => void;
+  onNavigateTag?: (tag: string) => void;
   onUpdateItem?: (userId: number, itemId: number, patch: Partial<ChronicleItem>) => void;
 }
 
 const SLIDE_DURATION_MS = 6000;
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '😮', '👏', '😢'] as const;
 
+function getFontFamily(style: ChronicleTextOverlay['fontStyle']): string {
+  switch (style) {
+    case 'modern':
+      return 'ui-sans-serif, system-ui, sans-serif';
+    case 'typewriter':
+      return 'ui-monospace, SFMono-Regular, Menlo, monospace';
+    case 'strong':
+      return 'Impact, Haettenschweiler, "Arial Narrow Bold", sans-serif';
+    case 'neon':
+      return 'ui-rounded, system-ui, sans-serif';
+    default:
+      return 'Georgia, "Times New Roman", serif';
+  }
+}
+
 export function ChronicleViewer({
   groups,
   initialGroupIndex,
   onClose,
   onNavigateProfile,
+  onNavigateTag,
   onUpdateItem,
 }: ChronicleViewerProps) {
-  const { user } = useAuth();
   const [groupIndex, setGroupIndex] = useState(initialGroupIndex);
   const [itemIndex, setItemIndex] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -49,18 +73,32 @@ export function ChronicleViewer({
   const [commentText, setCommentText] = useState('');
   const [commentBusy, setCommentBusy] = useState(false);
   const [reactBusy, setReactBusy] = useState(false);
+  const [pollBusy, setPollBusy] = useState(false);
   const [feedbackError, setFeedbackError] = useState('');
   const [quickSentNotice, setQuickSentNotice] = useState('');
   const [burst, setBurst] = useState<{ key: number; emoji: string } | null>(null);
-  const [firebaseStory, setFirebaseStory] = useState<FirebaseStory | null>(null);
 
   const elapsedRef = useRef(0);
   const lastTickRef = useRef(Date.now());
   const commentsScrollRef = useRef<HTMLDivElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
 
   const currentGroup = groups[groupIndex];
   const currentItem = currentGroup?.items[itemIndex];
   const isPaused = manualPaused || inputFocused || commentsOpen;
+
+  const handleNavigatePath = useCallback(
+    (path: string) => {
+      if (path.startsWith('/profile/')) {
+        onClose();
+        onNavigateProfile(decodeURIComponent(path.replace('/profile/', '')));
+      } else if (path.startsWith('/search/tag/') && onNavigateTag) {
+        onClose();
+        onNavigateTag(decodeURIComponent(path.replace('/search/tag/', '')));
+      }
+    },
+    [onClose, onNavigateProfile, onNavigateTag]
+  );
 
   const goNext = useCallback(() => {
     if (!currentGroup) return;
@@ -100,30 +138,38 @@ export function ChronicleViewer({
     setFeedbackError('');
   }, [groupIndex, itemIndex]);
 
+  // Play background audio directly from SQLite audioUrl
   useEffect(() => {
-    if (!currentItem || !user) return;
-    void markFirebaseStoryViewed(String(currentItem.id), user.id);
-  }, [currentItem?.id, user]);
-
-  useEffect(() => {
-    const unsubscribe = listenToActiveFirebaseStories((stories) => {
-      const match = currentItem ? stories.find((story) => story.id === String(currentItem.id)) : undefined;
-      setFirebaseStory(match || null);
-    });
-    return unsubscribe;
-  }, [currentItem?.id]);
-
-  useEffect(() => {
-    if (!firebaseStory?.music?.audioUrl) return;
-    const audio = new Audio(firebaseStory.music.audioUrl);
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+      audioRef.current = null;
+    }
+    const url = currentItem?.audioUrl?.trim();
+    if (!url) return;
+    const audio = new Audio(url);
     audio.loop = true;
-    audio.currentTime = Math.max(0, firebaseStory.music.startTime || 0);
-    if (!isPaused) void audio.play().catch(() => {});
+    audioRef.current = audio;
+    if (!isPaused) {
+      void audio.play().catch(() => {});
+    }
     return () => {
       audio.pause();
       audio.src = '';
+      if (audioRef.current === audio) audioRef.current = null;
     };
-  }, [firebaseStory?.id, firebaseStory?.music?.audioUrl, isPaused]);
+  }, [currentItem?.id, currentItem?.audioUrl]);
+
+  // Sync play/pause state to active audio track
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    if (isPaused) {
+      audio.pause();
+    } else {
+      void audio.play().catch(() => {});
+    }
+  }, [isPaused]);
 
   // Progress timer that pauses cleanly while typing, viewing comments, or manually paused
   useEffect(() => {
@@ -205,11 +251,30 @@ export function ChronicleViewer({
         body: { emoji },
       });
       onUpdateItem?.(currentGroup.user.id, currentItem.id, res);
-      if (user) await toggleFirebaseStoryLike(String(currentItem.id), user.id);
     } catch (err) {
       setFeedbackError((err as Error).message);
     } finally {
       setReactBusy(false);
+    }
+  };
+
+  const handleVotePoll = async (choice: 'a' | 'b') => {
+    if (!currentGroup || !currentItem || !currentItem.poll || pollBusy) return;
+    setPollBusy(true);
+    setFeedbackError('');
+    try {
+      const res = await apiRequest<{ poll: ChroniclePoll }>(
+        `/api/chronicles/${currentItem.id}/poll/vote`,
+        {
+          method: 'POST',
+          body: { choice },
+        }
+      );
+      onUpdateItem?.(currentGroup.user.id, currentItem.id, { poll: res.poll });
+    } catch (err) {
+      setFeedbackError((err as Error).message);
+    } finally {
+      setPollBusy(false);
     }
   };
 
@@ -268,6 +333,13 @@ export function ChronicleViewer({
 
   const breakdown = currentItem.reactionBreakdown ?? [];
   const commentsCount = currentItem.commentsCount ?? 0;
+  const meta = currentItem.editorMeta ?? null;
+  const applyLiveVisuals = Boolean(meta && !meta.bakedImage);
+  const poll = currentItem.poll ?? null;
+  const totalVotes = poll ? poll.votesA + poll.votesB : 0;
+  const pctA = poll && totalVotes > 0 ? Math.round((poll.votesA / totalVotes) * 100) : 0;
+  const pctB = poll && totalVotes > 0 ? Math.round((poll.votesB / totalVotes) * 100) : 0;
+  const hasMusicSticker = Boolean(meta?.stickers?.some((s) => s.type === 'music'));
 
   return (
     <div
@@ -332,31 +404,257 @@ export function ChronicleViewer({
               </div>
             </button>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setManualPaused((p) => !p);
-              }}
-              aria-label={manualPaused ? 'Resume Chronicle' : 'Pause Chronicle'}
-              className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25 shrink-0"
-            >
-              {manualPaused ? <Play className="w-4 h-4 fill-white" /> : <Pause className="w-4 h-4 fill-white" />}
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {currentItem.audience === 'close_friends' && (
+                <span className="px-2 py-1 rounded-full bg-emerald-500/90 text-white text-[10px] font-bold flex items-center gap-1">
+                  <Star className="w-3 h-3 fill-white" />
+                  Close
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setManualPaused((p) => !p);
+                }}
+                aria-label={manualPaused ? 'Resume Chronicle' : 'Pause Chronicle'}
+                className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25 shrink-0"
+              >
+                {manualPaused ? <Play className="w-4 h-4 fill-white" /> : <Pause className="w-4 h-4 fill-white" />}
+              </button>
+            </div>
           </div>
+
+          {/* Fallback music indicator if creator added a song without placing a music sticker */}
+          {currentItem.audioTitle && !hasMusicSticker && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur border border-white/15 text-white text-[11px] max-w-full">
+              <Music className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {currentItem.audioTitle}
+                {currentItem.audioArtist ? ` — ${currentItem.audioArtist}` : ''}
+              </span>
+            </div>
+          )}
         </div>
 
-        {/* Media Surface */}
-        <div className="flex-1 w-full h-full relative" onClick={goNext}>
-          <MediaFrame
-            src={currentItem.mediaUrl}
-            kind={currentItem.mediaKind}
-            alt={currentItem.caption || currentGroup.user.displayName}
-            className="w-full h-full object-cover"
-            autoPlay
-            muted={false}
-            controls={false}
-          />
+        {/* Media Surface + Overlays */}
+        <div className="flex-1 w-full h-full relative overflow-hidden" onClick={goNext}>
+          <div
+            className="w-full h-full flex items-center justify-center"
+            style={
+              applyLiveVisuals && meta
+                ? {
+                    filter: meta.filterCss || undefined,
+                    transform: `rotate(${meta.rotation || 0}deg) scale(${meta.flipX ? -(meta.zoom || 1) : meta.zoom || 1}, ${meta.zoom || 1})`,
+                  }
+                : undefined
+            }
+          >
+            <MediaFrame
+              src={currentItem.mediaUrl}
+              kind={currentItem.mediaKind}
+              alt={currentItem.caption || currentGroup.user.displayName}
+              className={`w-full h-full ${
+                applyLiveVisuals && meta?.fitMode === 'contain' ? 'object-contain' : 'object-cover'
+              }`}
+              autoPlay
+              muted={false}
+              controls={false}
+            />
+          </div>
+
+          {/* Live Vignette for non-baked media (videos) */}
+          {applyLiveVisuals && meta?.vignette ? (
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                background: `radial-gradient(circle, rgba(0,0,0,0) 42%, rgba(0,0,0,${Math.min(0.85, meta.vignette / 100)}) 100%)`,
+              }}
+            />
+          ) : null}
+
+          {/* Text Layers */}
+          {meta?.texts?.map((t) => (
+            <div
+              key={t.id}
+              className="pointer-events-none absolute z-10 px-3 py-1 rounded-xl max-w-[85%] break-words whitespace-pre-wrap"
+              style={{
+                left: `${t.x}%`,
+                top: `${t.y}%`,
+                transform: `translate(-50%, -50%) rotate(${t.rotation}deg)`,
+                color: t.bgStyle === 'solid' && t.color === '#ffffff' ? '#111111' : t.color,
+                backgroundColor:
+                  t.bgStyle === 'solid'
+                    ? t.color === '#ffffff'
+                      ? '#ffffff'
+                      : 'rgba(17,17,17,0.9)'
+                    : t.bgStyle === 'translucent'
+                      ? 'rgba(0,0,0,0.45)'
+                      : 'transparent',
+                fontFamily: getFontFamily(t.fontStyle),
+                fontWeight: t.fontStyle === 'strong' || t.fontStyle === 'modern' ? 700 : 500,
+                fontSize: `${t.size}px`,
+                textAlign: t.align,
+                lineHeight: 1.18,
+                textShadow:
+                  t.fontStyle === 'neon'
+                    ? `0 0 10px ${t.color}, 0 0 22px ${t.color}`
+                    : t.bgStyle === 'none'
+                      ? '0 2px 10px rgba(0,0,0,0.7)'
+                      : 'none',
+              }}
+            >
+              {t.text}
+            </div>
+          ))}
+
+          {/* Sticker Layers */}
+          {meta?.stickers?.map((s) => {
+            const commonStyle = {
+              left: `${s.x}%`,
+              top: `${s.y}%`,
+              transform: `translate(-50%, -50%) scale(${s.scale}) rotate(${s.rotation}deg)`,
+            };
+            if (s.type === 'mention') {
+              const handle = s.text.replace(/^@+/, '');
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClose();
+                    onNavigateProfile(handle);
+                  }}
+                  className="absolute z-20 px-3.5 py-1.5 rounded-xl bg-white text-zinc-900 font-bold text-sm shadow-lg hover:scale-105 transition-transform"
+                  style={commonStyle}
+                >
+                  <span className="bg-gradient-to-r from-[#fa7e1e] via-[#d62976] to-[#4f46e5] bg-clip-text text-transparent">
+                    @{handle}
+                  </span>
+                </button>
+              );
+            }
+            if (s.type === 'hashtag') {
+              const tag = s.text.replace(/^#+/, '');
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onNavigateTag) {
+                      onClose();
+                      onNavigateTag(tag.toLowerCase());
+                    }
+                  }}
+                  className="absolute z-20 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#0095f6] to-[#962fbf] text-white font-bold text-sm shadow-lg hover:scale-105 transition-transform"
+                  style={commonStyle}
+                >
+                  #{tag}
+                </button>
+              );
+            }
+            return (
+              <div key={s.id} className="pointer-events-none absolute z-10" style={commonStyle}>
+                {s.type === 'emoji' && <span className="text-5xl drop-shadow-lg">{s.text}</span>}
+                {s.type === 'location' && (
+                  <div className="px-3 py-1.5 rounded-xl bg-white/95 text-zinc-900 font-semibold text-xs shadow-lg flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                    <span>{s.text}</span>
+                  </div>
+                )}
+                {s.type === 'time' && (
+                  <div className="px-3 py-1.5 rounded-xl bg-black/65 backdrop-blur border border-white/25 text-white font-mono text-xs font-bold shadow-lg">
+                    {s.text}
+                  </div>
+                )}
+                {s.type === 'question' && (
+                  <div className="w-52 rounded-2xl overflow-hidden bg-white text-zinc-900 shadow-xl">
+                    <div className="px-3 py-2 text-center text-xs font-bold bg-gradient-to-r from-[#fa7e1e] to-[#d62976] text-white">
+                      {s.text}
+                    </div>
+                    <div className="px-3 py-2 text-[11px] text-zinc-500 text-center">
+                      Reply in comments...
+                    </div>
+                  </div>
+                )}
+                {s.type === 'music' && (
+                  <div className="px-3 py-2 rounded-2xl bg-black/70 backdrop-blur border border-white/20 text-white shadow-xl flex items-center gap-2 max-w-[230px]">
+                    <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-pink-500 to-indigo-500 flex items-center justify-center shrink-0">
+                      <Music className="w-4 h-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold truncate">{s.text}</div>
+                      <div className="text-[10px] text-white/75 truncate">{s.subText}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+
+          {/* Interactive 2-Option Poll Card */}
+          {poll && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="absolute z-20 w-64 rounded-2xl bg-white/95 text-zinc-900 shadow-2xl p-3 space-y-2"
+              style={{
+                left: `${meta?.pollPosition?.x ?? 50}%`,
+                top: `${meta?.pollPosition?.y ?? 58}%`,
+                transform: 'translate(-50%, -50%)',
+              }}
+            >
+              <div className="text-xs font-bold text-center leading-snug">{poll.question}</div>
+              <div className="space-y-1.5">
+                {(
+                  [
+                    { key: 'a' as const, label: poll.optionA, count: poll.votesA, pct: pctA },
+                    { key: 'b' as const, label: poll.optionB, count: poll.votesB, pct: pctB },
+                  ]
+                ).map((opt) => {
+                  const chosen = poll.myVote === opt.key;
+                  const showResults = poll.myVote !== null;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={pollBusy}
+                      onClick={() => handleVotePoll(opt.key)}
+                      className={`relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                        chosen
+                          ? 'border-[#0095f6] text-zinc-950'
+                          : 'border-zinc-200 hover:bg-zinc-100 text-zinc-800'
+                      }`}
+                    >
+                      {showResults && (
+                        <div
+                          className={`absolute inset-y-0 left-0 transition-all duration-300 ${
+                            chosen ? 'bg-[#0095f6]/25' : 'bg-zinc-200/80'
+                          }`}
+                          style={{ width: `${opt.pct}%` }}
+                        />
+                      )}
+                      <div className="relative flex items-center justify-between gap-2">
+                        <span className="truncate">{opt.label}</span>
+                        {showResults && (
+                          <span className="font-mono-num text-[11px] font-bold shrink-0">
+                            {opt.pct}%
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+              {totalVotes > 0 && (
+                <div className="text-[10px] text-zinc-500 text-center font-mono-num">
+                  {totalVotes} {totalVotes === 1 ? 'vote' : 'votes'}
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
             aria-label="Tap previous"
@@ -384,7 +682,9 @@ export function ChronicleViewer({
           onClick={(e) => e.stopPropagation()}
         >
           {currentItem.caption && (
-            <p className="text-sm text-white leading-snug drop-shadow">{currentItem.caption}</p>
+            <p className="text-sm text-white leading-snug drop-shadow">
+              <RichText text={currentItem.caption} onNavigate={handleNavigatePath} lightOnDark />
+            </p>
           )}
 
           {/* Reaction summary strip */}
@@ -560,7 +860,7 @@ export function ChronicleViewer({
                           </span>
                         </div>
                         <p className="text-sm text-white/90 break-words leading-snug mt-0.5">
-                          {comment.body}
+                          <RichText text={comment.body} onNavigate={handleNavigatePath} lightOnDark />
                         </p>
                       </div>
                       {comment.canDelete && (

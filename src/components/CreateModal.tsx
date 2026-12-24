@@ -1,8 +1,13 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
-import { Clapperboard, Clock, ImagePlus, Music, UploadCloud, X } from 'lucide-react';
+import { useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
+import { Clapperboard, Clock, ImagePlus, Tag, UploadCloud, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import { useAuth } from '../context/AuthContext';
-import { publishFirebaseStory } from '../lib/firebaseStories';
+import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
+import {
+  applyMentionSelection,
+  getActiveMentionQuery,
+  MentionDropdown,
+  type SearchableUser,
+} from './RichText';
 
 export type CreateMode = 'post' | 'chronicle' | 'insight';
 
@@ -12,27 +17,40 @@ interface CreateModalProps {
   onCreated: (mode: CreateMode) => void;
 }
 
+interface PendingTag {
+  userId: number;
+  username: string;
+  displayName: string;
+  x: number;
+  y: number;
+}
+
 export function CreateModal({ initialMode = 'post', onClose, onCreated }: CreateModalProps) {
-  const { user } = useAuth();
   const [mode, setMode] = useState<CreateMode>(initialMode);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [musicQuery, setMusicQuery] = useState('');
-  const [musicResults, setMusicResults] = useState<Array<{
-    trackName: string;
-    artistName: string;
-    previewUrl: string;
-  }>>([]);
-  const [selectedMusic, setSelectedMusic] = useState<{
-    trackTitle: string;
-    artist: string;
-    audioUrl: string;
-    startTime: number;
-  } | null>(null);
-  const [musicBusy, setMusicBusy] = useState(false);
+
+  // People tagging state (for posts & insights)
+  const [tags, setTags] = useState<PendingTag[]>([]);
+  const [taggingMode, setTaggingMode] = useState(false);
+  const [pendingPin, setPendingPin] = useState<{ x: number; y: number } | null>(null);
+  const [tagSearch, setTagSearch] = useState('');
+
+  const mentionQuery = mode === 'chronicle' ? null : getActiveMentionQuery(caption);
+
+  const resetMedia = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setFile(null);
+    setPreviewUrl(null);
+    setTags([]);
+    setPendingPin(null);
+    setTaggingMode(false);
+    setTagSearch('');
+    setError('');
+  };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
@@ -50,10 +68,72 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         }
       };
     }
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(selected);
     setError('');
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setTags([]);
+    setPendingPin(null);
     setPreviewUrl(URL.createObjectURL(selected));
+  };
+
+  const handlePreviewTap = (e: MouseEvent<HTMLDivElement>) => {
+    if (mode === 'chronicle' || !taggingMode) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = Math.min(0.96, Math.max(0.04, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(0.96, Math.max(0.04, (e.clientY - rect.top) / rect.height));
+    setPendingPin({ x, y });
+    setTagSearch('');
+  };
+
+  const handleAddTagUser = (user: SearchableUser) => {
+    const coords = pendingPin ?? { x: 0.5, y: 0.5 };
+    setTags((prev) => {
+      const filtered = prev.filter((item) => item.userId !== user.id);
+      return [
+        ...filtered,
+        {
+          userId: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          x: coords.x,
+          y: coords.y,
+        },
+      ].slice(0, 15);
+    });
+    setPendingPin(null);
+    setTagSearch('');
+  };
+
+  const handlePublishChronicle = async (result: ChronicleEditorResult) => {
+    setSubmitting(true);
+    setError('');
+
+    const formData = new FormData();
+    formData.append('media', result.file);
+    formData.append('caption', result.caption.trim());
+    formData.append('editorMeta', JSON.stringify(result.editorMeta));
+    formData.append('audience', result.audience);
+
+    if (result.poll) {
+      formData.append('poll', JSON.stringify(result.poll));
+    }
+
+    if (result.music?.audioUrl) {
+      formData.append('audioUrl', result.music.audioUrl);
+      formData.append('audioTitle', result.music.trackTitle);
+      formData.append('audioArtist', result.music.artist);
+    }
+
+    try {
+      await apiRequest('/api/chronicles', { method: 'POST', body: formData });
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      onCreated('chronicle');
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -69,30 +149,23 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     const formData = new FormData();
     formData.append('media', file);
     formData.append('caption', caption.trim());
+    if (tags.length > 0) {
+      formData.append(
+        'taggedUsers',
+        JSON.stringify(
+          tags.map((tag) => ({
+            userId: tag.userId,
+            x: tag.x,
+            y: tag.y,
+          }))
+        )
+      );
+    }
 
-    const endpoint =
-      mode === 'post' ? '/api/posts' : mode === 'chronicle' ? '/api/chronicles' : '/api/insights';
+    const endpoint = mode === 'post' ? '/api/posts' : '/api/insights';
 
     try {
-      const created = await apiRequest<{
-        chronicle?: {
-          id: number;
-          mediaUrl: string;
-          mediaKind: 'image' | 'video';
-        };
-      }>(endpoint, { method: 'POST', body: formData });
-      if (mode === 'chronicle' && user && created.chronicle) {
-        await publishFirebaseStory({
-          storyId: String(created.chronicle.id),
-          userId: user.id,
-          username: user.username,
-          userAvatar: user.avatarUrl,
-          mediaUrl: created.chronicle.mediaUrl,
-          mediaType: created.chronicle.mediaKind,
-          captionOverlay: caption.trim(),
-          music: selectedMusic,
-        });
-      }
+      await apiRequest(endpoint, { method: 'POST', body: formData });
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       onCreated(mode);
       onClose();
@@ -103,30 +176,20 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     }
   };
 
-  const searchMusic = async () => {
-    const query = musicQuery.trim();
-    if (!query) return;
-    setMusicBusy(true);
-    setError('');
-    try {
-      const response = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=8`);
-      if (!response.ok) throw new Error('Music search is unavailable.');
-      const data = await response.json() as {
-        results: Array<{ trackName: string; artistName: string; previewUrl?: string }>;
-      };
-      setMusicResults(data.results
-        .filter((item) => Boolean(item.previewUrl))
-        .map((item) => ({
-          trackName: item.trackName,
-          artistName: item.artistName,
-          previewUrl: item.previewUrl!,
-        })));
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setMusicBusy(false);
-    }
-  };
+  // Launch full Instagram-style pre-post editor when a Chronicle media file is selected
+  if (mode === 'chronicle' && file && previewUrl) {
+    return (
+      <ChronicleEditor
+        file={file}
+        previewUrl={previewUrl}
+        initialCaption={caption}
+        submitting={submitting}
+        error={error}
+        onCancel={resetMedia}
+        onPublish={handlePublishChronicle}
+      />
+    );
+  }
 
   const isVideo = file?.type.startsWith('video/');
 
@@ -164,7 +227,11 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setMode(tab.id)}
+                onClick={() => {
+                  setMode(tab.id);
+                  setTaggingMode(false);
+                  setPendingPin(null);
+                }}
                 className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px]"
                 style={{
                   backgroundColor: active ? 'var(--ng-surface)' : 'transparent',
@@ -180,114 +247,182 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         </div>
 
         <p className="text-xs ng-muted">
-          {mode === 'post' && 'Photos or videos published to the main chronological feed.'}
-          {mode === 'chronicle' && 'A short moment that automatically expires and hides after 24 hours.'}
+          {mode === 'post' && 'Photos or videos published to the main feed. Tap the image to tag people or type @ to mention.'}
+          {mode === 'chronicle' && 'Pick a photo or video to open the full Chronicle editor with filters, text, drawing, stickers, polls, and music.'}
           {mode === 'insight' && 'Full-height vertical video or visual clip featured in the Insights tab.'}
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-4">
-          <label
-            className="block rounded-2xl border border-dashed ng-border overflow-hidden cursor-pointer relative"
-            style={{ backgroundColor: 'var(--ng-surface-alt)' }}
-          >
-            <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
-              onChange={handleFileChange}
-              className="sr-only"
-            />
-            {previewUrl ? (
-              <div className={`w-full ${mode === 'insight' || mode === 'chronicle' ? 'aspect-[4/5] max-h-[340px]' : 'aspect-[4/3] max-h-[300px]'} bg-black/10`}>
+          {previewUrl ? (
+            <div className="space-y-2">
+              <div
+                onClick={handlePreviewTap}
+                className={`w-full rounded-2xl border ng-border overflow-hidden relative select-none ${
+                  mode === 'insight' ? 'aspect-[4/5] max-h-[340px]' : 'aspect-[4/3] max-h-[300px]'
+                } ${taggingMode ? 'cursor-crosshair' : ''} bg-black/10`}
+              >
                 {isVideo ? (
-                  <video src={previewUrl} controls className="w-full h-full object-cover" />
+                  <video src={previewUrl} controls={!taggingMode} className="w-full h-full object-cover" />
                 ) : (
                   <img src={previewUrl} alt="Upload preview" className="w-full h-full object-cover" />
                 )}
-              </div>
-            ) : (
-              <div className="py-12 px-6 flex flex-col items-center justify-center gap-2 text-center">
-                <UploadCloud className="w-8 h-8 ng-muted" />
-                <span className="text-sm font-semibold">Choose photo or video</span>
-                <span className="text-xs ng-muted">JPG, PNG, WEBP, GIF, MP4, WEBM, or MOV</span>
-              </div>
-            )}
-          </label>
 
-          <textarea
-            value={caption}
-            onChange={(e) => setCaption(e.target.value)}
-            rows={3}
-            maxLength={mode === 'chronicle' ? 200 : 600}
-            placeholder={
-              mode === 'chronicle'
-                ? 'Add a brief note for your Chronicle...'
-                : 'Write a caption...'
-            }
-            className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
-            style={{ color: 'var(--ng-text)' }}
-          />
+                {/* Existing tag pins */}
+                {tags.map((tag) => (
+                  <button
+                    key={tag.userId}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setTags((prev) => prev.filter((item) => item.userId !== tag.userId));
+                    }}
+                    title={`Remove @${tag.username}`}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-black/80 text-white text-[11px] font-semibold flex items-center gap-1 shadow-lg hover:bg-red-600/90"
+                    style={{ left: `${tag.x * 100}%`, top: `${tag.y * 100}%` }}
+                  >
+                    <span>@{tag.username}</span>
+                    <X className="w-3 h-3" />
+                  </button>
+                ))}
 
-          {mode === 'chronicle' && (
-            <div className="space-y-2 rounded-2xl border ng-border p-3 ng-surface-alt">
-              <div className="flex items-center gap-2">
-                <Music className="w-4 h-4 ng-muted" />
-                <span className="text-xs font-semibold">Add music</span>
-              </div>
-              <div className="flex gap-2">
-                <input
-                  type="search"
-                  value={musicQuery}
-                  onChange={(event) => setMusicQuery(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter') {
-                      event.preventDefault();
-                      void searchMusic();
-                    }
-                  }}
-                  placeholder="Search iTunes songs..."
-                  className="flex-1 px-3 py-2 rounded-xl border ng-border ng-surface text-sm outline-none"
-                  style={{ color: 'var(--ng-text)' }}
-                />
+                {/* Active pending pin */}
+                {pendingPin && (
+                  <span
+                    className="absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 border-white bg-[#0095f6] shadow-lg animate-pulse"
+                    style={{ left: `${pendingPin.x * 100}%`, top: `${pendingPin.y * 100}%` }}
+                  />
+                )}
+
+                {taggingMode && (
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-medium">
+                    Tap anywhere on the media to drop a tag pin
+                  </div>
+                )}
+
                 <button
                   type="button"
-                  onClick={() => void searchMusic()}
-                  disabled={musicBusy || !musicQuery.trim()}
-                  className="px-3 py-2 rounded-xl ng-btn-primary text-xs font-semibold disabled:opacity-40"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    resetMedia();
+                  }}
+                  aria-label="Remove media"
+                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black/85"
                 >
-                  {musicBusy ? '...' : 'Search'}
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-              {selectedMusic && (
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <span className="truncate">♪ {selectedMusic.trackTitle} — {selectedMusic.artist}</span>
-                  <button type="button" onClick={() => setSelectedMusic(null)} className="ng-muted">Remove</button>
-                </div>
-              )}
-              {musicResults.length > 0 && (
-                <div className="max-h-36 overflow-y-auto space-y-1">
-                  {musicResults.map((track) => (
+
+              {/* People tagging toolbar */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !taggingMode;
+                    setTaggingMode(next);
+                    if (!next) {
+                      setPendingPin(null);
+                      setTagSearch('');
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors"
+                  style={{
+                    backgroundColor: taggingMode ? 'var(--ng-brand-blue)' : 'var(--ng-surface-alt)',
+                    color: taggingMode ? '#ffffff' : 'var(--ng-text)',
+                    borderColor: taggingMode ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                  }}
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  <span>{taggingMode ? 'Done tagging' : 'Tag people'}</span>
+                </button>
+
+                {tags.map((tag) => (
+                  <span
+                    key={tag.userId}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border ng-border ng-surface-alt"
+                  >
+                    @{tag.username}
                     <button
-                      key={`${track.trackName}-${track.artistName}`}
                       type="button"
-                      onClick={() => {
-                        setSelectedMusic({
-                          trackTitle: track.trackName,
-                          artist: track.artistName,
-                          audioUrl: track.previewUrl,
-                          startTime: 0,
-                        });
-                        setMusicResults([]);
-                      }}
-                      className="w-full px-3 py-2 rounded-lg text-left text-xs border ng-border ng-surface"
+                      onClick={() => setTags((prev) => prev.filter((item) => item.userId !== tag.userId))}
+                      aria-label={`Remove tag @${tag.username}`}
+                      className="ng-muted hover:opacity-100"
                     >
-                      <span className="font-semibold">{track.trackName}</span>
-                      <span className="ng-muted"> — {track.artistName}</span>
+                      <X className="w-3 h-3" />
                     </button>
-                  ))}
+                  </span>
+                ))}
+              </div>
+
+              {/* Tag user search popover */}
+              {(pendingPin || taggingMode) && (
+                <div className="space-y-1.5 p-3 rounded-xl border ng-border ng-surface-alt">
+                  <div className="flex items-center justify-between text-[11px] ng-muted">
+                    <span>
+                      {pendingPin
+                        ? 'Search who to tag at this pin'
+                        : 'Search a member (or tap the photo first to place the pin)'}
+                    </span>
+                    {pendingPin && (
+                      <button
+                        type="button"
+                        onClick={() => setPendingPin(null)}
+                        className="font-semibold hover:opacity-80"
+                      >
+                        Cancel pin
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="search"
+                    value={tagSearch}
+                    onChange={(e) => setTagSearch(e.target.value)}
+                    placeholder="Search username or name..."
+                    className="w-full px-3 py-2 rounded-lg border ng-border ng-surface text-xs outline-none"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                  <MentionDropdown query={tagSearch} onSelect={handleAddTagUser} />
                 </div>
               )}
             </div>
+          ) : (
+            <label
+              className="block rounded-2xl border border-dashed ng-border overflow-hidden cursor-pointer relative"
+              style={{ backgroundColor: 'var(--ng-surface-alt)' }}
+            >
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                onChange={handleFileChange}
+                className="sr-only"
+              />
+              <div className="py-12 px-6 flex flex-col items-center justify-center gap-2 text-center">
+                <UploadCloud className="w-8 h-8 ng-muted" />
+                <span className="text-sm font-semibold">
+                  {mode === 'chronicle' ? 'Choose photo or video to edit' : 'Choose photo or video'}
+                </span>
+                <span className="text-xs ng-muted">JPG, PNG, WEBP, GIF, MP4, WEBM, or MOV</span>
+              </div>
+            </label>
           )}
+
+          {/* Caption with @mention autocomplete */}
+          <div className="space-y-1.5 relative">
+            <textarea
+              value={caption}
+              onChange={(e) => setCaption(e.target.value)}
+              rows={3}
+              maxLength={600}
+              placeholder="Write a caption... Use @username to mention or #hashtag"
+              className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+              style={{ color: 'var(--ng-text)' }}
+            />
+            {mentionQuery !== null && (
+              <MentionDropdown
+                query={mentionQuery}
+                onSelect={(selected) => setCaption((prev) => applyMentionSelection(prev, selected.username))}
+              />
+            )}
+          </div>
 
           {error && (
             <p className="text-xs px-3 py-2 rounded-lg" style={{ color: 'var(--ng-danger)', backgroundColor: 'var(--ng-danger-bg)' }}>
@@ -308,7 +443,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
               disabled={submitting || !file}
               className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-45 min-h-[44px]"
             >
-              {submitting ? 'Publishing...' : `Publish ${mode === 'post' ? 'Post' : mode === 'chronicle' ? 'Chronicle' : 'Insight'}`}
+              {submitting ? 'Publishing...' : `Publish ${mode === 'post' ? 'Post' : 'Insight'}`}
             </button>
           </div>
         </form>
