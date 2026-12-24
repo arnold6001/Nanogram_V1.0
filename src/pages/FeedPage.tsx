@@ -180,7 +180,10 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           </div>
         )}
 
-        <NotesBar onNavigateProfile={(username) => onNavigate(`/profile/${username}`)} />
+        <NotesBar
+          onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
+          onReplyInMessages={(username) => onNavigate(`/profile/${username}`)}
+        />
 
         <ChronicleBar
           groups={chronicles}

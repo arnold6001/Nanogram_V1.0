@@ -46,7 +46,7 @@ export function getPostTags(db: Database.Database, postId: number): PostTagDto[]
       SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, pt.tag_x, pt.tag_y
       FROM post_tags pt
       JOIN users u ON u.id = pt.user_id
-      WHERE pt.post_id = ? AND u.is_banned = 0 AND u.role = 'user'
+      WHERE pt.post_id = ? AND u.is_banned = 0
       ORDER BY pt.created_at ASC
     `
     )
@@ -96,7 +96,7 @@ export function syncPostTags(
     if (!Number.isInteger(candidateId) || candidateId <= 0 || seen.has(candidateId)) continue;
 
     const target = db
-      .prepare("SELECT id, role, is_banned FROM users WHERE id = ? AND role = 'user' AND is_banned = 0")
+      .prepare("SELECT id, role, is_banned FROM users WHERE id = ? AND is_banned = 0")
       .get(candidateId) as { id: number } | undefined;
     if (!target) continue;
 
@@ -157,7 +157,7 @@ export function notifyMentionedUsers(
   excluded.add(actor.id);
 
   const findUser = db.prepare(
-    "SELECT id FROM users WHERE LOWER(username) = ? AND role = 'user' AND is_banned = 0 LIMIT 1"
+    "SELECT id FROM users WHERE LOWER(username) = ? AND is_banned = 0 LIMIT 1"
   );
   const checkBlocked = db.prepare(
     'SELECT 1 FROM user_blocks WHERE (blocker_id = ? AND blocked_id = ?) OR (blocker_id = ? AND blocked_id = ?)'

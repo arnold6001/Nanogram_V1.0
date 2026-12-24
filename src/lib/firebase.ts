@@ -42,25 +42,22 @@ import { apiRequest } from './api';
 import type { AuthUser, ChronicleGroup, PostItem } from '../types';
 
 // ---- Provisioned AI Studio Firebase Project & Named Firestore DB ----
+// Always read directly from firebase-applet-config.json so stale environment
+// variables from older projects cannot override the provisioned AI Studio DB.
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || appletFirebaseConfig.apiKey,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletFirebaseConfig.authDomain,
-  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL || '',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || appletFirebaseConfig.projectId,
-  storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletFirebaseConfig.storageBucket,
-  messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletFirebaseConfig.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || appletFirebaseConfig.appId,
-  measurementId:
-    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletFirebaseConfig.measurementId || '',
+  apiKey: appletFirebaseConfig.apiKey,
+  authDomain: appletFirebaseConfig.authDomain,
+  projectId: appletFirebaseConfig.projectId,
+  storageBucket: appletFirebaseConfig.storageBucket,
+  messagingSenderId: appletFirebaseConfig.messagingSenderId,
+  appId: appletFirebaseConfig.appId,
+  measurementId: appletFirebaseConfig.measurementId || '',
+  databaseURL: '',
 };
 
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID =
-  import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
-  appletFirebaseConfig.firestoreDatabaseId ||
-  '(default)';
+  appletFirebaseConfig.firestoreDatabaseId || '(default)';
 
 let app: FirebaseApp;
 let database: Database | null = null;
@@ -138,7 +135,8 @@ export function formatGoogleAuthError(err: unknown): string {
     return 'Your browser blocked the Google sign-in popup. Allow popups for this site or sign in with email/username below.';
   }
   if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
-    return 'This domain needs to be added under Firebase Authentication → Authorized domains.';
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized yet for Google Sign-In. Add it in Firebase Console → project "${FIREBASE_PROJECT_ID}" → Authentication → Settings → Authorized domains.`;
   }
   if (
     code === 'auth/missing-initial-state' ||
@@ -201,6 +199,7 @@ export const FIREBASE_LIMITS = {
   snapshotLabel: 100,
   noteMood: 12,
   noteText: 60,
+  noteLyrics: 1200,
   draftCaption: 600,
   collectionName: 40,
 } as const;
@@ -593,6 +592,21 @@ export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSync
 }
 
 // ---- 24-Hour Status Notes (Cloud Firestore) ----
+export type NoteTheme = 'obsidian' | 'magenta' | 'ocean' | 'sunset' | 'emerald';
+
+const ALLOWED_NOTE_THEMES: ReadonlySet<string> = new Set([
+  'obsidian',
+  'magenta',
+  'ocean',
+  'sunset',
+  'emerald',
+]);
+
+function safeNoteTheme(raw: unknown): NoteTheme {
+  const val = typeof raw === 'string' ? raw : '';
+  return ALLOWED_NOTE_THEMES.has(val) ? (val as NoteTheme) : 'obsidian';
+}
+
 export interface CloudStatusNote {
   id: string;
   ownerUid: string;
@@ -601,6 +615,12 @@ export interface CloudStatusNote {
   avatarUrl: string;
   mood: string;
   text: string;
+  songTitle: string;
+  songArtist: string;
+  songUrl: string;
+  songCoverUrl: string;
+  songLyrics: string;
+  noteTheme: NoteTheme;
   expiresAtMs: number;
   updatedAtMs: number;
 }
@@ -609,6 +629,10 @@ export function listenToStatusNotes(
   onNotes: (notes: CloudStatusNote[]) => void,
   onError?: (message: string) => void
 ): Unsubscribe {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    onNotes([]);
+    return () => {};
+  }
   const path = 'status_notes';
   const now = Date.now();
   const q = query(
@@ -632,6 +656,12 @@ export function listenToStatusNotes(
             avatarUrl: String(data.avatarUrl || ''),
             mood: String(data.mood || ''),
             text: String(data.text || ''),
+            songTitle: String(data.songTitle || ''),
+            songArtist: String(data.songArtist || ''),
+            songUrl: safeFirestoreUrl(data.songUrl),
+            songCoverUrl: safeFirestoreUrl(data.songCoverUrl),
+            songLyrics: String(data.songLyrics || ''),
+            noteTheme: safeNoteTheme(data.noteTheme),
             expiresAtMs: Number(data.expiresAtMs) || 0,
             updatedAtMs: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
           };
@@ -640,24 +670,45 @@ export function listenToStatusNotes(
       onNotes(notes);
     },
     (error) => {
+      const code = (error as { code?: string })?.code || '';
       const msg = error instanceof Error ? error.message : String(error);
       onError?.(msg);
-      console.error('Firestore status_notes listener error:', msg);
+      if (code === 'permission-denied') {
+        console.warn('Firestore status_notes access denied; check published firestore.rules and verified Google sign-in.');
+      } else {
+        console.warn('Firestore status_notes listener paused:', msg);
+      }
     }
   );
 }
 
 export async function saveMyStatusNote(
   user: AuthUser,
-  input: { mood: string; text: string }
+  input: {
+    mood: string;
+    text: string;
+    songTitle?: string;
+    songArtist?: string;
+    songUrl?: string;
+    songCoverUrl?: string;
+    songLyrics?: string;
+    noteTheme?: NoteTheme;
+  }
 ): Promise<CloudStatusNote> {
   const firebaseUser = requireVerifiedFirebaseUser();
   const uid = firebaseUser.uid;
   const notePath = `status_notes/${uid}`;
   const noteRef = doc(db, 'status_notes', uid);
-  const text = clampString(input.text, FIREBASE_LIMITS.noteText);
+  const rawText = clampString(input.text, FIREBASE_LIMITS.noteText);
+  const songTitle = clampString(input.songTitle || '', FIREBASE_LIMITS.audioTitle);
+  const songArtist = clampString(input.songArtist || '', FIREBASE_LIMITS.audioArtist);
+  const songUrl = safeFirestoreUrl(input.songUrl);
+  const songCoverUrl = safeFirestoreUrl(input.songCoverUrl);
+  const songLyrics = clampString(input.songLyrics || '', FIREBASE_LIMITS.noteLyrics);
+  const noteTheme = safeNoteTheme(input.noteTheme);
+  const text = rawText || clampString(songTitle, FIREBASE_LIMITS.noteText);
   if (!text) {
-    throw new Error('Write a short note before sharing.');
+    throw new Error('Write a short note or pick a song before sharing.');
   }
   const mood = clampString(input.mood, FIREBASE_LIMITS.noteMood);
   const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
@@ -667,26 +718,28 @@ export async function saveMyStatusNote(
 
   try {
     const existing = await getDoc(noteRef);
+    const mutableFields = {
+      displayName,
+      avatarUrl,
+      mood,
+      text,
+      songTitle,
+      songArtist,
+      songUrl,
+      songCoverUrl,
+      songLyrics,
+      noteTheme,
+      expiresAtMs,
+      updatedAt: serverTimestamp(),
+    };
     if (existing.exists()) {
-      await updateDoc(noteRef, {
-        displayName,
-        avatarUrl,
-        mood,
-        text,
-        expiresAtMs,
-        updatedAt: serverTimestamp(),
-      });
+      await updateDoc(noteRef, mutableFields);
     } else {
       await setDoc(noteRef, {
         ownerUid: uid,
         username,
-        displayName,
-        avatarUrl,
-        mood,
-        text,
-        expiresAtMs,
+        ...mutableFields,
         createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
     }
     return {
@@ -697,6 +750,12 @@ export async function saveMyStatusNote(
       avatarUrl,
       mood,
       text,
+      songTitle,
+      songArtist,
+      songUrl,
+      songCoverUrl,
+      songLyrics,
+      noteTheme,
       expiresAtMs,
       updatedAtMs: Date.now(),
     };

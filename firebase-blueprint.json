@@ -326,6 +326,30 @@
           "minLength": 1,
           "maxLength": 60
         },
+        "songTitle": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "songArtist": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "songUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "songCoverUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "songLyrics": {
+          "type": "string",
+          "maxLength": 1200
+        },
+        "noteTheme": {
+          "type": "string",
+          "enum": ["obsidian", "magenta", "ocean", "sunset", "emerald"]
+        },
         "expiresAtMs": {
           "type": "integer"
         },

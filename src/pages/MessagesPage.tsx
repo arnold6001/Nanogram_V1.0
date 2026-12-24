@@ -1,20 +1,28 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
+  ChevronDown,
+  Heart,
+  Home,
   ImagePlus,
   MessageCircle,
   Mic,
   Pencil,
+  PlusSquare,
   Reply,
   Search,
   Send,
+  Settings,
   SmilePlus,
+  SquarePen,
   Trash2,
   X,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
+import { NotesBar } from '../components/NotesBar';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
@@ -41,9 +49,16 @@ const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
 interface MessagesPageProps {
   initialPeerId?: number | null;
   onNavigate: (path: string) => void;
+  onOpenCreate?: () => void;
+  unreadNotificationsCount?: number;
 }
 
-export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageProps) {
+export function MessagesPage({
+  initialPeerId = null,
+  onNavigate,
+  onOpenCreate,
+  unreadNotificationsCount = 0,
+}: MessagesPageProps) {
   const { user } = useAuth();
   const [conversations, setConversations] = useState<ConversationItem[]>([]);
   const [activePeer, setActivePeer] = useState<{
@@ -57,6 +72,8 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   const [draft, setDraft] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<UserSummary[]>([]);
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'unread'>('all');
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [sending, setSending] = useState(false);
   const [replyTarget, setReplyTarget] = useState<DirectMessage | null>(null);
   const [editingMessage, setEditingMessage] = useState<DirectMessage | null>(null);
@@ -73,6 +90,7 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   const firebasePresenceCleanupRef = useRef<(() => void) | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
@@ -386,94 +404,342 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
   }, []);
 
   const lastOutgoingMessageId = [...messages].reverse().find((message) => message.fromSelf)?.id;
+  const totalUnreadMessages = conversations.reduce((sum, conv) => sum + (conv.unreadCount || 0), 0);
+  const visibleConversations =
+    inboxFilter === 'unread'
+      ? conversations.filter((conv) => conv.unreadCount > 0)
+      : conversations;
 
   return (
-    <div className="max-w-5xl mx-auto px-0 sm:px-6 py-0 sm:py-6 h-[calc(100vh-110px)] lg:h-screen flex">
-      <div className="ng-surface border-0 sm:border sm:rounded-3xl overflow-hidden flex w-full h-full">
+    <div className="max-w-6xl mx-auto px-0 lg:px-6 py-0 lg:py-5 h-dvh lg:h-screen flex">
+      <div
+        className="border-0 lg:border lg:rounded-3xl overflow-hidden flex w-full h-full"
+        style={{
+          backgroundColor: 'var(--ng-bg)',
+          borderColor: 'var(--ng-border)',
+        }}
+      >
         {/* Left Inbox Pane */}
         <aside
           className={`${
             activePeer ? 'hidden md:flex' : 'flex'
-          } flex-col w-full md:w-[320px] border-r ng-border shrink-0`}
+          } flex-col w-full md:w-[370px] border-r-0 md:border-r shrink-0`}
+          style={{ borderColor: 'var(--ng-border)', backgroundColor: 'var(--ng-bg)' }}
         >
-          <div className="p-4 border-b ng-border space-y-3">
-            <h1 className="font-display text-xl font-bold">Messages</h1>
-            <div className="relative">
-              <Search className="w-4 h-4 ng-muted absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Start chat with a user..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
-                style={{ color: 'var(--ng-text)' }}
-              />
+          {/* Centered Username Header matching screenshot */}
+          <div className="relative px-4 pt-4 pb-3 flex items-center justify-between">
+            <div className="w-10 h-10 flex items-center justify-start">
+              <button
+                type="button"
+                onClick={() => onNavigate('/')}
+                aria-label="Back to feed"
+                className="md:hidden w-9 h-9 rounded-full flex items-center justify-center ng-muted hover:opacity-80"
+              >
+                <ArrowLeft className="w-5 h-5" />
+              </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setAccountMenuOpen((open) => !open)}
+              className="flex items-center gap-1.5 font-display text-[19px] font-bold tracking-tight min-w-0 max-w-[70%]"
+              style={{ color: 'var(--ng-text)' }}
+              aria-expanded={accountMenuOpen}
+            >
+              <span className="truncate">{user?.username || 'Messages'}</span>
+              <ChevronDown className="w-4 h-4 shrink-0 opacity-85" />
+              {(totalUnreadMessages > 0 || unreadNotificationsCount > 0) && (
+                <span
+                  aria-hidden="true"
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: '#ff3040' }}
+                />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => searchInputRef.current?.focus()}
+              aria-label="Start new message"
+              className="w-10 h-10 rounded-full flex items-center justify-end hover:opacity-80 transition-opacity"
+              style={{ color: 'var(--ng-text)' }}
+            >
+              <SquarePen className="w-[22px] h-[22px]" strokeWidth={1.9} />
+            </button>
+
+            {/* Quick-access menu so zero mobile features are removed */}
+            {accountMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setAccountMenuOpen(false)}
+                />
+                <div
+                  className="absolute left-1/2 -translate-x-1/2 top-14 z-40 w-56 rounded-2xl border p-1.5 shadow-2xl space-y-0.5"
+                  style={{
+                    backgroundColor: 'var(--ng-surface)',
+                    borderColor: 'var(--ng-border)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onNavigate('/');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:opacity-85 text-left"
+                  >
+                    <Home className="w-4 h-4 ng-muted" />
+                    <span>Home Feed</span>
+                  </button>
+                  {onOpenCreate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAccountMenuOpen(false);
+                        onOpenCreate();
+                      }}
+                      className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:opacity-85 text-left"
+                    >
+                      <PlusSquare className="w-4 h-4 ng-muted" />
+                      <span>Create Post</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onNavigate('/notifications');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2.5 text-sm hover:opacity-85 text-left"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <Heart className="w-4 h-4 ng-muted" />
+                      <span>Notifications</span>
+                    </span>
+                    {unreadNotificationsCount > 0 && (
+                      <span
+                        className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center font-mono-num"
+                        style={{ backgroundColor: '#ff3040' }}
+                      >
+                        {unreadNotificationsCount > 99 ? '99+' : unreadNotificationsCount}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onNavigate('/saved');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:opacity-85 text-left"
+                  >
+                    <Bookmark className="w-4 h-4 ng-muted" />
+                    <span>Saved</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      onNavigate('/settings');
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:opacity-85 text-left"
+                  >
+                    <Settings className="w-4 h-4 ng-muted" />
+                    <span>Settings</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="flex-1 overflow-y-auto divide-y" style={{ borderColor: 'var(--ng-border)' }}>
-            {searchQuery.trim() ? (
-              searchResults.length === 0 ? (
-                <p className="text-xs ng-muted text-center py-8">No matching users found.</p>
-              ) : (
-                searchResults.map((person) => (
+          {/* Scrollable Inbox Body (Search Pill + Notes Bubbles + Conversations) */}
+          <div className="flex-1 overflow-y-auto pb-24 lg:pb-4">
+            {/* Rounded Search Pill */}
+            <div className="px-4 pb-2.5">
+              <div className="relative">
+                <Search className="w-4 h-4 ng-muted absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search people or chats..."
+                  className="w-full pl-11 pr-9 py-2.5 rounded-full ng-surface-alt text-[14px] outline-none border border-transparent focus:border-white/15 transition-colors"
+                  style={{ color: 'var(--ng-text)' }}
+                />
+                {searchQuery && (
                   <button
-                    key={person.id}
                     type="button"
-                    onClick={() => openThread(person.id)}
-                    className="w-full px-4 py-3 flex items-center gap-3 text-left hover:opacity-85 transition-opacity"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 ng-muted hover:opacity-80"
                   >
-                    <Avatar src={person.avatarUrl} name={person.displayName} size="md" />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1 text-sm font-semibold">
-                        <span className="truncate">{person.displayName}</span>
-                        {person.hasBadge && <VerifiedBadge size="xs" />}
-                      </div>
-                      <div className="text-xs ng-muted truncate">@{person.username}</div>
-                    </div>
+                    <X className="w-4 h-4" />
                   </button>
-                ))
-              )
-            ) : conversations.length === 0 ? (
-              <div className="p-8 text-center space-y-2">
-                <MessageCircle className="w-8 h-8 mx-auto ng-muted opacity-70" />
-                <p className="text-xs ng-muted">
-                  Search above to start a direct conversation or share a post.
-                </p>
+                )}
               </div>
-            ) : (
-              conversations.map((conv) => {
-                const selected = activePeer?.id === conv.peer.id;
-                return (
-                  <button
-                    key={conv.peer.id}
-                    type="button"
-                    onClick={() => openThread(conv.peer.id)}
-                    className="w-full px-4 py-3.5 flex items-center gap-3 text-left transition-colors"
-                    style={{
-                      backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
-                    }}
-                  >
-                    <Avatar src={conv.peer.avatarUrl} name={conv.peer.displayName} size="md" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1 text-sm font-semibold min-w-0">
-                          <span className="truncate">{conv.peer.displayName}</span>
-                          {conv.peer.hasBadge && <VerifiedBadge size="xs" />}
-                        </span>
-                        <span className="text-[11px] ng-muted font-mono-num shrink-0">
-                          {formatRelativeTime(conv.lastMessage.createdAt)}
-                        </span>
-                      </div>
-                      <div className="text-xs ng-muted truncate">
-                        {conv.lastMessage.fromSelf ? 'You: ' : ''}
-                        {conv.lastMessage.body}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })
+            </div>
+
+            {/* 24-Hour Status Notes Row (only when not actively searching) */}
+            {!searchQuery.trim() && (
+              <div className="pb-2">
+                <NotesBar
+                  variant="inbox"
+                  onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
+                  onReplyInMessages={(username) => {
+                    const match = conversations.find(
+                      (c) => c.peer.username.toLowerCase() === username.toLowerCase()
+                    );
+                    if (match) {
+                      void openThread(match.peer.id);
+                    } else {
+                      setSearchQuery(username);
+                      searchInputRef.current?.focus();
+                    }
+                  }}
+                />
+              </div>
             )}
+
+            {/* Messages / Unread Requests Section Header */}
+            <div className="px-4 pt-2 pb-2 flex items-center justify-between">
+              <h1 className="text-[16px] font-bold tracking-tight inline-flex items-center gap-2">
+                <span>
+                  {searchQuery.trim()
+                    ? 'People'
+                    : inboxFilter === 'unread'
+                      ? 'Unread'
+                      : 'Messages'}
+                </span>
+                {!searchQuery.trim() && totalUnreadMessages > 0 && (
+                  <span
+                    className="min-w-[20px] h-[20px] px-1.5 rounded-full text-[11px] font-bold text-white inline-flex items-center justify-center font-mono-num"
+                    style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                  >
+                    {totalUnreadMessages > 99 ? '99+' : totalUnreadMessages}
+                  </span>
+                )}
+              </h1>
+              {!searchQuery.trim() && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInboxFilter((prev) => (prev === 'all' ? 'unread' : 'all'))
+                  }
+                  className="text-[14px] font-semibold transition-opacity hover:opacity-80"
+                  style={{ color: 'var(--ng-brand-blue)' }}
+                >
+                  {inboxFilter === 'unread'
+                    ? 'All messages'
+                    : totalUnreadMessages > 0
+                      ? `Requests (${totalUnreadMessages})`
+                      : 'Unread'}
+                </button>
+              )}
+            </div>
+
+            {/* Borderless Conversation List */}
+            <div className="space-y-0.5">
+              {searchQuery.trim() ? (
+                searchResults.length === 0 ? (
+                  <p className="text-sm ng-muted text-center py-10">No matching users found.</p>
+                ) : (
+                  searchResults.map((person) => (
+                    <button
+                      key={person.id}
+                      type="button"
+                      onClick={() => openThread(person.id)}
+                      className="w-full px-4 py-2.5 flex items-center gap-3.5 text-left hover:bg-white/5 transition-colors"
+                    >
+                      <Avatar src={person.avatarUrl} name={person.displayName} size="lg" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-[15px] font-semibold">
+                          <span className="truncate">{person.displayName}</span>
+                          {person.hasBadge && <VerifiedBadge size="xs" />}
+                        </div>
+                        <div className="text-[13px] ng-muted truncate">@{person.username}</div>
+                      </div>
+                    </button>
+                  ))
+                )
+              ) : visibleConversations.length === 0 ? (
+                <div className="p-10 text-center space-y-2.5">
+                  <MessageCircle className="w-9 h-9 mx-auto ng-muted opacity-60" />
+                  <p className="text-sm font-medium">
+                    {inboxFilter === 'unread' ? 'All caught up' : 'No conversations yet'}
+                  </p>
+                  <p className="text-xs ng-muted max-w-[240px] mx-auto">
+                    {inboxFilter === 'unread'
+                      ? 'You have no unread messages right now.'
+                      : 'Search above to start a direct chat or share a post.'}
+                  </p>
+                </div>
+              ) : (
+                visibleConversations.map((conv) => {
+                  const selected = activePeer?.id === conv.peer.id;
+                  const isUnread = conv.unreadCount > 0;
+                  const relTime = formatRelativeTime(conv.lastMessage.createdAt);
+                  const subtitle = conv.lastMessage.fromSelf
+                    ? relTime === 'now'
+                      ? 'Sent just now'
+                      : `Sent ${relTime} ago`
+                    : `${conv.lastMessage.body || 'Sent an attachment'} · ${relTime}`;
+
+                  return (
+                    <button
+                      key={conv.peer.id}
+                      type="button"
+                      onClick={() => openThread(conv.peer.id)}
+                      className="w-full px-4 py-2.5 flex items-center gap-3.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/[0.04]"
+                      style={{
+                        backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
+                      }}
+                    >
+                      <div className="relative shrink-0">
+                        <Avatar
+                          src={conv.peer.avatarUrl}
+                          name={conv.peer.displayName}
+                          size="lg"
+                          className="[&>div]:w-[56px] [&>div]:h-[56px] [&>div]:border-0"
+                        />
+                        {conv.unreadCount > 0 && (
+                          <span
+                            aria-hidden="true"
+                            className="ng-online-dot absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full"
+                          />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 text-[15px] min-w-0">
+                          <span
+                            className={`truncate ${isUnread ? 'font-bold' : 'font-semibold'}`}
+                          >
+                            {conv.peer.displayName}
+                          </span>
+                          {conv.peer.hasBadge && <VerifiedBadge size="xs" />}
+                        </div>
+                        <div
+                          className={`text-[13px] truncate ${
+                            isUnread ? 'font-semibold' : 'ng-muted'
+                          }`}
+                          style={isUnread ? { color: 'var(--ng-text)' } : undefined}
+                        >
+                          {subtitle}
+                        </div>
+                      </div>
+                      {isUnread && (
+                        <span
+                          aria-label={`${conv.unreadCount} unread messages`}
+                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                        />
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
         </aside>
 
@@ -501,8 +767,14 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
                       <span className="truncate">{activePeer.displayName}</span>
                       {activePeer.hasBadge && <VerifiedBadge size="xs" />}
                     </div>
-                    <div className="text-xs ng-muted truncate">
-                      @{activePeer.username}{peerOnline ? ' · Active now' : ''}
+                    <div className="text-xs ng-muted truncate inline-flex items-center gap-1.5">
+                      <span>@{activePeer.username}</span>
+                      {peerOnline && (
+                        <>
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                          <span>Active now</span>
+                        </>
+                      )}
                     </div>
                   </div>
                 </button>
@@ -510,9 +782,32 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {messages.length === 0 && (
-                  <p className="text-xs ng-muted text-center py-12">
-                    Say hello to @{activePeer.username}.
-                  </p>
+                  <div className="py-12 flex flex-col items-center gap-4 text-center">
+                    <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="lg" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold">{activePeer.displayName}</p>
+                      <p className="text-xs ng-muted">
+                        Say hello to @{activePeer.username} to start your chat.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap justify-center gap-2 max-w-xs">
+                      {['Hey! 👋', 'How are you?', 'Love your latest post! 🔥', 'Free to chat?'].map(
+                        (starter) => (
+                          <button
+                            key={starter}
+                            type="button"
+                            onClick={() => {
+                              setDraft(starter);
+                              announceTyping();
+                            }}
+                            className="px-3.5 py-1.5 rounded-full ng-surface-alt border ng-border text-xs font-medium hover:opacity-85 transition-opacity"
+                          >
+                            {starter}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
                 )}
 
                 {messages.map((msg) => (
@@ -671,7 +966,7 @@ export function MessagesPage({ initialPeerId = null, onNavigate }: MessagesPageP
                 <div ref={endRef} />
               </div>
 
-              <div className="border-t ng-border p-3 space-y-2">
+              <div className="border-t ng-border p-3 pb-[86px] lg:pb-3 space-y-2">
                 {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
                 {(replyTarget || editingMessage || attachment) && (
                   <div className="flex items-center gap-2 text-xs ng-muted">

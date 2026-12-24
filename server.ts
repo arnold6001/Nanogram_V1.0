@@ -9,6 +9,7 @@ import { recordActivityLog } from './server/logger.ts';
 import adminRoutes from './server/routes/admin.ts';
 import authRoutes from './server/routes/auth.ts';
 import messageRoutes from './server/routes/messages.ts';
+import musicRoutes from './server/routes/music.ts';
 import notificationRoutes from './server/routes/notifications.ts';
 import socialRoutes from './server/routes/social.ts';
 import { ensureVapidConfigured } from './server/notifications.ts';
@@ -44,7 +45,7 @@ async function startServer() {
     next();
   });
 
-  // Same-origin proxy for Firebase Auth handler (/__, eliminates storage-partitioned missing-initial-state errors when VITE_FIREBASE_AUTH_DOMAIN matches this host)
+  // Same-origin proxy for Firebase Auth handler (/__)
   let defaultAuthDomain = 'poised-moonlight-w3zd3.firebaseapp.com';
   try {
     const fbCfg = JSON.parse(
@@ -54,9 +55,7 @@ async function startServer() {
   } catch {
     // fallback to poised-moonlight-w3zd3.firebaseapp.com
   }
-  const firebaseAuthProxyTarget = (
-    process.env.FIREBASE_AUTH_PROXY_TARGET || `https://${defaultAuthDomain}`
-  ).replace(/\/+$/, '');
+  const firebaseAuthProxyTarget = `https://${defaultAuthDomain}`.replace(/\/+$/, '');
   app.use(['/__/auth', '/__/firebase'], async (req, res) => {
     try {
       const targetUrl = `${firebaseAuthProxyTarget}${req.originalUrl}`;
@@ -136,6 +135,7 @@ async function startServer() {
   app.use('/api/auth', authRoutes);
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);
+  app.use('/api/music', musicRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/admin', adminRoutes);
 

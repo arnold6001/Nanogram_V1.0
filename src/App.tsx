@@ -199,7 +199,14 @@ function NanogramRouter() {
       />
     );
   } else if (pathname.startsWith('/messages')) {
-    content = <MessagesPage initialPeerId={messagePeerId} onNavigate={navigate} />;
+    content = (
+      <MessagesPage
+        initialPeerId={messagePeerId}
+        onNavigate={navigate}
+        onOpenCreate={() => setCreateMode('post')}
+        unreadNotificationsCount={unreadNotificationsCount}
+      />
+    );
   } else if (pathname.startsWith('/notifications')) {
     content = (
       <NotificationsPage
@@ -235,7 +242,7 @@ function NanogramRouter() {
         unreadMessagesCount={unreadMessagesCount}
       />
 
-      <main className="flex-1 lg:ml-[244px] pb-[64px] lg:pb-0 min-h-screen">
+      <main className={`flex-1 lg:ml-[244px] min-h-screen ${pathname.startsWith('/messages') ? 'pb-0' : 'pb-[92px] lg:pb-0'}`}>
         {content}
       </main>
 

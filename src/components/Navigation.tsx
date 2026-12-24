@@ -140,97 +140,86 @@ export function Navigation({
         </div>
       </aside>
 
-      {/* Mobile Top Bar */}
-      <header
-        className="lg:hidden sticky top-0 z-30 h-[52px] px-4 border-b flex items-center justify-between backdrop-blur-md"
-        style={{
-          backgroundColor: 'var(--ng-surface)',
-          borderColor: 'var(--ng-border)',
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => onNavigate('/')}
-          className="flex items-center gap-2 whitespace-nowrap shrink-0"
-          style={{ color: 'var(--ng-text)' }}
+      {/* Mobile Top Bar (hidden on /messages where the inbox provides its own centered header + quick menu) */}
+      {!isMessages && (
+        <header
+          className="lg:hidden sticky top-0 z-30 h-[52px] px-4 border-b flex items-center justify-between backdrop-blur-md"
+          style={{
+            backgroundColor: 'var(--ng-bg)',
+            borderColor: 'var(--ng-border)',
+          }}
         >
-          <span className="w-7 h-7 rounded-lg ng-ring-gradient flex items-center justify-center font-display text-sm font-bold text-white">
-            N
-          </span>
-          <span className="font-display text-xl font-bold tracking-tight">Nanogram</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/')}
+            className="flex items-center gap-2 whitespace-nowrap shrink-0"
+            style={{ color: 'var(--ng-text)' }}
+          >
+            <span className="w-7 h-7 rounded-lg ng-ring-gradient flex items-center justify-center font-display text-sm font-bold text-white">
+              N
+            </span>
+            <span className="font-display text-xl font-bold tracking-tight">Nanogram</span>
+          </button>
 
-        <div className="flex items-center gap-0.5 shrink-0">
-          <button
-            type="button"
-            onClick={() => onNavigate('/saved')}
-            aria-label="Saved posts"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-            style={{ color: isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-          >
-            <Bookmark className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/notifications')}
-            aria-label="Notifications"
-            className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-            style={{ color: isNotifications ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-          >
-            <Heart className="w-5 h-5" strokeWidth={isNotifications ? 2.4 : 1.9} />
-            {unreadNotificationsCount > 0 && (
-              <span
-                className="absolute top-1.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center font-mono-num"
-                style={{ backgroundColor: '#ff3040' }}
-              >
-                {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/messages')}
-            aria-label="Messages"
-            className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-            style={{ color: isMessages ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-          >
-            <MessageCircle className="w-5 h-5" strokeWidth={isMessages ? 2.4 : 1.9} />
-            {unreadMessagesCount > 0 && (
-              <span
-                className="absolute top-1.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center font-mono-num"
-                style={{ backgroundColor: '#ff3040' }}
-              >
-                {unreadMessagesCount > 9 ? '9+' : unreadMessagesCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => onNavigate('/settings')}
-            aria-label="Settings"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-            style={{ color: isSettings ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-          >
-            <Settings className="w-5 h-5" />
-          </button>
-        </div>
-      </header>
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenCreate}
+              aria-label="Create post"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              style={{ color: 'var(--ng-text)' }}
+            >
+              <PlusSquare className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/saved')}
+              aria-label="Saved posts"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              style={{ color: isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
+            >
+              <Bookmark className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/notifications')}
+              aria-label="Notifications"
+              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              style={{ color: isNotifications ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
+            >
+              <Heart className="w-5 h-5" strokeWidth={isNotifications ? 2.4 : 1.9} />
+              {unreadNotificationsCount > 0 && (
+                <span
+                  className="absolute top-1.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center font-mono-num"
+                  style={{ backgroundColor: '#ff3040' }}
+                >
+                  {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/settings')}
+              aria-label="Settings"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              style={{ color: isSettings ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
+            >
+              <Settings className="w-5 h-5" />
+            </button>
+          </div>
+        </header>
+      )}
 
-      {/* Mobile Bottom Tab Bar */}
+      {/* Floating Pill Mobile Bottom Dock (Instagram-style capsule) */}
       <nav
         aria-label="Mobile navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[58px] border-t grid grid-cols-5 items-center"
-        style={{
-          backgroundColor: 'var(--ng-surface)',
-          borderColor: 'var(--ng-border)',
-        }}
+        className="lg:hidden fixed bottom-3 left-3.5 right-3.5 z-40 h-[62px] rounded-full px-2 flex items-center justify-between ng-dock"
       >
         {[
-          { id: 'home', label: 'Home', icon: Home, active: isHome, action: () => onNavigate('/') },
-          { id: 'search', label: 'Search', icon: Search, active: isSearch, action: () => onNavigate('/search') },
-          { id: 'create', label: 'Create', icon: PlusSquare, active: false, action: onOpenCreate },
-          { id: 'insights', label: 'Insights', icon: Clapperboard, active: isInsights, action: () => onNavigate('/insights') },
-          { id: 'profile', label: 'Profile', icon: User, active: isProfile, action: () => onNavigate(`/profile/${user.username}`) },
+          { id: 'home', label: 'Home', icon: Home, active: isHome, action: () => onNavigate('/'), badge: 0 },
+          { id: 'insights', label: 'Insights', icon: Clapperboard, active: isInsights, action: () => onNavigate('/insights'), badge: 0 },
+          { id: 'messages', label: 'Messages', icon: MessageCircle, active: isMessages, action: () => onNavigate('/messages'), badge: unreadMessagesCount },
+          { id: 'search', label: 'Search', icon: Search, active: isSearch, action: () => onNavigate('/search'), badge: 0 },
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -238,14 +227,57 @@ export function Navigation({
               key={item.id}
               type="button"
               onClick={item.action}
-              className="flex flex-col items-center justify-center gap-0.5 h-full min-h-[44px]"
-              style={{ color: item.active ? 'var(--ng-text)' : 'var(--ng-text-muted)' }}
+              aria-label={item.label}
+              className={`relative flex-1 h-[48px] max-w-[74px] rounded-full flex items-center justify-center transition-colors ${
+                item.active ? 'ng-dock-active' : ''
+              }`}
+              style={{ color: 'var(--ng-text)' }}
             >
-              <Icon className="w-[22px] h-[22px]" strokeWidth={item.active ? 2.5 : 1.8} />
-              <span className="text-[10px] font-medium whitespace-nowrap">{item.label}</span>
+              <span className="relative flex items-center justify-center">
+                <Icon
+                  className="w-[24px] h-[24px]"
+                  strokeWidth={item.active ? 2.4 : 1.85}
+                />
+                {item.badge > 0 && (
+                  <span
+                    className="absolute -bottom-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold text-white flex items-center justify-center font-mono-num ring-2 ring-[#181e24]"
+                    style={{ backgroundColor: '#ff3040' }}
+                  >
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                )}
+              </span>
             </button>
           );
         })}
+
+        {/* Profile Avatar Tab */}
+        <button
+          type="button"
+          onClick={() => onNavigate(`/profile/${user.username}`)}
+          aria-label="Profile"
+          className={`relative flex-1 h-[48px] max-w-[74px] rounded-full flex items-center justify-center transition-colors ${
+            isProfile ? 'ng-dock-active' : ''
+          }`}
+        >
+          <span className="relative inline-flex">
+            <Avatar
+              src={user.avatarUrl}
+              name={user.displayName}
+              size="xs"
+              className={`[&>div]:w-[30px] [&>div]:h-[30px] ${
+                isProfile ? '[&>div]:ring-2 [&>div]:ring-white' : ''
+              }`}
+            />
+            {unreadNotificationsCount > 0 && (
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#181e24]"
+                style={{ backgroundColor: '#ff3040' }}
+              />
+            )}
+          </span>
+        </button>
       </nav>
     </>
   );

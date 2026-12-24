@@ -174,6 +174,12 @@ service cloud.firestore {
         data.text is string &&
         data.text.size() >= 1 &&
         data.text.size() <= 60 &&
+        (!('songTitle' in data) || (data.songTitle is string && data.songTitle.size() <= 80)) &&
+        (!('songArtist' in data) || (data.songArtist is string && data.songArtist.size() <= 60)) &&
+        (!('songUrl' in data) || isSafeUrlString(data.songUrl)) &&
+        (!('songCoverUrl' in data) || isSafeUrlString(data.songCoverUrl)) &&
+        (!('songLyrics' in data) || (data.songLyrics is string && data.songLyrics.size() <= 1200)) &&
+        (!('noteTheme' in data) || data.noteTheme in ['obsidian', 'magenta', 'ocean', 'sunset', 'emerald']) &&
         isNonNegInt(data.expiresAtMs) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -508,7 +514,7 @@ service cloud.firestore {
     // ---- /status_notes/{noteId} (24h short mood notes, keyed by owner UID, no PII) ----
     match /status_notes/{noteId} {
       allow get: if isValidId(noteId) && isVerified();
-      allow list: if isVerified() && resource.data.expiresAtMs is int;
+      allow list: if isVerified() && resource.data.expiresAtMs > 0;
 
       allow create: if isVerified() &&
         isValidId(noteId) &&
@@ -531,6 +537,12 @@ service cloud.firestore {
           'avatarUrl',
           'mood',
           'text',
+          'songTitle',
+          'songArtist',
+          'songUrl',
+          'songCoverUrl',
+          'songLyrics',
+          'noteTheme',
           'expiresAtMs',
           'createdAt',
           'updatedAt'
@@ -551,6 +563,12 @@ service cloud.firestore {
           'avatarUrl',
           'mood',
           'text',
+          'songTitle',
+          'songArtist',
+          'songUrl',
+          'songCoverUrl',
+          'songLyrics',
+          'noteTheme',
           'expiresAtMs',
           'updatedAt'
         ]);

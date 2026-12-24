@@ -71,15 +71,6 @@ let cachedFirebaseProjectId: string | null = null;
 
 function getFirebaseProjectId(): string {
   if (cachedFirebaseProjectId !== null) return cachedFirebaseProjectId;
-  const envId = (
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.VITE_FIREBASE_PROJECT_ID ||
-    ''
-  ).trim();
-  if (envId) {
-    cachedFirebaseProjectId = envId;
-    return envId;
-  }
   try {
     const fbCfg = JSON.parse(
       fs.readFileSync(path.join(ROOT_DIR, 'firebase-applet-config.json'), 'utf8')
@@ -89,9 +80,14 @@ function getFirebaseProjectId(): string {
       return fbCfg.projectId;
     }
   } catch {
-    // fall through to provisioned default
+    // fall through to env / provisioned default
   }
-  cachedFirebaseProjectId = 'poised-moonlight-w3zd3';
+  const envId = (
+    process.env.FIREBASE_PROJECT_ID ||
+    process.env.VITE_FIREBASE_PROJECT_ID ||
+    ''
+  ).trim();
+  cachedFirebaseProjectId = envId || 'poised-moonlight-w3zd3';
   return cachedFirebaseProjectId;
 }
 
@@ -633,7 +629,7 @@ router.post('/login', (req, res) => {
     `).get(identifier, identifier, normalizedPhone) as typeof user;
   }
 
-  if (!user || user.role === 'admin' || !verifyPassword(parsed.data.password, user.password_hash)) {
+  if (!user || !verifyPassword(parsed.data.password, user.password_hash)) {
     recordActivityLog({
       level: 'warning',
       category: 'auth',

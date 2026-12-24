@@ -55,7 +55,7 @@ export function OfflineIndicator() {
 
   return (
     <div
-      className="fixed bottom-20 lg:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-semibold text-white shadow-lg max-w-[92vw]"
+      className="fixed bottom-[86px] lg:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2 rounded-full text-xs font-semibold text-white shadow-lg max-w-[92vw]"
       style={{ backgroundColor: isOnline ? 'var(--ng-brand-blue)' : 'var(--ng-warn)' }}
     >
       {isOnline ? (

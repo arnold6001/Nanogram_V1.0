@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Archive, Camera, Check, Clapperboard, Flag, Grid3X3, MessageCircle, Settings, ShieldOff, Star, Tag, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { Archive, Bookmark, Calendar, Camera, Check, Clapperboard, Copy, Flag, Grid3X3, Heart, MessageCircle, Settings, Share2, ShieldOff, Star, Tag, Trash2, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { UserListModal } from '../components/UserListModal';
@@ -54,6 +54,10 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   const [error, setError] = useState('');
   const [followRequests, setFollowRequests] = useState<FollowRequest[]>([]);
   const [reportOpen, setReportOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [avatarPreviewOpen, setAvatarPreviewOpen] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [gridSort, setGridSort] = useState<'latest' | 'liked' | 'discussed'>('latest');
   const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('other');
   const [actionBusy, setActionBusy] = useState(false);
 
@@ -257,6 +261,35 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
     }
   };
 
+  const rawActiveItems = tab === 'posts' ? posts : tab === 'insights' ? insights : tagged;
+  const activeItems = useMemo(() => {
+    const copy = [...rawActiveItems];
+    if (gridSort === 'liked') {
+      copy.sort((a, b) => b.likesCount - a.likesCount || b.createdAt - a.createdAt);
+    } else if (gridSort === 'discussed') {
+      copy.sort((a, b) => b.commentsCount - a.commentsCount || b.createdAt - a.createdAt);
+    } else {
+      copy.sort((a, b) => b.createdAt - a.createdAt);
+    }
+    return copy;
+  }, [rawActiveItems, gridSort]);
+
+  const totalLikesReceived = useMemo(
+    () => [...posts, ...insights].reduce((sum, item) => sum + (item.likesCount || 0), 0),
+    [posts, insights]
+  );
+
+  const memberSinceLabel = useMemo(() => {
+    if (!profile?.createdAt) return '';
+    try {
+      return new Intl.DateTimeFormat(undefined, { month: 'short', year: 'numeric' }).format(
+        new Date(profile.createdAt)
+      );
+    } catch {
+      return '';
+    }
+  }, [profile?.createdAt]);
+
   if (loading) {
     return (
       <div className="max-w-3xl mx-auto p-10 text-center text-sm ng-muted">Loading profile...</div>
@@ -278,14 +311,47 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
     );
   }
 
-  const activeItems = tab === 'posts' ? posts : tab === 'insights' ? insights : tagged;
+  const profileShareUrl = `${window.location.origin}/profile/${encodeURIComponent(profile.username)}`;
+
+  const handleCopyProfileLink = async () => {
+    try {
+      await navigator.clipboard.writeText(profileShareUrl);
+      setCopiedLink(true);
+      window.setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      // Clipboard blocked in restricted browser context
+    }
+  };
+
+  const handleNativeShareProfile = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: `${profile.displayName} (@${profile.username}) on Nanogram`,
+          text: profile.bio || `Check out @${profile.username} on Nanogram`,
+          url: profileShareUrl,
+        });
+        return;
+      } catch {
+        // User cancelled or share unsupported
+      }
+    }
+    await handleCopyProfileLink();
+  };
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6 lg:py-10 space-y-8">
       {/* Instagram-style Profile Header */}
       <section className="flex flex-col sm:flex-row gap-6 sm:gap-10 items-start sm:items-center px-2">
         <div className="relative shrink-0">
-          <Avatar src={profile.avatarUrl} name={profile.displayName} size="xl" ring />
+          <button
+            type="button"
+            onClick={() => setAvatarPreviewOpen(true)}
+            aria-label={`View ${profile.displayName}'s profile picture`}
+            className="rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 transition-transform active:scale-95"
+          >
+            <Avatar src={profile.avatarUrl} name={profile.displayName} size="xl" ring />
+          </button>
           {profile.isSelf && (
             <label
               title="Upload profile picture"
@@ -319,6 +385,24 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                     className="px-4 py-1.5 rounded-lg text-xs font-semibold ng-surface-alt border ng-border min-h-[34px]"
                   >
                     Edit profile
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareOpen(true)}
+                    aria-label="Share profile"
+                    title="Share profile"
+                    className="min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center"
+                  >
+                    <Share2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/saved')}
+                    aria-label="Open Saved posts"
+                    title="Saved posts"
+                    className="min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center"
+                  >
+                    <Bookmark className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
@@ -356,6 +440,15 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                   >
                     <MessageCircle className="w-3.5 h-3.5" />
                     Message
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShareOpen(true)}
+                    aria-label={`Share ${profile.username}'s profile`}
+                    title="Share profile"
+                    className="min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center"
+                  >
+                    <Share2 className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
@@ -404,9 +497,25 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
             </button>
           </div>
 
-          <div className="space-y-0.5">
-            <div className="text-sm font-semibold">{profile.displayName}</div>
+          <div className="space-y-1.5">
+            <div className="text-sm font-semibold flex items-center gap-1.5">
+              <span>{profile.displayName}</span>
+            </div>
             {profile.bio && <p className="text-sm leading-relaxed max-w-xl ng-muted">{profile.bio}</p>}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5 text-xs ng-muted">
+              {memberSinceLabel && (
+                <span className="inline-flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5" />
+                  Joined {memberSinceLabel}
+                </span>
+              )}
+              {totalLikesReceived > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <Heart className="w-3.5 h-3.5" />
+                  <span className="font-mono-num">{formatCount(totalLikesReceived)}</span> likes received
+                </span>
+              )}
+            </div>
           </div>
         </div>
       </section>
@@ -550,7 +659,32 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                 : `No posts tagging @${profile.username} yet.`}
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-1 sm:gap-2">
+          <div className="space-y-3">
+            {activeItems.length >= 2 && (
+              <div className="flex items-center justify-end gap-1.5 px-1">
+                {(
+                  [
+                    { id: 'latest', label: 'Latest' },
+                    { id: 'liked', label: 'Most liked' },
+                    { id: 'discussed', label: 'Most discussed' },
+                  ] as const
+                ).map((option) => (
+                  <button
+                    key={option.id}
+                    type="button"
+                    onClick={() => setGridSort(option.id)}
+                    className={`px-3 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                      gridSort === option.id
+                        ? 'ng-btn-primary border-transparent'
+                        : 'ng-surface-alt ng-border ng-muted hover:opacity-85'
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-1 sm:gap-2">
             {activeItems.map((item) => (
               <button
                 key={item.id}
@@ -571,6 +705,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                 </div>
               </button>
             ))}
+            </div>
           </div>
         )}
       </div>
@@ -672,6 +807,110 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
               {actionBusy ? 'Submitting...' : 'Submit report'}
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Share Profile Card Modal */}
+      {shareOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShareOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm ng-surface border ng-border rounded-3xl p-6 space-y-5 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex justify-end -mt-2 -mr-2">
+              <button
+                type="button"
+                onClick={() => setShareOpen(false)}
+                aria-label="Close share card"
+                className="w-8 h-8 rounded-full flex items-center justify-center ng-muted hover:opacity-80"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex flex-col items-center gap-3 -mt-4">
+              <Avatar src={profile.avatarUrl} name={profile.displayName} size="xl" ring />
+              <div className="space-y-0.5">
+                <div className="font-display text-xl font-bold inline-flex items-center gap-1.5">
+                  <span>{profile.displayName}</span>
+                  {profile.hasBadge && <VerifiedBadge size="sm" />}
+                </div>
+                <div className="text-sm ng-muted">@{profile.username}</div>
+              </div>
+              {profile.bio && (
+                <p className="text-xs ng-muted max-w-[260px] line-clamp-2">{profile.bio}</p>
+              )}
+              <div className="flex items-center gap-5 pt-1 text-xs">
+                <span>
+                  <strong className="font-mono-num">{formatCount(profile.postsCount + profile.insightsCount)}</strong>{' '}
+                  <span className="ng-muted">posts</span>
+                </span>
+                <span>
+                  <strong className="font-mono-num">{formatCount(profile.nantaggersCount)}</strong>{' '}
+                  <span className="ng-muted">nantaggers</span>
+                </span>
+                <span>
+                  <strong className="font-mono-num">{formatCount(profile.nantagCount)}</strong>{' '}
+                  <span className="ng-muted">nantag</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="px-3 py-2 rounded-xl ng-surface-alt border ng-border text-[11px] ng-muted truncate">
+              {profileShareUrl}
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyProfileLink()}
+                className="px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]"
+              >
+                {copiedLink ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedLink ? 'Copied!' : 'Copy link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleNativeShareProfile()}
+                className="px-4 py-2.5 rounded-xl ng-btn-primary text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>Share</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Avatar Preview */}
+      {avatarPreviewOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-6"
+          onClick={() => setAvatarPreviewOpen(false)}
+        >
+          <button
+            type="button"
+            onClick={() => setAvatarPreviewOpen(false)}
+            aria-label="Close profile picture preview"
+            className="absolute top-5 right-5 w-10 h-10 rounded-full bg-white/10 text-white flex items-center justify-center hover:bg-white/20"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <div className="flex flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            <Avatar
+              src={profile.avatarUrl}
+              name={profile.displayName}
+              size="xl"
+              ring
+              className="[&>div>div]:w-60 [&>div>div]:h-60 [&>div>div]:text-5xl"
+            />
+            <span className="text-sm font-semibold text-white/90 inline-flex items-center gap-1.5">
+              <span>@{profile.username}</span>
+              {profile.hasBadge && <VerifiedBadge size="sm" />}
+            </span>
+          </div>
         </div>
       )}
     </div>

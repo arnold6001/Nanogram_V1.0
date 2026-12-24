@@ -16,7 +16,7 @@ function readStoredTheme(): ThemeMode {
   } catch {
     // ignore storage errors
   }
-  return 'light';
+  return 'dark';
 }
 
 interface ThemeContextValue {

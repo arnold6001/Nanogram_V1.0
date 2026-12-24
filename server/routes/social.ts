@@ -154,7 +154,7 @@ function canViewAccount(db: ReturnType<typeof getDb>, viewerId: number, targetId
   const target = db.prepare('SELECT id, role, is_banned, is_private FROM users WHERE id = ?').get(targetId) as
     | { id: number; role: string; is_banned: number; is_private: number }
     | undefined;
-  if (!target || target.role !== 'user' || target.is_banned === 1 || isBlocked(db, viewerId, targetId)) {
+  if (!target || target.is_banned === 1 || isBlocked(db, viewerId, targetId)) {
     return false;
   }
   if (viewerId === targetId || target.is_private !== 1) return true;
@@ -188,7 +188,7 @@ router.get('/users/search', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged,
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id) AS has_pending_request
     FROM users u
-    WHERE u.is_banned = 0 AND u.role = 'user'
+    WHERE u.is_banned = 0
       AND (? = '' OR LOWER(u.username) LIKE ? OR LOWER(u.display_name) LIKE ?)
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
@@ -240,7 +240,7 @@ router.get('/users/suggested', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM nantags n WHERE n.following_id = u.id) AS nantaggers_count,
       (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged
     FROM users u
-    WHERE u.is_banned = 0 AND u.role = 'user' AND u.id != ?
+    WHERE u.is_banned = 0 AND u.id != ?
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
@@ -394,7 +394,7 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'insight') AS insights_count,
       (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged
     FROM users u
-    WHERE LOWER(u.username) = ? AND u.is_banned = 0 AND u.role = 'user'
+    WHERE LOWER(u.username) = ? AND u.is_banned = 0
   `).get(viewerId, targetUsername) as
     | {
         id: number; username: string; display_name: string; bio: string; avatar_url: string; has_badge: number;
@@ -466,7 +466,7 @@ function handleFollowList(kind: 'followers' | 'following', req: AuthedRequest, r
     .prepare("SELECT id, is_private, is_banned, role FROM users WHERE LOWER(username) = ? LIMIT 1")
     .get(username) as { id: number; is_private: number; is_banned: number; role: string } | undefined;
 
-  if (!target || target.role !== 'user' || target.is_banned === 1 || isBlocked(db, viewerId, target.id)) {
+  if (!target || target.is_banned === 1 || isBlocked(db, viewerId, target.id)) {
     res.status(404).json({ error: 'Profile not found.' });
     return;
   }
@@ -488,7 +488,7 @@ function handleFollowList(kind: 'followers' | 'following', req: AuthedRequest, r
              (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id) AS is_requested
       FROM users u
       ${joinClause}
-        AND u.is_banned = 0 AND u.role = 'user'
+        AND u.is_banned = 0
         AND NOT EXISTS (
           SELECT 1 FROM user_blocks b
           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
@@ -542,7 +542,7 @@ router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => 
   const target = db
     .prepare("SELECT id, is_private, is_banned, role FROM users WHERE LOWER(username) = ? LIMIT 1")
     .get(username) as { id: number; is_private: number; is_banned: number; role: string } | undefined;
-  if (!target || target.role !== 'user' || target.is_banned === 1 || isBlocked(db, viewerId, target.id)) {
+  if (!target || target.is_banned === 1 || isBlocked(db, viewerId, target.id)) {
     res.status(404).json({ error: 'Profile not found.' });
     return;
   }
@@ -560,7 +560,7 @@ router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => 
       FROM post_tags pt
       JOIN posts p ON p.id = pt.post_id
       JOIN users u ON u.id = p.user_id
-      WHERE pt.user_id = ? AND u.is_banned = 0 AND u.role = 'user'
+      WHERE pt.user_id = ? AND u.is_banned = 0
         AND (u.id = ? OR u.is_private = 0 OR EXISTS (
           SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
         ))
@@ -589,7 +589,7 @@ router.get('/hashtags/trending', requireAuth, (req: AuthedRequest, res) => {
     JOIN post_hashtags ph ON ph.hashtag_id = h.id
     JOIN posts p ON p.id = ph.post_id
     JOIN users u ON u.id = p.user_id
-    WHERE p.created_at >= ? AND u.role = 'user' AND u.is_banned = 0
+    WHERE p.created_at >= ? AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -629,7 +629,7 @@ router.get('/hashtags/:tag/posts', requireAuth, (req: AuthedRequest, res) => {
     JOIN users u ON u.id = p.user_id
     JOIN post_hashtags ph ON ph.post_id = p.id
     JOIN hashtags h ON h.id = ph.hashtag_id
-    WHERE h.tag = ? AND u.role = 'user' AND u.is_banned = 0
+    WHERE h.tag = ? AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -779,7 +779,7 @@ router.post('/nantag/:targetUserId', requireAuth, (req: AuthedRequest, res) => {
     | { id: number; username: string; role: string; is_banned: number; is_private: number }
     | undefined;
 
-  if (!target || target.role !== 'user' || target.is_banned === 1 || isBlocked(db, viewerId, targetId)) {
+  if (!target || target.is_banned === 1 || isBlocked(db, viewerId, targetId)) {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
@@ -860,7 +860,7 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE p.post_type = 'post' AND u.is_banned = 0 AND u.role = 'user'
+    WHERE p.post_type = 'post' AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -900,7 +900,7 @@ router.get('/insights', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE p.post_type = 'insight' AND u.is_banned = 0 AND u.role = 'user'
+    WHERE p.post_type = 'insight' AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -937,7 +937,7 @@ router.get('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE p.id = ? AND u.is_banned = 0 AND u.role = 'user'
+    WHERE p.id = ? AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1078,7 +1078,7 @@ router.get('/saved-posts', requireAuth, (req: AuthedRequest, res) => {
     FROM saved_posts sp
     JOIN posts p ON p.id = sp.post_id
     JOIN users u ON u.id = p.user_id
-    WHERE sp.user_id = ? AND u.is_banned = 0 AND u.role = 'user'
+    WHERE sp.user_id = ? AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1291,7 +1291,7 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     SELECT c.id, c.post_id, c.body, c.created_at, u.id AS user_id, u.username, u.display_name, u.avatar_url, u.has_badge
     FROM comments c
     JOIN users u ON u.id = c.user_id
-    WHERE c.post_id = ? AND u.is_banned = 0 AND u.role = 'user'
+    WHERE c.post_id = ? AND u.is_banned = 0
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
@@ -1343,7 +1343,7 @@ router.get('/posts/:id/likes', requireAuth, (req: AuthedRequest, res) => {
              (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id) AS is_requested
       FROM likes l
       JOIN users u ON u.id = l.user_id
-      WHERE l.post_id = ? AND u.is_banned = 0 AND u.role = 'user'
+      WHERE l.post_id = ? AND u.is_banned = 0
         AND NOT EXISTS (
           SELECT 1 FROM user_blocks b
           WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
@@ -1644,7 +1644,7 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
            (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count
     FROM chronicles c
     JOIN users u ON u.id = c.user_id
-    WHERE c.expires_at > ? AND u.is_banned = 0 AND u.role = 'user'
+    WHERE c.expires_at > ? AND u.is_banned = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1972,7 +1972,7 @@ router.get('/chronicles/:id/comments', requireAuth, (req: AuthedRequest, res) =>
            u.id AS user_id, u.username, u.display_name, u.avatar_url, u.has_badge
     FROM chronicle_comments cc
     JOIN users u ON u.id = cc.user_id
-    WHERE cc.chronicle_id = ? AND u.is_banned = 0 AND u.role = 'user'
+    WHERE cc.chronicle_id = ? AND u.is_banned = 0
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)

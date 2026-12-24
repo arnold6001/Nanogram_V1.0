@@ -73,7 +73,7 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
       `).get(peer_id) as
         | { id: number; username: string; display_name: string; avatar_url: string; has_badge: number; is_banned: number; role: string }
         | undefined;
-      if (!peer || peer.role !== 'user' || peer.is_banned === 1) return null;
+      if (!peer || peer.is_banned === 1) return null;
 
       const last = db.prepare(`
         SELECT id, sender_id, body, shared_post_id, media_kind, unsent_at, created_at
@@ -135,7 +135,7 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
 
   const peer = db.prepare(`
     SELECT id, username, display_name, avatar_url, has_badge, show_activity
-    FROM users WHERE id = ? AND role = 'user' AND is_banned = 0
+    FROM users WHERE id = ? AND is_banned = 0
   `).get(peerId) as {
     id: number; username: string; display_name: string; avatar_url: string; has_badge: number; show_activity: number;
   } | undefined;
@@ -288,7 +288,7 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
     SELECT id, username, role, is_banned FROM users WHERE id = ?
   `).get(receiverId) as { id: number; username: string; role: string; is_banned: number } | undefined;
 
-  if (!receiver || receiver.role !== 'user' || receiver.is_banned === 1 || isBlockedPair(db, req.user!.id, receiverId)) {
+  if (!receiver || receiver.is_banned === 1 || isBlockedPair(db, req.user!.id, receiverId)) {
     res.status(404).json({ error: 'Recipient not found or unavailable.' });
     return;
   }
@@ -537,7 +537,7 @@ router.post('/typing/:peerId', requireAuth, (req: AuthedRequest, res) => {
 
   const db = getDb();
   const peer = db.prepare(`
-    SELECT id FROM users WHERE id = ? AND role = 'user' AND is_banned = 0
+    SELECT id FROM users WHERE id = ? AND is_banned = 0
   `).get(peerId);
   if (!peer || isBlockedPair(db, req.user!.id, peerId)) {
     res.status(404).json({ error: 'Conversation unavailable.' });

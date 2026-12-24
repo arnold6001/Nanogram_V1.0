@@ -465,32 +465,45 @@ function initializeSchema(db: Database.Database): void {
 
 const OWNER_ADMIN_USERNAME = 'arnold_chirchir';
 const OWNER_ADMIN_EMAIL = 'arnoldkipruto193@gmail.com';
+const OWNER_ADMIN_PHONE = '0140204950';
 const OWNER_ADMIN_SCRYPT_HASH =
   'scrypt:c7d0a94cb1313aebf373d8c3fa96973d:51b412103a1ba3729e32804f3bd7d3a281075f731bc74992676803ccfe9d417045ef59e4bda7ed3b23ee07743b2e39e58e402aa74d5c4ef9c5da1714800bec36';
 
 function ensureOwnerAdminAccount(db: Database.Database): void {
   const existing = db
     .prepare(
-      'SELECT id, role, username, email FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? LIMIT 1'
+      'SELECT id, role, username, email FROM users WHERE LOWER(email) = ? OR LOWER(username) = ? OR phone_number = ? LIMIT 1'
     )
-    .get(OWNER_ADMIN_EMAIL, OWNER_ADMIN_USERNAME) as
+    .get(OWNER_ADMIN_EMAIL, OWNER_ADMIN_USERNAME, OWNER_ADMIN_PHONE) as
     | { id: number; role: string; username: string; email: string }
     | undefined;
 
   if (existing) {
-    // Ensure owner account keeps admin privileges, badge, active status, and configured hash
+    // Ensure owner account keeps admin privileges, phone, badge, active status, and configured hash
     db.prepare(`
       UPDATE users
-      SET username = ?, email = ?, password_hash = ?, role = 'admin', is_verified = 1, has_badge = 1, is_banned = 0
+      SET username = ?, email = ?, phone_number = ?, display_name = COALESCE(NULLIF(display_name, ''), 'Arnold Chirchir'), password_hash = ?, role = 'admin', is_verified = 1, has_badge = 1, is_banned = 0
       WHERE id = ?
-    `).run(OWNER_ADMIN_USERNAME, OWNER_ADMIN_EMAIL, OWNER_ADMIN_SCRYPT_HASH, existing.id);
+    `).run(
+      OWNER_ADMIN_USERNAME,
+      OWNER_ADMIN_EMAIL,
+      OWNER_ADMIN_PHONE,
+      OWNER_ADMIN_SCRYPT_HASH,
+      existing.id
+    );
     return;
   }
 
   db.prepare(`
-    INSERT INTO users (username, email, display_name, password_hash, bio, avatar_url, role, is_verified, has_badge, is_banned, theme_preference, created_at)
-    VALUES (?, ?, 'Arnold Chirchir', ?, 'Nanogram Administrator', '', 'admin', 1, 1, 0, 'dark', ?)
-  `).run(OWNER_ADMIN_USERNAME, OWNER_ADMIN_EMAIL, OWNER_ADMIN_SCRYPT_HASH, Date.now());
+    INSERT INTO users (username, email, phone_number, display_name, password_hash, bio, avatar_url, role, is_verified, has_badge, is_banned, theme_preference, created_at)
+    VALUES (?, ?, ?, 'Arnold Chirchir', ?, 'Nanogram Administrator', '', 'admin', 1, 1, 0, 'dark', ?)
+  `).run(
+    OWNER_ADMIN_USERNAME,
+    OWNER_ADMIN_EMAIL,
+    OWNER_ADMIN_PHONE,
+    OWNER_ADMIN_SCRYPT_HASH,
+    Date.now()
+  );
 }
 
 function seedInitialCommunity(db: Database.Database): void {
