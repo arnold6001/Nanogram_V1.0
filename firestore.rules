@@ -155,6 +155,63 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidStatusNote(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.username is string &&
+        data.username.size() >= 2 &&
+        data.username.size() <= 30 &&
+        data.username.matches('^[a-zA-Z0-9._\\-]+$') &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 60 &&
+        isSafeUrlString(data.avatarUrl) &&
+        data.mood is string &&
+        data.mood.size() <= 12 &&
+        data.text is string &&
+        data.text.size() >= 1 &&
+        data.text.size() <= 60 &&
+        isNonNegInt(data.expiresAtMs) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudDraft(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.mode in ['post', 'insight', 'chronicle'] &&
+        data.caption is string &&
+        data.caption.size() <= 600 &&
+        data.audience in ['public', 'close_friends'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCloudBookmark(data) {
+      return data.ownerUid is string &&
+        data.ownerUid.size() > 0 &&
+        data.ownerUid.size() <= 128 &&
+        data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.ownerUid == request.auth.uid &&
+        data.nanogramPostId is int &&
+        data.nanogramPostId > 0 &&
+        data.collectionName is string &&
+        data.collectionName.size() >= 1 &&
+        data.collectionName.size() <= 40 &&
+        data.caption is string &&
+        data.caption.size() <= 600 &&
+        isSafeUrlString(data.mediaUrl) &&
+        data.mediaKind in ['image', 'video'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // ---- Master Gate Helpers ----
     function ownsParentUserProfile(userId) {
       return isOwner(userId) &&
@@ -371,6 +428,134 @@ service cloud.firestore {
 
         allow delete: if isValidId(userId) && isValidId(chronicleId) && (isOwner(userId) || isAdmin());
       }
+
+      // ---- /users/{userId}/drafts/{draftId} ----
+      match /drafts/{draftId} {
+        allow get: if isValidId(userId) && isValidId(draftId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(draftId) &&
+          incoming().keys().hasAll(['ownerUid', 'mode', 'caption', 'audience', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerUid', 'mode', 'caption', 'audience', 'createdAt', 'updatedAt']) &&
+          isValidCloudDraft(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ownsParentUserProfile(userId);
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(draftId) &&
+          isValidCloudDraft(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'caption', 'audience', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(draftId) && (isOwner(userId) || isAdmin());
+      }
+
+      // ---- /users/{userId}/bookmarks/{bookmarkId} ----
+      match /bookmarks/{bookmarkId} {
+        allow get: if isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+        allow list: if isVerified() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+        allow create: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          incoming().keys().hasAll([
+            'ownerUid',
+            'nanogramPostId',
+            'collectionName',
+            'caption',
+            'mediaUrl',
+            'mediaKind',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'ownerUid',
+            'nanogramPostId',
+            'collectionName',
+            'caption',
+            'mediaUrl',
+            'mediaKind',
+            'createdAt',
+            'updatedAt'
+          ]) &&
+          isValidCloudBookmark(incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ownsParentUserProfile(userId);
+
+        allow update: if isVerified() &&
+          isValidId(userId) &&
+          isValidId(bookmarkId) &&
+          isValidCloudBookmark(incoming()) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().nanogramPostId == existing().nanogramPostId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (isOwner(userId) || isAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['collectionName', 'caption', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(bookmarkId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // ---- /status_notes/{noteId} (24h short mood notes, keyed by owner UID, no PII) ----
+    match /status_notes/{noteId} {
+      allow get: if isValidId(noteId) && isVerified();
+      allow list: if isVerified() && resource.data.expiresAtMs is int;
+
+      allow create: if isVerified() &&
+        isValidId(noteId) &&
+        isOwner(noteId) &&
+        incoming().keys().hasAll([
+          'ownerUid',
+          'username',
+          'displayName',
+          'avatarUrl',
+          'mood',
+          'text',
+          'expiresAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'ownerUid',
+          'username',
+          'displayName',
+          'avatarUrl',
+          'mood',
+          'text',
+          'expiresAtMs',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidStatusNote(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerified() &&
+        isValidId(noteId) &&
+        isValidStatusNote(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (isOwner(noteId) || isAdmin()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'avatarUrl',
+          'mood',
+          'text',
+          'expiresAtMs',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(noteId) && (isOwner(noteId) || isAdmin());
     }
 
     // ---- /sync_snapshots/{snapshotId} (Owner Admin only) ----

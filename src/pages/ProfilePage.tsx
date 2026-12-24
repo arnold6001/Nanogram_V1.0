@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Check, Clapperboard, Flag, Grid3X3, MessageCircle, Settings, ShieldOff, Tag, X } from 'lucide-react';
+import { Archive, Camera, Check, Clapperboard, Flag, Grid3X3, MessageCircle, Settings, ShieldOff, Star, Tag, Trash2, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
+import { UserListModal } from '../components/UserListModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { formatCount } from '../lib/format';
+import { formatCount, formatRelativeTime } from '../lib/format';
 import type { PostItem, UserProfile } from '../types';
 
 interface ProfilePageProps {
@@ -20,6 +21,18 @@ interface FollowRequest {
   user: { id: number; username: string; displayName: string; avatarUrl: string; hasBadge: boolean };
 }
 
+interface ArchiveChronicle {
+  id: number;
+  caption: string;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video';
+  audience: 'public' | 'close_friends';
+  createdAt: number;
+  isExpired: boolean;
+  reactionsCount: number;
+  commentsCount: number;
+}
+
 export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePageProps) {
   const { updateUser } = useAuth();
   const [profile, setProfile] = useState<UserProfile | null>(null);
@@ -28,7 +41,11 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   const [tagged, setTagged] = useState<PostItem[]>([]);
   const [taggedLoaded, setTaggedLoaded] = useState(false);
   const [taggedLoading, setTaggedLoading] = useState(false);
-  const [tab, setTab] = useState<'posts' | 'insights' | 'tagged'>('posts');
+  const [archiveItems, setArchiveItems] = useState<ArchiveChronicle[]>([]);
+  const [archiveLoaded, setArchiveLoaded] = useState(false);
+  const [archiveLoading, setArchiveLoading] = useState(false);
+  const [tab, setTab] = useState<'posts' | 'insights' | 'tagged' | 'archive'>('posts');
+  const [followListModal, setFollowListModal] = useState<'followers' | 'following' | null>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
@@ -54,6 +71,8 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
       setInsights(res.insights);
       setTagged([]);
       setTaggedLoaded(false);
+      setArchiveItems([]);
+      setArchiveLoaded(false);
       setEditName(res.profile.displayName);
       setEditBio(res.profile.bio);
       if (res.profile.isSelf) {
@@ -94,6 +113,38 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
       cancelled = true;
     };
   }, [tab, taggedLoaded, profile]);
+
+  useEffect(() => {
+    if (tab !== 'archive' || archiveLoaded || !profile?.isSelf) return;
+    let cancelled = false;
+    setArchiveLoading(true);
+    apiRequest<{ items: ArchiveChronicle[] }>('/api/chronicles/archive')
+      .then((res) => {
+        if (!cancelled) {
+          setArchiveItems(res.items);
+          setArchiveLoaded(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setArchiveItems([]);
+      })
+      .finally(() => {
+        if (!cancelled) setArchiveLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, archiveLoaded, profile]);
+
+  const deleteArchiveChronicle = async (id: number) => {
+    if (!window.confirm('Delete this Chronicle permanently?')) return;
+    try {
+      await apiRequest(`/api/chronicles/${id}`, { method: 'DELETE' });
+      setArchiveItems((prev) => prev.filter((item) => item.id !== id));
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
 
   const handleToggleNantag = async () => {
     if (!profile || profile.isSelf) return;
@@ -335,14 +386,22 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
               <span className="font-mono-num font-bold mr-1.5">{formatCount(profile.postsCount + profile.insightsCount)}</span>
               <span className="ng-muted">posts</span>
             </div>
-            <div>
+            <button
+              type="button"
+              onClick={() => setFollowListModal('followers')}
+              className="hover:opacity-75 transition-opacity"
+            >
               <span className="font-mono-num font-bold mr-1.5">{formatCount(profile.nantaggersCount)}</span>
               <span className="ng-muted">nantaggers</span>
-            </div>
-            <div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setFollowListModal('following')}
+              className="hover:opacity-75 transition-opacity"
+            >
               <span className="font-mono-num font-bold mr-1.5">{formatCount(profile.nantagCount)}</span>
               <span className="ng-muted">nantag</span>
-            </div>
+            </button>
           </div>
 
           <div className="space-y-0.5">
@@ -414,9 +473,73 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
             <Tag className="w-3.5 h-3.5" />
             Tagged
           </button>
+          {profile.isSelf && (
+            <button
+              type="button"
+              onClick={() => setTab('archive')}
+              className={`flex items-center gap-2 pt-3 text-xs font-semibold tracking-wide border-t-2 -mt-px transition-colors ${
+                tab === 'archive' ? 'border-current' : 'border-transparent ng-muted'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              Archive
+            </button>
+          )}
         </div>
 
-        {tab === 'tagged' && taggedLoading ? (
+        {tab === 'archive' ? (
+          archiveLoading ? (
+            <div className="py-16 text-center text-sm ng-muted">Loading Chronicle archive...</div>
+          ) : archiveItems.length === 0 ? (
+            <div className="py-16 text-center text-sm ng-muted">
+              Your past and active Chronicles will appear here.
+            </div>
+          ) : (
+            <div className="grid grid-cols-3 gap-1.5 sm:gap-2.5">
+              {archiveItems.map((item) => (
+                <div key={item.id} className="group relative aspect-[9/14] rounded-xl overflow-hidden bg-black/10 border ng-border">
+                  <MediaFrame
+                    src={item.mediaUrl}
+                    kind={item.mediaKind}
+                    alt={item.caption || 'Archived Chronicle'}
+                    controls={false}
+                  />
+                  <div className="absolute top-2 left-2 flex items-center gap-1">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold text-white ${
+                        item.isExpired ? 'bg-black/65' : 'bg-emerald-600/90'
+                      }`}
+                    >
+                      {item.isExpired ? 'Archived' : 'Live'}
+                    </span>
+                    {item.audience === 'close_friends' && (
+                      <span className="w-5 h-5 rounded-full bg-emerald-500/90 text-white flex items-center justify-center">
+                        <Star className="w-3 h-3 fill-white" />
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void deleteArchiveChronicle(item.id)}
+                    aria-label="Delete archived Chronicle"
+                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center opacity-90 hover:bg-rose-600 transition-colors"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                  <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white text-[10px] space-y-0.5">
+                    {item.caption && <p className="truncate font-medium">{item.caption}</p>}
+                    <div className="flex items-center justify-between text-white/75 font-mono-num">
+                      <span>{formatRelativeTime(item.createdAt)}</span>
+                      <span>
+                        {item.reactionsCount} ♥ · {item.commentsCount} 💬
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
+        ) : tab === 'tagged' && taggedLoading ? (
           <div className="py-16 text-center text-sm ng-muted">Loading tagged posts...</div>
         ) : activeItems.length === 0 ? (
           <div className="py-16 text-center text-sm ng-muted">
@@ -451,6 +574,21 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
           </div>
         )}
       </div>
+
+      {followListModal && (
+        <UserListModal
+          title={followListModal === 'followers' ? 'Nantaggers' : 'Nantag'}
+          endpoint={`/api/users/${encodeURIComponent(profile.username)}/${followListModal}`}
+          emptyText={
+            followListModal === 'followers'
+              ? 'No nantaggers yet.'
+              : 'Not nantagging anyone yet.'
+          }
+          onClose={() => setFollowListModal(null)}
+          onNavigateProfile={(uname) => onNavigate(`/profile/${encodeURIComponent(uname)}`)}
+          onFollowChanged={() => void loadProfile()}
+        />
+      )}
 
       {/* Edit Modal */}
       {editing && (

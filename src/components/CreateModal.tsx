@@ -1,6 +1,21 @@
-import { useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
-import { Clapperboard, Clock, ImagePlus, Tag, UploadCloud, X } from 'lucide-react';
+import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
+import { Clapperboard, Clock, FileText, ImagePlus, Tag, Trash2, UploadCloud, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
+import { useFirebase } from '../context/FirebaseContext';
+import {
+  deleteCloudDraft,
+  listCloudDrafts,
+  saveCloudDraft,
+  type CloudDraftRecord,
+} from '../lib/firebase';
+import {
+  addOfflineDraft,
+  getOfflineDrafts,
+  removeOfflineDraft,
+  subscribeOfflineQueue,
+  type OfflineDraftItem,
+} from '../lib/offlineCache';
 import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
 import {
   applyMentionSelection,
@@ -26,12 +41,19 @@ interface PendingTag {
 }
 
 export function CreateModal({ initialMode = 'post', onClose, onCreated }: CreateModalProps) {
+  const { user } = useAuth();
+  const { firebaseUser, refreshCounts } = useFirebase();
   const [mode, setMode] = useState<CreateMode>(initialMode);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [caption, setCaption] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [draftNotice, setDraftNotice] = useState('');
+  const [draftBusy, setDraftBusy] = useState(false);
+  const [showDrafts, setShowDrafts] = useState(false);
+  const [drafts, setDrafts] = useState<CloudDraftRecord[]>([]);
+  const [offlineDrafts, setOfflineDrafts] = useState<OfflineDraftItem[]>(() => getOfflineDrafts());
 
   // People tagging state (for posts & insights)
   const [tags, setTags] = useState<PendingTag[]>([]);
@@ -40,6 +62,77 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const [tagSearch, setTagSearch] = useState('');
 
   const mentionQuery = mode === 'chronicle' ? null : getActiveMentionQuery(caption);
+  const canUseCloudDrafts = Boolean(firebaseUser?.emailVerified && user);
+  const totalDraftsCount = drafts.length + offlineDrafts.length;
+
+  useEffect(() => {
+    return subscribeOfflineQueue(() => setOfflineDrafts(getOfflineDrafts()));
+  }, []);
+
+  useEffect(() => {
+    if (!canUseCloudDrafts || !firebaseUser) {
+      setDrafts([]);
+      return;
+    }
+    let cancelled = false;
+    listCloudDrafts(firebaseUser.uid)
+      .then((rows) => {
+        if (!cancelled) setDrafts(rows);
+      })
+      .catch(() => {
+        // ignore if rules/network unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canUseCloudDrafts, firebaseUser]);
+
+  const handleSaveDraft = async () => {
+    if (!caption.trim()) {
+      setError('Write a caption first to save a draft.');
+      return;
+    }
+    setDraftBusy(true);
+    setError('');
+    setDraftNotice('');
+    try {
+      const online = typeof navigator === 'undefined' ? true : navigator.onLine;
+      if (online && user && canUseCloudDrafts) {
+        const saved = await saveCloudDraft(user, { mode, caption });
+        setDrafts((prev) => [saved, ...prev.filter((d) => d.id !== saved.id)]);
+        setDraftNotice('Draft saved to Cloud Firestore.');
+        void refreshCounts();
+      } else {
+        const local = addOfflineDraft({ mode, caption });
+        setOfflineDrafts((prev) => [local, ...prev.filter((d) => d.id !== local.id)]);
+        setDraftNotice('Saved offline on this device — ready when you reconnect.');
+      }
+    } catch {
+      const local = addOfflineDraft({ mode, caption });
+      setOfflineDrafts((prev) => [local, ...prev.filter((d) => d.id !== local.id)]);
+      setDraftNotice('Saved offline on this device — will sync when online.');
+    } finally {
+      setDraftBusy(false);
+    }
+  };
+
+  const handleDeleteDraft = async (draftId: string, isOffline = false) => {
+    setDraftBusy(true);
+    try {
+      if (isOffline) {
+        removeOfflineDraft(draftId);
+        setOfflineDrafts((prev) => prev.filter((d) => d.id !== draftId));
+      } else {
+        await deleteCloudDraft(draftId);
+        setDrafts((prev) => prev.filter((d) => d.id !== draftId));
+        void refreshCounts();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete draft.');
+    } finally {
+      setDraftBusy(false);
+    }
+  };
 
   const resetMedia = () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -246,11 +339,98 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           })}
         </div>
 
-        <p className="text-xs ng-muted">
-          {mode === 'post' && 'Photos or videos published to the main feed. Tap the image to tag people or type @ to mention.'}
-          {mode === 'chronicle' && 'Pick a photo or video to open the full Chronicle editor with filters, text, drawing, stickers, polls, and music.'}
-          {mode === 'insight' && 'Full-height vertical video or visual clip featured in the Insights tab.'}
-        </p>
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-xs ng-muted">
+            {mode === 'post' && 'Photos or videos published to the main feed. Tap the image to tag people or type @ to mention.'}
+            {mode === 'chronicle' && 'Pick a photo or video to open the full Chronicle editor with filters, text, drawing, stickers, polls, and music.'}
+            {mode === 'insight' && 'Full-height vertical video or visual clip featured in the Insights tab.'}
+          </p>
+          <button
+            type="button"
+            onClick={() => setShowDrafts((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border ng-border ng-surface-alt text-[11px] font-semibold shrink-0 hover:opacity-85"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Drafts ({totalDraftsCount})</span>
+          </button>
+        </div>
+
+        {showDrafts && (
+          <div className="p-3 rounded-xl border ng-border ng-surface-alt space-y-2 max-h-48 overflow-y-auto">
+            {totalDraftsCount === 0 ? (
+              <p className="text-xs ng-muted text-center py-2">
+                No saved drafts yet. Drafts save offline too when mobile data is off.
+              </p>
+            ) : (
+              <>
+                {offlineDrafts.map((draft) => (
+                  <div
+                    key={draft.id}
+                    className="flex items-start justify-between gap-2 p-2.5 rounded-lg ng-surface border ng-border"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode(draft.mode);
+                        setCaption(draft.caption);
+                        setShowDrafts(false);
+                        setDraftNotice('Loaded offline draft.');
+                      }}
+                      className="text-left flex-1 min-w-0"
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wide ng-muted">
+                        {draft.mode} · Saved on device
+                      </div>
+                      <div className="text-xs truncate">{draft.caption || '(empty caption)'}</div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={draftBusy}
+                      onClick={() => void handleDeleteDraft(draft.id, true)}
+                      aria-label="Delete offline draft"
+                      className="p-1.5 rounded-lg ng-muted hover:opacity-100 shrink-0"
+                      style={{ color: 'var(--ng-danger)' }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+                {drafts.map((draft) => (
+                  <div
+                    key={draft.id}
+                    className="flex items-start justify-between gap-2 p-2.5 rounded-lg ng-surface border ng-border"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode(draft.mode);
+                        setCaption(draft.caption);
+                        setShowDrafts(false);
+                        setDraftNotice('Loaded cloud draft.');
+                      }}
+                      className="text-left flex-1 min-w-0"
+                    >
+                      <div className="text-[10px] font-semibold uppercase tracking-wide ng-muted">
+                        {draft.mode} · Cloud
+                      </div>
+                      <div className="text-xs truncate">{draft.caption || '(empty caption)'}</div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={draftBusy}
+                      onClick={() => void handleDeleteDraft(draft.id, false)}
+                      aria-label="Delete draft"
+                      className="p-1.5 rounded-lg ng-muted hover:opacity-100 shrink-0"
+                      style={{ color: 'var(--ng-danger)' }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {previewUrl ? (
@@ -424,27 +604,45 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             )}
           </div>
 
+          {draftNotice && (
+            <p className="text-xs px-3 py-2 rounded-lg" style={{ color: 'var(--ng-brand-blue)', backgroundColor: 'var(--ng-surface-alt)' }}>
+              {draftNotice}
+            </p>
+          )}
+
           {error && (
             <p className="text-xs px-3 py-2 rounded-lg" style={{ color: 'var(--ng-danger)', backgroundColor: 'var(--ng-danger-bg)' }}>
               {error}
             </p>
           )}
 
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2.5 rounded-xl text-sm font-semibold border ng-border min-h-[44px]"
+              disabled={draftBusy || !caption.trim()}
+              onClick={() => void handleSaveDraft()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold border ng-border ng-surface-alt disabled:opacity-45 min-h-[44px]"
             >
-              Cancel
+              <FileText className="w-3.5 h-3.5" />
+              <span>{draftBusy ? 'Saving...' : 'Save draft'}</span>
             </button>
-            <button
-              type="submit"
-              disabled={submitting || !file}
-              className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-45 min-h-[44px]"
-            >
-              {submitting ? 'Publishing...' : `Publish ${mode === 'post' ? 'Post' : 'Insight'}`}
-            </button>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2.5 rounded-xl text-sm font-semibold border ng-border min-h-[44px]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || !file}
+                className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-45 min-h-[44px]"
+              >
+                {submitting ? 'Publishing...' : `Publish ${mode === 'post' ? 'Post' : 'Insight'}`}
+              </button>
+            </div>
           </div>
         </form>
       </div>

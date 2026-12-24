@@ -457,6 +457,83 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
+// GET /api/users/:username/followers & /following
+function handleFollowList(kind: 'followers' | 'following', req: AuthedRequest, res: import('express').Response) {
+  const viewerId = req.user!.id;
+  const username = String(req.params.username || '').trim().toLowerCase();
+  const db = getDb();
+  const target = db
+    .prepare("SELECT id, is_private, is_banned, role FROM users WHERE LOWER(username) = ? LIMIT 1")
+    .get(username) as { id: number; is_private: number; is_banned: number; role: string } | undefined;
+
+  if (!target || target.role !== 'user' || target.is_banned === 1 || isBlocked(db, viewerId, target.id)) {
+    res.status(404).json({ error: 'Profile not found.' });
+    return;
+  }
+  if (!canViewAccount(db, viewerId, target.id)) {
+    res.json({ users: [] });
+    return;
+  }
+
+  const joinClause =
+    kind === 'followers'
+      ? 'JOIN nantags n ON n.follower_id = u.id WHERE n.following_id = ?'
+      : 'JOIN nantags n ON n.following_id = u.id WHERE n.follower_id = ?';
+
+  const rows = db
+    .prepare(
+      `
+      SELECT u.id, u.username, u.display_name, u.bio, u.avatar_url, u.has_badge, u.is_private,
+             (SELECT COUNT(*) FROM nantags vn WHERE vn.follower_id = ? AND vn.following_id = u.id) AS is_nantagged,
+             (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id) AS is_requested
+      FROM users u
+      ${joinClause}
+        AND u.is_banned = 0 AND u.role = 'user'
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+          WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+             OR (b.blocker_id = u.id AND b.blocked_id = ?)
+        )
+      ORDER BY n.created_at DESC
+      LIMIT 120
+      `
+    )
+    .all(viewerId, viewerId, target.id, viewerId, viewerId) as Array<{
+      id: number;
+      username: string;
+      display_name: string;
+      bio: string;
+      avatar_url: string;
+      has_badge: number;
+      is_private: number;
+      is_nantagged: number;
+      is_requested: number;
+    }>;
+
+  res.json({
+    users: rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      bio: r.bio,
+      avatarUrl: r.avatar_url,
+      hasBadge: r.has_badge === 1,
+      isPrivate: r.is_private === 1,
+      isNantagged: r.is_nantagged === 1,
+      followStatus: r.is_nantagged === 1 ? 'following' : r.is_requested === 1 ? 'pending' : 'none',
+      isSelf: r.id === viewerId,
+    })),
+  });
+}
+
+router.get('/users/:username/followers', requireAuth, (req: AuthedRequest, res) => {
+  handleFollowList('followers', req, res);
+});
+
+router.get('/users/:username/following', requireAuth, (req: AuthedRequest, res) => {
+  handleFollowList('following', req, res);
+});
+
 // GET /api/users/:username/tagged
 router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => {
   const viewerId = req.user!.id;
@@ -1232,6 +1309,7 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       postId: r.post_id,
       body: r.body,
       createdAt: r.created_at,
+      canDelete: r.user_id === req.user!.id || post.user_id === req.user!.id,
       author: {
         id: r.user_id,
         username: r.username,
@@ -1241,6 +1319,98 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       },
     })),
   });
+});
+
+// GET /api/posts/:id/likes (list members who liked this post)
+router.get('/posts/:id/likes', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid post ID.' });
+    return;
+  }
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const post = db.prepare('SELECT user_id FROM posts WHERE id = ?').get(postId) as { user_id: number } | undefined;
+  if (!post || !canViewAccount(db, viewerId, post.user_id)) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+  const rows = db
+    .prepare(
+      `
+      SELECT u.id, u.username, u.display_name, u.bio, u.avatar_url, u.has_badge, u.is_private,
+             (SELECT COUNT(*) FROM nantags vn WHERE vn.follower_id = ? AND vn.following_id = u.id) AS is_nantagged,
+             (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = u.id) AS is_requested
+      FROM likes l
+      JOIN users u ON u.id = l.user_id
+      WHERE l.post_id = ? AND u.is_banned = 0 AND u.role = 'user'
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+          WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+             OR (b.blocker_id = u.id AND b.blocked_id = ?)
+        )
+      ORDER BY l.created_at DESC
+      LIMIT 120
+      `
+    )
+    .all(viewerId, viewerId, postId, viewerId, viewerId) as Array<{
+      id: number;
+      username: string;
+      display_name: string;
+      bio: string;
+      avatar_url: string;
+      has_badge: number;
+      is_private: number;
+      is_nantagged: number;
+      is_requested: number;
+    }>;
+
+  res.json({
+    users: rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      bio: r.bio,
+      avatarUrl: r.avatar_url,
+      hasBadge: r.has_badge === 1,
+      isPrivate: r.is_private === 1,
+      isNantagged: r.is_nantagged === 1,
+      followStatus: r.is_nantagged === 1 ? 'following' : r.is_requested === 1 ? 'pending' : 'none',
+      isSelf: r.id === viewerId,
+    })),
+  });
+});
+
+// DELETE /api/posts/:id/comments/:commentId (comment author or post owner)
+router.delete('/posts/:id/comments/:commentId', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const commentId = Number(req.params.commentId);
+  if (!Number.isInteger(postId) || postId <= 0 || !Number.isInteger(commentId) || commentId <= 0) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT c.id, c.user_id AS comment_author_id, p.user_id AS post_owner_id
+       FROM comments c
+       JOIN posts p ON p.id = c.post_id
+       WHERE c.id = ? AND c.post_id = ?`
+    )
+    .get(commentId, postId) as
+    | { id: number; comment_author_id: number; post_owner_id: number }
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Comment not found.' });
+    return;
+  }
+  if (row.comment_author_id !== req.user!.id && row.post_owner_id !== req.user!.id) {
+    res.status(403).json({ error: 'You cannot delete this comment.' });
+    return;
+  }
+  db.prepare('DELETE FROM comments WHERE id = ?').run(commentId);
+  const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ?').get(postId) as { cnt: number };
+  res.json({ ok: true, commentsCount: cnt.cnt });
 });
 
 // POST /api/posts/:id/comments
@@ -1294,6 +1464,7 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       postId,
       body: parsed.data.body,
       createdAt: now,
+      canDelete: true,
       author: {
         id: req.user!.id,
         username: req.user!.username,
@@ -1370,6 +1541,93 @@ function getChronicleReactionSummary(chronicleId: number, viewerId: number) {
     reactionBreakdown: breakdownRows.map((r) => ({ emoji: r.emoji, count: r.cnt })),
   };
 }
+
+// GET /api/chronicles/archive (Owner-only list of all own active & expired Chronicles)
+router.get('/chronicles/archive', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const now = Date.now();
+  const rows = db
+    .prepare(
+      `
+      SELECT c.id, c.caption, c.media_url, c.media_kind, c.audio_url, c.audio_title, c.audio_artist,
+             c.editor_meta, c.audience, c.expires_at, c.created_at,
+             (SELECT COUNT(*) FROM chronicle_reactions cr WHERE cr.chronicle_id = c.id) AS reactions_count,
+             (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count
+      FROM chronicles c
+      WHERE c.user_id = ?
+      ORDER BY c.created_at DESC
+      LIMIT 80
+      `
+    )
+    .all(viewerId) as Array<{
+      id: number;
+      caption: string;
+      media_url: string;
+      media_kind: 'image' | 'video';
+      audio_url: string;
+      audio_title: string;
+      audio_artist: string;
+      editor_meta: string;
+      audience: 'public' | 'close_friends';
+      expires_at: number;
+      created_at: number;
+      reactions_count: number;
+      comments_count: number;
+    }>;
+
+  res.json({
+    items: rows.map((r) => {
+      let editorMeta: unknown = null;
+      if (r.editor_meta) {
+        try {
+          editorMeta = JSON.parse(r.editor_meta);
+        } catch {
+          editorMeta = null;
+        }
+      }
+      return {
+        id: r.id,
+        caption: r.caption,
+        mediaUrl: r.media_url,
+        mediaKind: r.media_kind,
+        audioUrl: r.audio_url || '',
+        audioTitle: r.audio_title || '',
+        audioArtist: r.audio_artist || '',
+        editorMeta,
+        audience: r.audience === 'close_friends' ? 'close_friends' : 'public',
+        expiresAt: r.expires_at,
+        createdAt: r.created_at,
+        isExpired: r.expires_at <= now,
+        reactionsCount: r.reactions_count,
+        commentsCount: r.comments_count,
+      };
+    }),
+  });
+});
+
+// DELETE /api/chronicles/:id (Owner-only)
+router.delete('/chronicles/:id', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+  const db = getDb();
+  const row = db.prepare('SELECT id, user_id FROM chronicles WHERE id = ?').get(chronicleId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Chronicle not found.' });
+    return;
+  }
+  if (row.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'You can only delete your own Chronicles.' });
+    return;
+  }
+  db.prepare('DELETE FROM chronicles WHERE id = ?').run(chronicleId);
+  res.json({ ok: true });
+});
 
 // GET /api/chronicles (Only active 24h Chronicles grouped by user)
 router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {

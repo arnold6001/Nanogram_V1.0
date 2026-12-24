@@ -80,7 +80,18 @@ function getFirebaseProjectId(): string {
     cachedFirebaseProjectId = envId;
     return envId;
   }
-  cachedFirebaseProjectId = 'nanogram-98a71';
+  try {
+    const fbCfg = JSON.parse(
+      fs.readFileSync(path.join(ROOT_DIR, 'firebase-applet-config.json'), 'utf8')
+    ) as { projectId?: string };
+    if (fbCfg.projectId) {
+      cachedFirebaseProjectId = fbCfg.projectId;
+      return fbCfg.projectId;
+    }
+  } catch {
+    // fall through to provisioned default
+  }
+  cachedFirebaseProjectId = 'poised-moonlight-w3zd3';
   return cachedFirebaseProjectId;
 }
 

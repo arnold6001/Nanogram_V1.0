@@ -16,40 +16,54 @@ import {
 import { getDatabase, type Database } from 'firebase/database';
 import {
   collection,
+  deleteDoc,
   doc,
   getCountFromServer,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
+  initializeFirestore,
   limit,
+  onSnapshot,
   orderBy,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
   where,
+  type Firestore,
+  type Unsubscribe,
 } from 'firebase/firestore';
+import appletFirebaseConfig from '../../firebase-applet-config.json';
 import { apiRequest } from './api';
 import type { AuthUser, ChronicleGroup, PostItem } from '../types';
 
-// ---- Unified Nanogram Firebase Project (nanogram-98a71) ----
+// ---- Provisioned AI Studio Firebase Project & Named Firestore DB ----
 export const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || 'AIzaSyCNpm0gA6WgEFTQABX29LUNAQFG8TooEsw',
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || 'nanogram-98a71.firebaseapp.com',
-  databaseURL:
-    import.meta.env.VITE_FIREBASE_DATABASE_URL ||
-    'https://nanogram-98a71-default-rtdb.firebaseio.com',
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || 'nanogram-98a71',
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || appletFirebaseConfig.apiKey,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || appletFirebaseConfig.authDomain,
+  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL || '',
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || appletFirebaseConfig.projectId,
   storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'nanogram-98a71.firebasestorage.app',
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '278477616831',
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || '1:278477616831:web:14617f0205a07a1b98b80a',
-  measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || 'G-SEDTGCJY94',
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || appletFirebaseConfig.storageBucket,
+  messagingSenderId:
+    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || appletFirebaseConfig.messagingSenderId,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID || appletFirebaseConfig.appId,
+  measurementId:
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || appletFirebaseConfig.measurementId || '',
 };
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIRESTORE_DATABASE_ID =
+  import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
+  appletFirebaseConfig.firestoreDatabaseId ||
+  '(default)';
+
 let app: FirebaseApp;
-let database: Database;
+let database: Database | null = null;
 
 export function getFirebaseApp(): FirebaseApp {
   app ??= getApps()[0] ?? initializeApp(firebaseConfig);
@@ -73,11 +87,29 @@ function createAuth(appInstance: FirebaseApp): Auth {
 }
 
 export const auth: Auth = createAuth(primaryApp);
-const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || '(default)';
-export const db =
-  firestoreDatabaseId === '(default)'
-    ? getFirestore(primaryApp)
-    : getFirestore(primaryApp, firestoreDatabaseId);
+
+function createFirestoreDb(appInstance: FirebaseApp): Firestore {
+  const targetDb = FIRESTORE_DATABASE_ID === '(default)' ? undefined : FIRESTORE_DATABASE_ID;
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        appInstance,
+        {
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        targetDb
+      );
+    } catch {
+      // Fallback when IndexedDB is unavailable or already initialized
+    }
+  }
+  return targetDb ? getFirestore(appInstance, targetDb) : getFirestore(appInstance);
+}
+
+export const db: Firestore = createFirestoreDb(primaryApp);
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('email');
 googleProvider.addScope('profile');
@@ -120,13 +152,14 @@ export function formatGoogleAuthError(err: unknown): string {
     msg.includes('does not exist') ||
     msg.includes('NOT_FOUND')
   ) {
-    return 'Cloud Firestore is not created yet for this Firebase project. Create the default database in Firebase Console and try again.';
+    return `Cloud Firestore database (${FIRESTORE_DATABASE_ID}) is not reachable right now. Verify the project is online and try again.`;
   }
   return msg;
 }
 
-export function getFirebaseDatabase(): Database {
-  database ??= getDatabase(primaryApp);
+export function getFirebaseDatabase(): Database | null {
+  if (!firebaseConfig.databaseURL) return null;
+  database ??= getDatabase(primaryApp, firebaseConfig.databaseURL);
   return database;
 }
 
@@ -166,6 +199,10 @@ export const FIREBASE_LIMITS = {
   audioTitle: 80,
   audioArtist: 60,
   snapshotLabel: 100,
+  noteMood: 12,
+  noteText: 60,
+  draftCaption: 600,
+  collectionName: 40,
 } as const;
 
 export enum OperationType {
@@ -220,6 +257,34 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export async function checkFirestoreHealth(): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  const start = performance.now();
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return {
+      ok: true,
+      latencyMs: Math.round(performance.now() - start),
+      message: `Connected to ${FIREBASE_PROJECT_ID} (${FIRESTORE_DATABASE_ID}).`,
+    };
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const message = error instanceof Error ? error.message : String(error);
+    // permission-denied means the Firestore server responded cleanly under default-deny rules
+    if (code === 'permission-denied' || message.toLowerCase().includes('permission')) {
+      return {
+        ok: true,
+        latencyMs: Math.round(performance.now() - start),
+        message: `Connected to ${FIREBASE_PROJECT_ID} (${FIRESTORE_DATABASE_ID}).`,
+      };
+    }
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - start),
+      message: `Unable to reach Cloud Firestore (${FIRESTORE_DATABASE_ID}): ${message}`,
+    };
+  }
+}
+
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -233,12 +298,15 @@ async function testConnection() {
       message.includes('does not exist')
     ) {
       console.warn(
-        `Cloud Firestore (${firebaseConfig.projectId}/${firestoreDatabaseId}) is not reachable yet. Enable Cloud Firestore in the Firebase Console and publish firestore.rules.`
+        `Cloud Firestore (${FIREBASE_PROJECT_ID}/${FIRESTORE_DATABASE_ID}) is not reachable yet. Check network connectivity and published firestore.rules.`
       );
     }
   }
 }
-// Firebase Firestore startup probe disabled — Nanogram runs on its built-in SQLite database.
+
+if (typeof window !== 'undefined') {
+  void testConnection();
+}
 
 function clampString(value: string | null | undefined, maxLength: number): string {
   return String(value ?? '').trim().slice(0, maxLength);
@@ -266,44 +334,24 @@ function safeUsername(raw: string | null | undefined): string {
   return cleaned.length >= 2 ? cleaned : 'user';
 }
 
-export interface CloudSyncSummary {
-  postsCount: number;
-  chroniclesCount: number;
-  syncedAt: number;
-}
-
-export async function fetchSyncedCounts(uid: string): Promise<{ postsCount: number; chroniclesCount: number }> {
-  const postsPath = `users/${uid}/posts`;
-  const chroniclesPath = `users/${uid}/chronicles`;
-  try {
-    const [postsAgg, chroniclesAgg] = await Promise.all([
-      getCountFromServer(query(collection(db, postsPath), where('ownerUid', '==', uid))),
-      getCountFromServer(query(collection(db, chroniclesPath), where('ownerUid', '==', uid))),
-    ]);
-    return {
-      postsCount: postsAgg.data().count,
-      chroniclesCount: chroniclesAgg.data().count,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, postsPath);
-  }
-}
-
-export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSyncSummary> {
+function requireVerifiedFirebaseUser() {
   const firebaseUser = auth.currentUser;
   if (!firebaseUser) {
-    throw new Error('Connect Google first to sync with Cloud Firestore.');
+    throw new Error('Connect Google first to use Cloud Firestore.');
   }
   if (!firebaseUser.emailVerified) {
-    throw new Error('Your Google email must be verified before syncing to Cloud Firestore.');
+    throw new Error('Your Google email must be verified before writing to Cloud Firestore.');
   }
+  return firebaseUser;
+}
 
+async function ensureUserProfileDoc(user: AuthUser): Promise<string> {
+  const firebaseUser = requireVerifiedFirebaseUser();
   const uid = firebaseUser.uid;
   const profilePath = `users/${uid}`;
-  const privatePath = `users/${uid}/private/contact`;
+  const profileRef = doc(db, 'users', uid);
 
   try {
-    const profileRef = doc(db, 'users', uid);
     const existingProfile = await getDoc(profileRef);
     const profileBase = {
       displayName: clampString(user.displayName, FIREBASE_LIMITS.displayName) || safeUsername(user.username),
@@ -311,13 +359,7 @@ export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSync
       avatarUrl: safeFirestoreUrl(user.avatarUrl),
       themePreference: user.themePreference === 'light' ? 'light' : 'dark',
     };
-
-    if (existingProfile.exists()) {
-      await updateDoc(profileRef, {
-        ...profileBase,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
+    if (!existingProfile.exists()) {
       await setDoc(profileRef, {
         ownerUid: uid,
         nanogramUserId: Math.max(1, Number(user.id) || 1),
@@ -326,10 +368,58 @@ export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSync
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } else {
+      await updateDoc(profileRef, {
+        ...profileBase,
+        updatedAt: serverTimestamp(),
+      });
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, profilePath);
   }
+  return uid;
+}
+
+export interface CloudSyncSummary {
+  postsCount: number;
+  chroniclesCount: number;
+  draftsCount: number;
+  bookmarksCount: number;
+  syncedAt: number;
+}
+
+export async function fetchSyncedCounts(uid: string): Promise<{
+  postsCount: number;
+  chroniclesCount: number;
+  draftsCount: number;
+  bookmarksCount: number;
+}> {
+  const postsPath = `users/${uid}/posts`;
+  const chroniclesPath = `users/${uid}/chronicles`;
+  const draftsPath = `users/${uid}/drafts`;
+  const bookmarksPath = `users/${uid}/bookmarks`;
+  try {
+    const [postsAgg, chroniclesAgg, draftsAgg, bookmarksAgg] = await Promise.all([
+      getCountFromServer(query(collection(db, postsPath), where('ownerUid', '==', uid))),
+      getCountFromServer(query(collection(db, chroniclesPath), where('ownerUid', '==', uid))),
+      getCountFromServer(query(collection(db, draftsPath), where('ownerUid', '==', uid))),
+      getCountFromServer(query(collection(db, bookmarksPath), where('ownerUid', '==', uid))),
+    ]);
+    return {
+      postsCount: postsAgg.data().count,
+      chroniclesCount: chroniclesAgg.data().count,
+      draftsCount: draftsAgg.data().count,
+      bookmarksCount: bookmarksAgg.data().count,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, postsPath);
+  }
+}
+
+export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSyncSummary> {
+  const firebaseUser = requireVerifiedFirebaseUser();
+  const uid = await ensureUserProfileDoc(user);
+  const privatePath = `users/${uid}/private/contact`;
 
   try {
     const contactRef = doc(db, 'users', uid, 'private', 'contact');
@@ -358,6 +448,7 @@ export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSync
 
   let syncedPosts = 0;
   let syncedChronicles = 0;
+  let syncedBookmarks = 0;
 
   try {
     const profileRes = await apiRequest<{ posts: PostItem[]; insights: PostItem[] }>(
@@ -452,13 +543,370 @@ export async function syncUserDataToFirestore(user: AuthUser): Promise<CloudSync
     if (err instanceof Error && err.message.startsWith('{')) throw err;
   }
 
+  try {
+    const savedRes = await apiRequest<{ posts: PostItem[] }>('/api/saved-posts');
+    const savedItems = (savedRes.posts || []).slice(0, 30);
+    for (const item of savedItems) {
+      const docId = `bm_${item.id}`;
+      const bmPath = `users/${uid}/bookmarks/${docId}`;
+      const bmRef = doc(db, 'users', uid, 'bookmarks', docId);
+      try {
+        const snap = await getDoc(bmRef);
+        if (!snap.exists()) {
+          await setDoc(bmRef, {
+            ownerUid: uid,
+            nanogramPostId: Math.max(1, Number(item.id) || 1),
+            collectionName: 'Saved',
+            caption: clampString(item.caption, FIREBASE_LIMITS.postCaption),
+            mediaUrl: safeFirestoreUrl(item.mediaUrl),
+            mediaKind: item.mediaKind === 'video' ? 'video' : 'image',
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        syncedBookmarks += 1;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, bmPath);
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('{')) throw err;
+  }
+
+  let draftsCount = 0;
+  try {
+    const draftsAgg = await getCountFromServer(
+      query(collection(db, `users/${uid}/drafts`), where('ownerUid', '==', uid))
+    );
+    draftsCount = draftsAgg.data().count;
+  } catch {
+    draftsCount = 0;
+  }
+
   return {
     postsCount: syncedPosts,
     chroniclesCount: syncedChronicles,
+    draftsCount,
+    bookmarksCount: syncedBookmarks,
     syncedAt: Date.now(),
   };
 }
 
+// ---- 24-Hour Status Notes (Cloud Firestore) ----
+export interface CloudStatusNote {
+  id: string;
+  ownerUid: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  mood: string;
+  text: string;
+  expiresAtMs: number;
+  updatedAtMs: number;
+}
+
+export function listenToStatusNotes(
+  onNotes: (notes: CloudStatusNote[]) => void,
+  onError?: (message: string) => void
+): Unsubscribe {
+  const path = 'status_notes';
+  const now = Date.now();
+  const q = query(
+    collection(db, path),
+    where('expiresAtMs', '>', now),
+    orderBy('expiresAtMs', 'desc'),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const currentNow = Date.now();
+      const notes = snapshot.docs
+        .map((d) => {
+          const data = d.data();
+          return {
+            id: d.id,
+            ownerUid: String(data.ownerUid || d.id),
+            username: String(data.username || 'member'),
+            displayName: String(data.displayName || 'Member'),
+            avatarUrl: String(data.avatarUrl || ''),
+            mood: String(data.mood || ''),
+            text: String(data.text || ''),
+            expiresAtMs: Number(data.expiresAtMs) || 0,
+            updatedAtMs: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
+          };
+        })
+        .filter((n) => n.expiresAtMs > currentNow);
+      onNotes(notes);
+    },
+    (error) => {
+      const msg = error instanceof Error ? error.message : String(error);
+      onError?.(msg);
+      console.error('Firestore status_notes listener error:', msg);
+    }
+  );
+}
+
+export async function saveMyStatusNote(
+  user: AuthUser,
+  input: { mood: string; text: string }
+): Promise<CloudStatusNote> {
+  const firebaseUser = requireVerifiedFirebaseUser();
+  const uid = firebaseUser.uid;
+  const notePath = `status_notes/${uid}`;
+  const noteRef = doc(db, 'status_notes', uid);
+  const text = clampString(input.text, FIREBASE_LIMITS.noteText);
+  if (!text) {
+    throw new Error('Write a short note before sharing.');
+  }
+  const mood = clampString(input.mood, FIREBASE_LIMITS.noteMood);
+  const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
+  const displayName = clampString(user.displayName, FIREBASE_LIMITS.displayName) || safeUsername(user.username);
+  const avatarUrl = safeFirestoreUrl(user.avatarUrl);
+  const username = safeUsername(user.username);
+
+  try {
+    const existing = await getDoc(noteRef);
+    if (existing.exists()) {
+      await updateDoc(noteRef, {
+        displayName,
+        avatarUrl,
+        mood,
+        text,
+        expiresAtMs,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(noteRef, {
+        ownerUid: uid,
+        username,
+        displayName,
+        avatarUrl,
+        mood,
+        text,
+        expiresAtMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      id: uid,
+      ownerUid: uid,
+      username,
+      displayName,
+      avatarUrl,
+      mood,
+      text,
+      expiresAtMs,
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, notePath);
+  }
+}
+
+export async function deleteMyStatusNote(): Promise<void> {
+  const firebaseUser = requireVerifiedFirebaseUser();
+  const uid = firebaseUser.uid;
+  const notePath = `status_notes/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'status_notes', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, notePath);
+  }
+}
+
+// ---- Cross-Device Cloud Drafts ----
+export interface CloudDraftRecord {
+  id: string;
+  mode: 'post' | 'insight' | 'chronicle';
+  caption: string;
+  audience: 'public' | 'close_friends';
+  updatedAtMs: number;
+}
+
+export async function listCloudDrafts(uid: string): Promise<CloudDraftRecord[]> {
+  const path = `users/${uid}/drafts`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerUid', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        mode:
+          data.mode === 'insight' || data.mode === 'chronicle' ? data.mode : 'post',
+        caption: String(data.caption || ''),
+        audience: data.audience === 'close_friends' ? 'close_friends' : 'public',
+        updatedAtMs: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudDraft(
+  user: AuthUser,
+  input: {
+    id?: string;
+    mode: 'post' | 'insight' | 'chronicle';
+    caption: string;
+    audience?: 'public' | 'close_friends';
+  }
+): Promise<CloudDraftRecord> {
+  const uid = await ensureUserProfileDoc(user);
+  const draftId = input.id && /^[a-zA-Z0-9_-]{1,128}$/.test(input.id) ? input.id : `dr_${Date.now()}`;
+  const draftPath = `users/${uid}/drafts/${draftId}`;
+  const draftRef = doc(db, 'users', uid, 'drafts', draftId);
+  const caption = clampString(input.caption, FIREBASE_LIMITS.draftCaption);
+  const audience = input.audience === 'close_friends' ? 'close_friends' : 'public';
+
+  try {
+    const snap = await getDoc(draftRef);
+    if (snap.exists()) {
+      await updateDoc(draftRef, {
+        mode: input.mode,
+        caption,
+        audience,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(draftRef, {
+        ownerUid: uid,
+        mode: input.mode,
+        caption,
+        audience,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      id: draftId,
+      mode: input.mode,
+      caption,
+      audience,
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, draftPath);
+  }
+}
+
+export async function deleteCloudDraft(draftId: string): Promise<void> {
+  const firebaseUser = requireVerifiedFirebaseUser();
+  const uid = firebaseUser.uid;
+  const draftPath = `users/${uid}/drafts/${draftId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'drafts', draftId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, draftPath);
+  }
+}
+
+// ---- Cloud Collections / Bookmarks ----
+export interface CloudBookmarkRecord {
+  id: string;
+  nanogramPostId: number;
+  collectionName: string;
+  caption: string;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video';
+  updatedAtMs: number;
+}
+
+export async function listCloudBookmarks(uid: string): Promise<CloudBookmarkRecord[]> {
+  const path = `users/${uid}/bookmarks`;
+  try {
+    const q = query(
+      collection(db, path),
+      where('ownerUid', '==', uid),
+      orderBy('updatedAt', 'desc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        nanogramPostId: Number(data.nanogramPostId) || 0,
+        collectionName: String(data.collectionName || 'Saved'),
+        caption: String(data.caption || ''),
+        mediaUrl: String(data.mediaUrl || ''),
+        mediaKind: data.mediaKind === 'video' ? 'video' : 'image',
+        updatedAtMs: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudBookmark(
+  user: AuthUser,
+  post: PostItem,
+  collectionName: string
+): Promise<CloudBookmarkRecord> {
+  const uid = await ensureUserProfileDoc(user);
+  const docId = `bm_${post.id}`;
+  const bmPath = `users/${uid}/bookmarks/${docId}`;
+  const bmRef = doc(db, 'users', uid, 'bookmarks', docId);
+  const safeCollection = clampString(collectionName, FIREBASE_LIMITS.collectionName) || 'Saved';
+  const safeCaption = clampString(post.caption, FIREBASE_LIMITS.postCaption);
+  const safeMediaUrl = safeFirestoreUrl(post.mediaUrl);
+
+  try {
+    const snap = await getDoc(bmRef);
+    if (snap.exists()) {
+      await updateDoc(bmRef, {
+        collectionName: safeCollection,
+        caption: safeCaption,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(bmRef, {
+        ownerUid: uid,
+        nanogramPostId: Math.max(1, Number(post.id) || 1),
+        collectionName: safeCollection,
+        caption: safeCaption,
+        mediaUrl: safeMediaUrl,
+        mediaKind: post.mediaKind === 'video' ? 'video' : 'image',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    return {
+      id: docId,
+      nanogramPostId: post.id,
+      collectionName: safeCollection,
+      caption: safeCaption,
+      mediaUrl: safeMediaUrl,
+      mediaKind: post.mediaKind === 'video' ? 'video' : 'image',
+      updatedAtMs: Date.now(),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, bmPath);
+  }
+}
+
+export async function deleteCloudBookmark(postId: number): Promise<void> {
+  const firebaseUser = requireVerifiedFirebaseUser();
+  const uid = firebaseUser.uid;
+  const docId = `bm_${postId}`;
+  const bmPath = `users/${uid}/bookmarks/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'bookmarks', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, bmPath);
+  }
+}
+
+// ---- Admin Snapshots ----
 export interface CloudSnapshotRecord {
   id: string;
   label: string;
@@ -476,11 +924,7 @@ export async function saveAdminSnapshotToFirestore(stats: {
   chroniclesCount: number;
   messagesCount: number;
 }): Promise<CloudSnapshotRecord> {
-  const firebaseUser = auth.currentUser;
-  if (!firebaseUser || !firebaseUser.emailVerified) {
-    throw new Error('Sign in with your verified owner Google account first.');
-  }
-
+  const firebaseUser = requireVerifiedFirebaseUser();
   const snapshotId = `snap_${Date.now()}`;
   const snapshotPath = `sync_snapshots/${snapshotId}`;
   const label = clampString(stats.label, FIREBASE_LIMITS.snapshotLabel) || 'Manual cloud snapshot';

@@ -8,6 +8,7 @@ import { Avatar } from './Avatar';
 import { MediaFrame } from './MediaFrame';
 import { applyMentionSelection, getActiveMentionQuery, MentionDropdown, RichText } from './RichText';
 import { ShareModal } from './ShareModal';
+import { UserListModal } from './UserListModal';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface PostCardProps {
@@ -36,6 +37,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('spam');
   const [actionError, setActionError] = useState('');
   const [showTags, setShowTags] = useState(false);
+  const [likesOpen, setLikesOpen] = useState(false);
   const lastTapRef = useRef<number>(0);
 
   const isSelf = user?.id === post.author.id;
@@ -120,6 +122,19 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       // ignore
     } finally {
       setSubmittingComment(false);
+    }
+  };
+
+  const deleteComment = async (commentId: number) => {
+    try {
+      const res = await apiRequest<{ ok: boolean; commentsCount: number }>(
+        `/api/posts/${post.id}/comments/${commentId}`,
+        { method: 'DELETE' }
+      );
+      setComments((prev) => prev.filter((item) => item.id !== commentId));
+      onUpdate({ ...post, commentsCount: res.commentsCount });
+    } catch (err) {
+      setActionError((err as Error).message);
     }
   };
 
@@ -380,8 +395,15 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           </button>
         </div>
 
-        <div className="text-sm font-semibold font-mono-num">
-          {formatCount(post.likesCount)} {post.likesCount === 1 ? 'like' : 'likes'}
+        <div className="text-sm font-semibold font-mono-num flex items-center">
+          <button
+            type="button"
+            disabled={post.likesCount === 0}
+            onClick={() => setLikesOpen(true)}
+            className="hover:underline disabled:no-underline disabled:cursor-default"
+          >
+            {formatCount(post.likesCount)} {post.likesCount === 1 ? 'like' : 'likes'}
+          </button>
           {post.sharesCount > 0 && (
             <span className="ng-muted font-normal ml-2">
               · {formatCount(post.sharesCount)} {post.sharesCount === 1 ? 'share' : 'shares'}
@@ -435,6 +457,16 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
                       {formatRelativeTime(comment.createdAt)}
                     </div>
                   </div>
+                  {comment.canDelete && (
+                    <button
+                      type="button"
+                      onClick={() => void deleteComment(comment.id)}
+                      aria-label="Delete comment"
+                      className="p-1 ng-muted hover:opacity-100 shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))
             )}
@@ -478,6 +510,15 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           post={post}
           onClose={() => setShareOpen(false)}
           onShared={(newCount) => onUpdate({ ...post, sharesCount: newCount })}
+        />
+      )}
+      {likesOpen && (
+        <UserListModal
+          title="Likes"
+          endpoint={`/api/posts/${post.id}/likes`}
+          emptyText="No likes yet."
+          onClose={() => setLikesOpen(false)}
+          onNavigateProfile={(uname) => onNavigate(`/profile/${encodeURIComponent(uname)}`)}
         />
       )}
       {actionError && (

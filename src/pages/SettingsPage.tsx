@@ -6,6 +6,7 @@ import {
   Check,
   Cloud,
   Code2,
+  Download,
   GraduationCap,
   Info,
   KeyRound,
@@ -25,6 +26,12 @@ import { useAuth } from '../context/AuthContext';
 import { useFirebase } from '../context/FirebaseContext';
 import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
+import {
+  checkFirestoreHealth,
+  FIREBASE_PROJECT_ID,
+  FIRESTORE_DATABASE_ID,
+} from '../lib/firebase';
+import { isDataSaverEnabled, setDataSaverEnabled } from '../lib/offlineCache';
 import {
   disablePushNotifications,
   enablePushNotifications,
@@ -61,6 +68,14 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
   } = useFirebase();
   const { theme, setTheme } = useTheme();
   const [section, setSection] = useState<SettingsSection>('appearance');
+  const [checkingHealth, setCheckingHealth] = useState(false);
+  const [dataSaver, setDataSaver] = useState(() => isDataSaverEnabled());
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [healthResult, setHealthResult] = useState<{
+    ok: boolean;
+    latencyMs: number;
+    message: string;
+  } | null>(null);
 
   // Edit Profile state
   const [displayName, setDisplayName] = useState(user?.displayName || '');
@@ -470,6 +485,38 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
                   </div>
                 </button>
               </div>
+
+              <div className="p-4 rounded-2xl border ng-border ng-surface-alt flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Data-Saver & Offline Mode</div>
+                  <p className="text-xs ng-muted mt-0.5">
+                    Caches your feed, posts, and drafts locally so Nanogram opens even without Safaricom or Airtel mobile data.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={dataSaver}
+                  onClick={() => {
+                    const next = !dataSaver;
+                    setDataSaver(next);
+                    setDataSaverEnabled(next);
+                    setNotice(
+                      next
+                        ? 'Data-Saver mode enabled for low-bundle browsing.'
+                        : 'Data-Saver mode disabled.'
+                    );
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors shrink-0 min-h-[38px]"
+                  style={{
+                    backgroundColor: dataSaver ? 'var(--ng-brand-blue)' : 'var(--ng-surface)',
+                    color: dataSaver ? '#ffffff' : 'var(--ng-text)',
+                    borderColor: dataSaver ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                  }}
+                >
+                  {dataSaver ? 'On' : 'Off'}
+                </button>
+              </div>
             </div>
           )}
 
@@ -563,8 +610,45 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
               <div>
                 <h2 className="font-display text-lg font-bold">Cloud Sync (Firebase)</h2>
                 <p className="text-xs ng-muted mt-0.5">
-                  Mirror your Nanogram profile, posts, Insights, and Chronicles (including song details) to Cloud Firestore alongside your main account.
+                  Connected directly to Cloud Firestore for your profile, posts, Insights, Chronicles, 24h Status Notes, Cloud Drafts, and Bookmarks.
                 </p>
+              </div>
+
+              {/* Connected Database Info & Health Check */}
+              <div className="p-4 rounded-2xl border ng-border ng-surface-alt space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold">Firestore Database</div>
+                    <div className="text-[11px] ng-muted font-mono truncate mt-0.5">
+                      {FIREBASE_PROJECT_ID} · {FIRESTORE_DATABASE_ID}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={checkingHealth}
+                    onClick={() => {
+                      setCheckingHealth(true);
+                      void checkFirestoreHealth()
+                        .then((res) => setHealthResult(res))
+                        .finally(() => setCheckingHealth(false));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border ng-border ng-surface text-xs font-semibold min-h-[36px] disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
+                    <span>{checkingHealth ? 'Checking...' : 'Check connection'}</span>
+                  </button>
+                </div>
+
+                {healthResult && (
+                  <div
+                    className="text-xs px-3 py-2 rounded-xl border ng-border ng-surface"
+                    style={{
+                      color: healthResult.ok ? 'var(--ng-brand-blue)' : 'var(--ng-danger)',
+                    }}
+                  >
+                    {healthResult.message} ({healthResult.latencyMs}ms)
+                  </div>
+                )}
               </div>
 
               <div className="p-5 rounded-2xl border ng-border ng-surface-alt space-y-4">
@@ -625,17 +709,29 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
 
                 {firebaseUser && (
                   <div className="pt-4 border-t ng-border space-y-3">
-                    <div className="grid grid-cols-2 gap-3 text-xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                       <div className="ng-surface border ng-border rounded-xl p-3">
-                        <div className="ng-muted">Synced posts & insights</div>
+                        <div className="ng-muted">Posts & insights</div>
                         <div className="text-lg font-bold font-mono-num mt-0.5">
                           {syncSummary ? syncSummary.postsCount : 0}
                         </div>
                       </div>
                       <div className="ng-surface border ng-border rounded-xl p-3">
-                        <div className="ng-muted">Synced chronicles</div>
+                        <div className="ng-muted">Chronicles</div>
                         <div className="text-lg font-bold font-mono-num mt-0.5">
                           {syncSummary ? syncSummary.chroniclesCount : 0}
+                        </div>
+                      </div>
+                      <div className="ng-surface border ng-border rounded-xl p-3">
+                        <div className="ng-muted">Cloud drafts</div>
+                        <div className="text-lg font-bold font-mono-num mt-0.5">
+                          {syncSummary ? syncSummary.draftsCount : 0}
+                        </div>
+                      </div>
+                      <div className="ng-surface border ng-border rounded-xl p-3">
+                        <div className="ng-muted">Bookmarks</div>
+                        <div className="text-lg font-bold font-mono-num mt-0.5">
+                          {syncSummary ? syncSummary.bookmarksCount : 0}
                         </div>
                       </div>
                     </div>
@@ -666,7 +762,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
               </div>
 
               <p className="text-xs ng-muted leading-relaxed">
-                Your contact email and phone number are stored in an isolated private document readable only by you and the platform owner. Posts and Chronicles sync automatically when you create new content while connected.
+                Your contact email and phone number are stored in an isolated private document readable only by you and the platform owner. Posts, Chronicles, 24h Notes, Drafts, and Bookmarks sync directly to Cloud Firestore when connected.
               </p>
             </div>
           )}
@@ -791,6 +887,61 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
               >
                 {busy ? 'Saving...' : 'Update contact info'}
               </button>
+
+              <div className="pt-5 border-t ng-border space-y-3">
+                <div>
+                  <h3 className="text-sm font-bold">Personal Account Backup</h3>
+                  <p className="text-xs ng-muted mt-0.5">
+                    Download a permanent JSON copy of your profile, posts, Insights, and saved posts anytime.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={exportingBackup}
+                  onClick={() => {
+                    setExportingBackup(true);
+                    void Promise.all([
+                      apiRequest<{ posts: unknown[]; insights: unknown[] }>(
+                        `/api/users/${encodeURIComponent(user.username)}`
+                      ).catch(() => ({ posts: [], insights: [] })),
+                      apiRequest<{ posts: unknown[] }>('/api/saved-posts').catch(() => ({ posts: [] })),
+                    ])
+                      .then(([profileData, savedData]) => {
+                        const payload = {
+                          exportedAt: new Date().toISOString(),
+                          account: {
+                            id: user.id,
+                            username: user.username,
+                            displayName: user.displayName,
+                            email: user.email,
+                            phoneNumber: user.phoneNumber,
+                            bio: user.bio,
+                          },
+                          posts: profileData.posts || [],
+                          insights: profileData.insights || [],
+                          savedPosts: savedData.posts || [],
+                        };
+                        const blob = new Blob([JSON.stringify(payload, null, 2)], {
+                          type: 'application/json',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `nanogram-backup-${user.username}.json`;
+                        document.body.appendChild(a);
+                        a.click();
+                        a.remove();
+                        URL.revokeObjectURL(url);
+                        setNotice('Downloaded your personal Nanogram backup.');
+                      })
+                      .finally(() => setExportingBackup(false));
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold min-h-[42px] disabled:opacity-50"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{exportingBackup ? 'Preparing backup...' : 'Download my data (.json)'}</span>
+                </button>
+              </div>
             </form>
           )}
 

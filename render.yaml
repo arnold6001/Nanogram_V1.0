@@ -3,7 +3,7 @@ databases:
     databaseName: nanogram
     user: nanogram
     # Note: Render Free Postgres expires after 30 days (+14-day grace window).
-    # Switch plan to basic-256mb (or higher) before real users sign up for permanent storage & backups.
+    # Upgrade to a paid plan (e.g. basic-256mb or higher) before real users sign up for permanent storage.
     plan: free
 
 services:
@@ -19,49 +19,25 @@ services:
         value: production
       - key: APP_URL
         value: https://nanogram-7761.onrender.com
-      # Automatically connects this web service to the Render PostgreSQL database above (same region / internal URL)
       - key: DATABASE_URL
         fromDatabase:
           name: nanogram-db
           property: connectionString
       - key: DATABASE_SSL
         value: "true"
-      # Local SQLite working database (auto-hydrated from & synced to Render PostgreSQL on startup and writes)
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: CORS_ALLOWED_ORIGINS
+        value: https://https-nanogram-7761-onrender-com.onrender.com,https://nanogram-7761.onrender.com
       - key: DATABASE_PATH
         value: data/nanogram.db
       - key: UPLOADS_DIR
         value: uploads
       - key: SUPPORT_EMAIL
         value: arnoldkipruto193@gmail.com
-      - key: SMTP_HOST
-        sync: false
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_SECURE
-        value: "false"
-      - key: SMTP_USER
-        sync: false
-      - key: SMTP_PASS
-        sync: false
-      - key: SMTP_FROM
-        value: no-reply@nanogram.local
-      - key: ADMIN_USERNAME
-        sync: false
-      - key: ADMIN_EMAIL
-        sync: false
-      - key: ADMIN_PASSWORD
-        sync: false
-      - key: VAPID_PUBLIC_KEY
-        sync: false
-      - key: VAPID_PRIVATE_KEY
-        sync: false
       - key: VAPID_SUBJECT
         value: mailto:arnoldkipruto193@gmail.com
-      - key: MEGA_EMAIL
-        sync: false
-      - key: MEGA_PASSWORD
-        sync: false
       - key: MEGA_FOLDER
         value: Nanogram
-      - key: BACKUP_PASSPHRASE
-        sync: false

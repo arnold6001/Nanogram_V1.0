@@ -52,9 +52,10 @@ export async function publishFirebaseStory(input: {
   music?: FirebaseStory['music'];
   storyId?: string;
 }): Promise<string> {
-  await ensureFirebaseSession();
   const database = getFirebaseDatabase();
   const storyId = input.storyId || `${input.userId}_${Date.now()}`;
+  if (!database) return storyId;
+  await ensureFirebaseSession();
   const createdAt = Date.now();
   await set(ref(database, `stories/${storyId}`), {
     id: storyId,
@@ -75,7 +76,9 @@ export async function publishFirebaseStory(input: {
 }
 
 export function listenToActiveFirebaseStories(listener: (stories: FirebaseStory[]) => void): Unsubscribe {
-  const storiesRef = ref(getFirebaseDatabase(), 'stories');
+  const database = getFirebaseDatabase();
+  if (!database) return () => {};
+  const storiesRef = ref(database, 'stories');
   return onValue(storiesRef, (snapshot) => {
     const value = snapshot.val() as Record<string, FirebaseStory> | null;
     const now = Date.now();
@@ -90,13 +93,17 @@ export function listenToActiveFirebaseStories(listener: (stories: FirebaseStory[
 }
 
 export async function markFirebaseStoryViewed(storyId: string, userId: number): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await ensureFirebaseSession();
-  await set(ref(getFirebaseDatabase(), `stories/${storyId}/viewers/${userId}`), Date.now());
+  await set(ref(database, `stories/${storyId}/viewers/${userId}`), Date.now());
 }
 
 export async function toggleFirebaseStoryLike(storyId: string, userId: number): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await ensureFirebaseSession();
-  const likeRef = ref(getFirebaseDatabase(), `stories/${storyId}/likes/${userId}`);
+  const likeRef = ref(database, `stories/${storyId}/likes/${userId}`);
   const snapshot = await get(likeRef);
   if (snapshot.exists()) {
     await remove(likeRef);
@@ -106,6 +113,8 @@ export async function toggleFirebaseStoryLike(storyId: string, userId: number): 
 }
 
 export async function deleteFirebaseStory(storyId: string, _mediaUrl?: string): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await ensureFirebaseSession();
-  await remove(ref(getFirebaseDatabase(), `stories/${storyId}`));
+  await remove(ref(database, `stories/${storyId}`));
 }

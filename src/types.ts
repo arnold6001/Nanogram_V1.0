@@ -70,6 +70,7 @@ export interface CommentItem {
   postId: number;
   body: string;
   createdAt: number;
+  canDelete?: boolean;
   author: {
     id: number;
     username: string;

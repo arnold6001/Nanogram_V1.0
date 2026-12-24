@@ -30,6 +30,7 @@ interface FirebaseContextValue {
   connectGoogle: () => Promise<boolean>;
   disconnectGoogle: () => Promise<void>;
   syncNow: () => Promise<boolean>;
+  refreshCounts: () => Promise<void>;
 }
 
 const FirebaseContext = createContext<FirebaseContextValue | null>(null);
@@ -63,6 +64,23 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
     return unsubscribe;
   }, []);
 
+  const refreshCounts = useCallback(async () => {
+    const uid = auth.currentUser?.uid;
+    if (!uid || !auth.currentUser?.emailVerified) return;
+    try {
+      const counts = await fetchSyncedCounts(uid);
+      setSyncSummary({
+        postsCount: counts.postsCount,
+        chroniclesCount: counts.chroniclesCount,
+        draftsCount: counts.draftsCount,
+        bookmarksCount: counts.bookmarksCount,
+        syncedAt: Date.now(),
+      });
+    } catch {
+      // user may not have synced a profile yet; keep clean state
+    }
+  }, []);
+
   // Load existing synced counts when both Firebase Auth and Nanogram session are ready
   useEffect(() => {
     if (!authReady || !firebaseUser?.emailVerified) {
@@ -76,6 +94,8 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
           setSyncSummary({
             postsCount: counts.postsCount,
             chroniclesCount: counts.chroniclesCount,
+            draftsCount: counts.draftsCount,
+            bookmarksCount: counts.bookmarksCount,
             syncedAt: Date.now(),
           });
         }
@@ -152,6 +172,7 @@ export function FirebaseProvider({ children }: { children: ReactNode }) {
         connectGoogle,
         disconnectGoogle,
         syncNow,
+        refreshCounts,
       }}
     >
       {children}

@@ -34,9 +34,11 @@ export function getFirebaseChatId(firstUserId: number, secondUserId: number): st
   return [firstUserId, secondUserId].sort((a, b) => a - b).join('_');
 }
 
-async function getChatRoot(chatId: string): Promise<DatabaseReference> {
+async function getChatRoot(chatId: string): Promise<DatabaseReference | null> {
+  const database = getFirebaseDatabase();
+  if (!database) return null;
   await ensureFirebaseSession();
-  return ref(getFirebaseDatabase(), `chats/${chatId}`);
+  return ref(database, `chats/${chatId}`);
 }
 
 export async function sendFirebaseMessage(input: {
@@ -48,8 +50,24 @@ export async function sendFirebaseMessage(input: {
   mediaType?: 'text' | 'image' | 'video' | 'audio';
   replyTo?: FirebaseChatMessage['replyTo'];
 }): Promise<FirebaseChatMessage> {
-  const chatRoot = await getChatRoot(input.chatId);
-  const messageRef = push(ref(getFirebaseDatabase(), `chats/${input.chatId}/messages`));
+  const database = getFirebaseDatabase();
+  if (!database) {
+    return {
+      id: `local_${Date.now()}`,
+      senderId: input.senderId,
+      text: input.text,
+      mediaUrl: input.mediaUrl ?? null,
+      mediaType: input.mediaType || 'text',
+      replyTo: input.replyTo || null,
+      reactions: {},
+      isEdited: false,
+      isUnsent: false,
+      seenBy: { [String(input.senderId)]: true },
+      createdAt: Date.now(),
+    };
+  }
+  await getChatRoot(input.chatId);
+  const messageRef = push(ref(database, `chats/${input.chatId}/messages`));
   const message: FirebaseChatMessage = {
     id: messageRef.key!,
     senderId: input.senderId,
@@ -64,7 +82,7 @@ export async function sendFirebaseMessage(input: {
     createdAt: Date.now(),
   };
 
-  await update(ref(getFirebaseDatabase()), {
+  await update(ref(database), {
     [`chats/${input.chatId}/messages/${message.id}`]: message,
     [`chats/${input.chatId}/participants`]: [input.senderId, input.recipientId],
     [`chats/${input.chatId}/lastMessage`]: input.text || (input.mediaType === 'audio' ? 'Voice message' : 'Media'),
@@ -75,7 +93,9 @@ export async function sendFirebaseMessage(input: {
 }
 
 export function listenToFirebaseMessages(chatId: string, listener: (messages: FirebaseChatMessage[]) => void): Unsubscribe {
-  const messagesRef = ref(getFirebaseDatabase(), `chats/${chatId}/messages`);
+  const database = getFirebaseDatabase();
+  if (!database) return () => {};
+  const messagesRef = ref(database, `chats/${chatId}/messages`);
   return onValue(messagesRef, (snapshot) => {
     const value = snapshot.val() as Record<string, FirebaseChatMessage> | null;
     const messages = value
@@ -86,16 +106,20 @@ export function listenToFirebaseMessages(chatId: string, listener: (messages: Fi
 }
 
 export async function editFirebaseMessage(chatId: string, messageId: string, text: string): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await getChatRoot(chatId);
-  await update(ref(getFirebaseDatabase(), `chats/${chatId}/messages/${messageId}`), {
+  await update(ref(database, `chats/${chatId}/messages/${messageId}`), {
     text,
     isEdited: true,
   });
 }
 
 export async function unsendFirebaseMessage(chatId: string, messageId: string, _mediaUrl?: string): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await getChatRoot(chatId);
-  await update(ref(getFirebaseDatabase(), `chats/${chatId}/messages/${messageId}`), {
+  await update(ref(database, `chats/${chatId}/messages/${messageId}`), {
     text: '',
     mediaUrl: null,
     isUnsent: true,
@@ -108,8 +132,10 @@ export async function toggleFirebaseReaction(
   userId: number,
   emoji: string
 ): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await getChatRoot(chatId);
-  const reactionRef = ref(getFirebaseDatabase(), `chats/${chatId}/messages/${messageId}/reactions/${userId}`);
+  const reactionRef = ref(database, `chats/${chatId}/messages/${messageId}/reactions/${userId}`);
   const snapshot = await get(reactionRef);
   if (snapshot.val() === emoji) {
     await remove(reactionRef);
@@ -119,8 +145,10 @@ export async function toggleFirebaseReaction(
 }
 
 export async function setFirebaseTyping(chatId: string, userId: number, isTyping: boolean): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await getChatRoot(chatId);
-  const typingRef = ref(getFirebaseDatabase(), `chats/${chatId}/typingUsers/${userId}`);
+  const typingRef = ref(database, `chats/${chatId}/typingUsers/${userId}`);
   await set(typingRef, isTyping);
   if (isTyping) await onDisconnect(typingRef).set(false);
 }
@@ -130,27 +158,32 @@ export function listenToFirebaseTyping(
   peerId: number,
   listener: (isTyping: boolean) => void
 ): Unsubscribe {
-  const typingRef = ref(getFirebaseDatabase(), `chats/${chatId}/typingUsers/${peerId}`);
+  const database = getFirebaseDatabase();
+  if (!database) return () => {};
+  const typingRef = ref(database, `chats/${chatId}/typingUsers/${peerId}`);
   return onValue(typingRef, (snapshot) => listener(snapshot.val() === true));
 }
 
 export async function markFirebaseChatSeen(chatId: string, userId: number): Promise<void> {
+  const database = getFirebaseDatabase();
+  if (!database) return;
   await getChatRoot(chatId);
-  await update(ref(getFirebaseDatabase(), `chats/${chatId}/unreadCount`), { [userId]: 0 });
-  const messagesRef = ref(getFirebaseDatabase(), `chats/${chatId}/messages`);
+  await update(ref(database, `chats/${chatId}/unreadCount`), { [userId]: 0 });
+  const messagesRef = ref(database, `chats/${chatId}/messages`);
   const snapshot = await get(messagesRef);
   const value = snapshot.val() as Record<string, FirebaseChatMessage> | null;
   if (!value) return;
   await Promise.all(Object.entries(value).map(([id]) =>
-    update(ref(getFirebaseDatabase(), `chats/${chatId}/messages/${id}/seenBy`), {
+    update(ref(database, `chats/${chatId}/messages/${id}/seenBy`), {
       [String(userId)]: true,
     })
   ));
 }
 
 export async function setFirebasePresence(userId: number, online: boolean): Promise<() => void> {
-  await ensureFirebaseSession();
   const database = getFirebaseDatabase();
+  if (!database) return () => {};
+  await ensureFirebaseSession();
   const presenceRef = ref(database, `presence/${userId}`);
   await set(presenceRef, {
     online,
@@ -164,7 +197,9 @@ export async function setFirebasePresence(userId: number, online: boolean): Prom
 }
 
 export function listenToFirebasePresence(userId: number, listener: (online: boolean, lastSeen?: number) => void): Unsubscribe {
-  const presenceRef = ref(getFirebaseDatabase(), `presence/${userId}`);
+  const database = getFirebaseDatabase();
+  if (!database) return () => {};
+  const presenceRef = ref(database, `presence/${userId}`);
   return onValue(presenceRef, (snapshot) => {
     const value = snapshot.val() as { online?: boolean; lastSeen?: number } | null;
     listener(Boolean(value?.online), value?.lastSeen);

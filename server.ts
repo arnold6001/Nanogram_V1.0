@@ -20,11 +20,15 @@ import {
   initPostgresPersistence,
   markPostgresDirty,
 } from './server/postgres.ts';
+import pgApiRouter, { closePgApiPool, ensurePgApiMigrations } from './server/pgApi.ts';
 
 async function startServer() {
   ensureDirectories();
   getDb();
   await initPostgresPersistence();
+  await ensurePgApiMigrations().catch((err) => {
+    console.warn('[Nanogram PG API] Startup migration skipped:', (err as Error).message);
+  });
   ensureVapidConfigured();
   startAutoBackupScheduler();
 
@@ -41,8 +45,17 @@ async function startServer() {
   });
 
   // Same-origin proxy for Firebase Auth handler (/__, eliminates storage-partitioned missing-initial-state errors when VITE_FIREBASE_AUTH_DOMAIN matches this host)
+  let defaultAuthDomain = 'poised-moonlight-w3zd3.firebaseapp.com';
+  try {
+    const fbCfg = JSON.parse(
+      fs.readFileSync(path.join(ROOT_DIR, 'firebase-applet-config.json'), 'utf8')
+    ) as { authDomain?: string };
+    if (fbCfg.authDomain) defaultAuthDomain = fbCfg.authDomain;
+  } catch {
+    // fallback to poised-moonlight-w3zd3.firebaseapp.com
+  }
   const firebaseAuthProxyTarget = (
-    process.env.FIREBASE_AUTH_PROXY_TARGET || 'https://nanogram-98a71.firebaseapp.com'
+    process.env.FIREBASE_AUTH_PROXY_TARGET || `https://${defaultAuthDomain}`
   ).replace(/\/+$/, '');
   app.use(['/__/auth', '/__/firebase'], async (req, res) => {
     try {
@@ -118,6 +131,7 @@ async function startServer() {
   });
 
   // API routes
+  app.use('/api/v2', pgApiRouter);
   app.use('/api/media/mega', megaMediaRouter);
   app.use('/api/auth', authRoutes);
   app.use('/api', socialRoutes);
@@ -170,12 +184,10 @@ async function startServer() {
     if (shuttingDown) return;
     shuttingDown = true;
     const finish = () => {
-      closePostgresSafely()
-        .catch(() => {})
-        .finally(() => {
-          closeDbSafely();
-          process.exit(0);
-        });
+      Promise.allSettled([closePostgresSafely(), closePgApiPool()]).finally(() => {
+        closeDbSafely();
+        process.exit(0);
+      });
     };
     server.close(finish);
     setTimeout(finish, 5000).unref();

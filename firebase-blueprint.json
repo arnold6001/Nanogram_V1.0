@@ -290,6 +290,157 @@
         }
       },
       "required": ["email", "grantedAt"]
+    },
+    "StatusNote": {
+      "title": "StatusNote",
+      "description": "Instagram-style 24-hour mood/status note bubble shared by verified members (no PII).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 30,
+          "pattern": "^[a-zA-Z0-9._\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "avatarUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mood": {
+          "type": "string",
+          "maxLength": 12
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "username",
+        "displayName",
+        "avatarUrl",
+        "mood",
+        "text",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudDraft": {
+      "title": "CloudDraft",
+      "description": "Owner-only post, insight, or Chronicle draft synced across devices via Cloud Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["post", "insight", "chronicle"]
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "audience": {
+          "type": "string",
+          "enum": ["public", "close_friends"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "mode",
+        "caption",
+        "audience",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudBookmark": {
+      "title": "CloudBookmark",
+      "description": "Owner-only saved post bookmark organized into custom named Cloud Collections.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "nanogramPostId": {
+          "type": "integer"
+        },
+        "collectionName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "mediaUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "mediaKind": {
+          "type": "string",
+          "enum": ["image", "video"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "nanogramPostId",
+        "collectionName",
+        "caption",
+        "mediaUrl",
+        "mediaKind",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -308,6 +459,18 @@
     "/users/{userId}/chronicles/{chronicleId}": {
       "schema": { "$ref": "#/entities/SyncedChronicle" },
       "description": "User's synced Nanogram 24-hour Chronicles metadata including optional song fields."
+    },
+    "/users/{userId}/drafts/{draftId}": {
+      "schema": { "$ref": "#/entities/CloudDraft" },
+      "description": "User's private cross-device post, insight, and Chronicle drafts."
+    },
+    "/users/{userId}/bookmarks/{bookmarkId}": {
+      "schema": { "$ref": "#/entities/CloudBookmark" },
+      "description": "User's private saved post bookmarks grouped by custom collection name."
+    },
+    "/status_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/StatusNote" },
+      "description": "24-hour short status note bubbles keyed by Firebase Auth UID (one active note per member, no PII)."
     },
     "/sync_snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/SyncSnapshot" },

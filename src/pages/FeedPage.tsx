@@ -2,9 +2,15 @@ import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react
 import { ImagePlus, RefreshCw } from 'lucide-react';
 import { ChronicleBar } from '../components/ChronicleBar';
 import { ChronicleViewer } from '../components/ChronicleViewer';
+import { NotesBar } from '../components/NotesBar';
 import { PostCard } from '../components/PostCard';
 import { RightRail } from '../components/RightRail';
 import { apiRequest } from '../lib/api';
+import {
+  isDataSaverEnabled,
+  loadFeedSnapshot,
+  saveFeedSnapshot,
+} from '../lib/offlineCache';
 import type { ChronicleGroup, ChronicleItem, PostItem } from '../types';
 
 interface FeedPageProps {
@@ -22,6 +28,8 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
   const [followingOnly, setFollowingOnly] = useState(false);
   const [pullDistance, setPullDistance] = useState(0);
+  const [showingCached, setShowingCached] = useState(false);
+  const [dataSaver] = useState(() => isDataSaverEnabled());
   const touchStartYRef = useRef<number | null>(null);
 
   const loadFeed = useCallback(async (isManualRefresh = false) => {
@@ -37,8 +45,17 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
       ]);
       setPosts(postRes.posts);
       setChronicles(chronRes.groups);
+      setShowingCached(false);
+      if (!followingOnly) {
+        saveFeedSnapshot(postRes.posts, chronRes.groups);
+      }
     } catch {
-      // ignore error
+      const cached = loadFeedSnapshot();
+      if (cached) {
+        setPosts(cached.posts);
+        setChronicles(cached.chronicles);
+        setShowingCached(true);
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -152,6 +169,18 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             <span className="hidden sm:inline">{refreshing ? 'Refreshing...' : 'Refresh'}</span>
           </button>
         </div>
+
+        {(showingCached || dataSaver) && (
+          <div className="px-3.5 py-2 rounded-xl border ng-border ng-surface-alt text-[11px] font-medium ng-muted flex items-center justify-between gap-2">
+            <span>
+              {showingCached
+                ? 'Zero-data mode: showing your saved feed from this device.'
+                : 'Data-Saver mode is on to help reduce Safaricom/Airtel mobile data usage.'}
+            </span>
+          </div>
+        )}
+
+        <NotesBar onNavigateProfile={(username) => onNavigate(`/profile/${username}`)} />
 
         <ChronicleBar
           groups={chronicles}
