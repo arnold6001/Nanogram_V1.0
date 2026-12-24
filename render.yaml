@@ -1,3 +1,11 @@
+databases:
+  - name: nanogram-db
+    databaseName: nanogram
+    user: nanogram
+    # Note: Render Free Postgres expires after 30 days (+14-day grace window).
+    # Switch plan to basic-256mb (or higher) before real users sign up for permanent storage & backups.
+    plan: free
+
 services:
   - type: web
     name: nanogram
@@ -11,9 +19,14 @@ services:
         value: production
       - key: APP_URL
         value: https://nanogram-7761.onrender.com
-      # Built-in SQLite auto-creates the database & all tables on startup (zero external DB required).
-      # To keep data forever across every Render redeploy, upgrade to Starter + attach a Persistent Disk
-      # mounted at /var/data, and uncomment the disk block below + change paths to /var/data/nanogram.db & /var/data/uploads.
+      # Automatically connects this web service to the Render PostgreSQL database above (same region / internal URL)
+      - key: DATABASE_URL
+        fromDatabase:
+          name: nanogram-db
+          property: connectionString
+      - key: DATABASE_SSL
+        value: "true"
+      # Local SQLite working database (auto-hydrated from & synced to Render PostgreSQL on startup and writes)
       - key: DATABASE_PATH
         value: data/nanogram.db
       - key: UPLOADS_DIR
@@ -52,7 +65,3 @@ services:
         value: Nanogram
       - key: BACKUP_PASSPHRASE
         sync: false
-    # disk:
-    #   name: nanogram-data
-    #   mountPath: /var/data
-    #   sizeGB: 5

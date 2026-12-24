@@ -14,10 +14,17 @@ import socialRoutes from './server/routes/social.ts';
 import { ensureVapidConfigured } from './server/notifications.ts';
 import { megaMediaRouter } from './server/megaStorage.ts';
 import { startAutoBackupScheduler } from './server/encryptedBackup.ts';
+import {
+  closePostgresSafely,
+  getPostgresStatus,
+  initPostgresPersistence,
+  markPostgresDirty,
+} from './server/postgres.ts';
 
 async function startServer() {
   ensureDirectories();
   getDb();
+  await initPostgresPersistence();
   ensureVapidConfigured();
   startAutoBackupScheduler();
 
@@ -87,9 +94,27 @@ async function startServer() {
     })
   );
 
-  // Health check for Render / container platforms
+  // Health check for Render / container platforms (reports active database mode without exposing credentials)
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'nanogram' });
+    const pgStatus = getPostgresStatus();
+    res.json({
+      ok: true,
+      service: 'nanogram',
+      database: pgStatus.databaseMode,
+      postgresConnected: pgStatus.connected,
+    });
+  });
+
+  // Automatically sync successful API mutations to Render PostgreSQL when DATABASE_URL is configured
+  app.use('/api', (req, res, next) => {
+    if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 300) {
+          markPostgresDirty();
+        }
+      });
+    }
+    next();
   });
 
   // API routes
@@ -140,15 +165,20 @@ async function startServer() {
     console.log(`[Nanogram Server] Running on http://localhost:${PORT}`);
   });
 
+  let shuttingDown = false;
   const gracefulShutdown = () => {
-    server.close(() => {
-      closeDbSafely();
-      process.exit(0);
-    });
-    setTimeout(() => {
-      closeDbSafely();
-      process.exit(0);
-    }, 5000).unref();
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const finish = () => {
+      closePostgresSafely()
+        .catch(() => {})
+        .finally(() => {
+          closeDbSafely();
+          process.exit(0);
+        });
+    };
+    server.close(finish);
+    setTimeout(finish, 5000).unref();
   };
   process.once('SIGTERM', gracefulShutdown);
   process.once('SIGINT', gracefulShutdown);
