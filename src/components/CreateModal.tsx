@@ -585,6 +585,26 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             </label>
           )}
 
+          {/* Quick caption templates */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            {[
+              { label: 'Daily vibe', text: 'Current mood and daily vibe ✨ #dailyvibe' },
+              { label: 'Now playing', text: 'This track has been on repeat all day 🎧 #nowplaying' },
+              { label: 'Throwback', text: 'Taking it back to a favorite moment 📸 #throwback' },
+              { label: 'Grateful', text: 'Small wins and good energy today 🙌 #grateful' },
+            ].map((tpl) => (
+              <button
+                key={tpl.label}
+                type="button"
+                onClick={() => setCaption((prev) => (prev.trim() ? `${prev.trim()} ${tpl.text}` : tpl.text).slice(0, 600))}
+                className="px-2.5 py-1 rounded-full text-[11px] font-medium border ng-border ng-surface-alt shrink-0 hover:opacity-80 transition-opacity"
+                style={{ color: 'var(--ng-text-muted)' }}
+              >
+                + {tpl.label}
+              </button>
+            ))}
+          </div>
+
           {/* Caption with @mention autocomplete */}
           <div className="space-y-1.5 relative">
             <textarea

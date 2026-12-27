@@ -27,6 +27,8 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
   const [refreshing, setRefreshing] = useState(false);
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
   const [followingOnly, setFollowingOnly] = useState(false);
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video' | 'saved'>('all');
+  const [feedSort, setFeedSort] = useState<'latest' | 'trending' | 'discussed'>('latest');
   const [pullDistance, setPullDistance] = useState(0);
   const [showingCached, setShowingCached] = useState(false);
   const [dataSaver] = useState(() => isDataSaverEnabled());
@@ -191,6 +193,49 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           onAddChronicle={() => onOpenCreate('chronicle')}
         />
 
+        {/* Social Feed Filter & Sort Pills */}
+        {!loading && posts.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'image', label: 'Photos' },
+                  { id: 'video', label: 'Videos' },
+                  { id: 'saved', label: 'Saved' },
+                ] as const
+              ).map((chip) => {
+                const active = mediaFilter === chip.id;
+                return (
+                  <button
+                    key={chip.id}
+                    type="button"
+                    onClick={() => setMediaFilter(chip.id)}
+                    className={`px-3 py-1.5 rounded-full text-xs font-semibold border whitespace-nowrap transition-colors ${
+                      active
+                        ? 'bg-[#0095f6] dark:bg-[#5b9bff] text-white border-transparent'
+                        : 'ng-surface-alt ng-border ng-muted hover:opacity-90'
+                    }`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+            <select
+              value={feedSort}
+              onChange={(e) => setFeedSort(e.target.value as 'latest' | 'trending' | 'discussed')}
+              aria-label="Sort feed"
+              className="px-2.5 py-1.5 rounded-full text-xs font-semibold border ng-border ng-surface-alt outline-none cursor-pointer"
+              style={{ color: 'var(--ng-text)' }}
+            >
+              <option value="latest">Latest</option>
+              <option value="trending">Most liked</option>
+              <option value="discussed">Most discussed</option>
+            </select>
+          </div>
+        )}
+
         {loading ? (
           <div className="space-y-5">
             {[1, 2].map((n) => (
@@ -226,19 +271,50 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
               {followingOnly ? 'Find people' : 'Create First Post'}
             </button>
           </div>
-        ) : (
-          <div className="space-y-5">
-            {posts.map((post) => (
-              <PostCard
-                key={post.id}
-                post={post}
-                onNavigate={onNavigate}
-                onUpdate={handleUpdatePost}
-                onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
-              />
-            ))}
-          </div>
-        )}
+        ) : (() => {
+          const visiblePosts = posts
+            .filter((p) => {
+              if (mediaFilter === 'image') return p.mediaKind === 'image';
+              if (mediaFilter === 'video') return p.mediaKind === 'video';
+              if (mediaFilter === 'saved') return p.isSaved;
+              return true;
+            })
+            .slice()
+            .sort((a, b) => {
+              if (feedSort === 'trending') return b.likesCount - a.likesCount || b.createdAt - a.createdAt;
+              if (feedSort === 'discussed') return b.commentsCount - a.commentsCount || b.createdAt - a.createdAt;
+              return b.createdAt - a.createdAt;
+            });
+
+          if (visiblePosts.length === 0) {
+            return (
+              <div className="ng-surface border rounded-2xl p-8 text-center space-y-2">
+                <p className="text-sm font-semibold">No {mediaFilter === 'saved' ? 'saved' : mediaFilter} posts in this view</p>
+                <button
+                  type="button"
+                  onClick={() => setMediaFilter('all')}
+                  className="text-xs font-semibold text-[#0095f6] dark:text-[#60a5fa] hover:underline"
+                >
+                  Show all posts
+                </button>
+              </div>
+            );
+          }
+
+          return (
+            <div className="space-y-5">
+              {visiblePosts.map((post) => (
+                <PostCard
+                  key={post.id}
+                  post={post}
+                  onNavigate={onNavigate}
+                  onUpdate={handleUpdatePost}
+                  onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
+                />
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       <RightRail onNavigate={onNavigate} />

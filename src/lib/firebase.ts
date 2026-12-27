@@ -1076,3 +1076,148 @@ export async function listAdminSnapshotsFromFirestore(): Promise<CloudSnapshotRe
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+// ---- Cloud Auto-Sync Preference ----
+const AUTO_SYNC_KEY = 'nanogram.firebase.autoSync';
+
+export function isCloudAutoSyncEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(AUTO_SYNC_KEY);
+    return raw === null ? true : raw === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function setCloudAutoSyncEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(AUTO_SYNC_KEY, enabled ? '1' : '0');
+  } catch {
+    // ignore storage quota/privacy errors
+  }
+}
+
+// ---- Real-time Post & Chronicle Mirroring ----
+export async function updateSyncedPostInFirestore(
+  postId: number,
+  patch: {
+    caption?: string;
+    likesCount?: number;
+    commentsCount?: number;
+    sharesCount?: number;
+  }
+): Promise<void> {
+  const firebaseUser = auth.currentUser;
+  if (!firebaseUser?.emailVerified) return;
+  const uid = firebaseUser.uid;
+  const docId = `p_${postId}`;
+  const postPath = `users/${uid}/posts/${docId}`;
+  const postRef = doc(db, 'users', uid, 'posts', docId);
+  try {
+    const snap = await getDoc(postRef);
+    if (!snap.exists()) return;
+    const updatePayload: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+    if (patch.caption !== undefined) {
+      updatePayload.caption = clampString(patch.caption, FIREBASE_LIMITS.postCaption);
+    }
+    if (patch.likesCount !== undefined) {
+      updatePayload.likesCount = Math.max(0, Math.floor(Number(patch.likesCount) || 0));
+    }
+    if (patch.commentsCount !== undefined) {
+      updatePayload.commentsCount = Math.max(0, Math.floor(Number(patch.commentsCount) || 0));
+    }
+    if (patch.sharesCount !== undefined) {
+      updatePayload.sharesCount = Math.max(0, Math.floor(Number(patch.sharesCount) || 0));
+    }
+    await updateDoc(postRef, updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, postPath);
+  }
+}
+
+export async function deleteSyncedPostFromFirestore(postId: number): Promise<void> {
+  const firebaseUser = auth.currentUser;
+  if (!firebaseUser?.emailVerified) return;
+  const uid = firebaseUser.uid;
+  const docId = `p_${postId}`;
+  const postPath = `users/${uid}/posts/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'posts', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, postPath);
+  }
+}
+
+export async function deleteSyncedChronicleFromFirestore(chronicleId: number): Promise<void> {
+  const firebaseUser = auth.currentUser;
+  if (!firebaseUser?.emailVerified) return;
+  const uid = firebaseUser.uid;
+  const docId = `c_${chronicleId}`;
+  const chronPath = `users/${uid}/chronicles/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'chronicles', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, chronPath);
+  }
+}
+
+// ---- Cloud Backup Export (JSON) ----
+export interface CloudBackupPayload {
+  exportedAt: string;
+  projectId: string;
+  databaseId: string;
+  profile: Record<string, unknown> | null;
+  posts: Record<string, unknown>[];
+  chronicles: Record<string, unknown>[];
+  drafts: Record<string, unknown>[];
+  bookmarks: Record<string, unknown>[];
+}
+
+function serializeDocData(data: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (value && typeof value === 'object' && 'toMillis' in value && typeof (value as { toMillis: () => number }).toMillis === 'function') {
+      out[key] = new Date((value as { toMillis: () => number }).toMillis()).toISOString();
+    } else {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
+export async function exportCloudBackupFromFirestore(uid: string): Promise<CloudBackupPayload> {
+  requireVerifiedFirebaseUser();
+  const profilePath = `users/${uid}`;
+  const postsPath = `users/${uid}/posts`;
+  const chroniclesPath = `users/${uid}/chronicles`;
+  const draftsPath = `users/${uid}/drafts`;
+  const bookmarksPath = `users/${uid}/bookmarks`;
+
+  try {
+    const [profileSnap, postsSnap, chroniclesSnap, draftsSnap, bookmarksSnap] = await Promise.all([
+      getDoc(doc(db, 'users', uid)),
+      getDocs(query(collection(db, postsPath), where('ownerUid', '==', uid), limit(50))),
+      getDocs(query(collection(db, chroniclesPath), where('ownerUid', '==', uid), limit(50))),
+      getDocs(query(collection(db, draftsPath), where('ownerUid', '==', uid), limit(50))),
+      getDocs(query(collection(db, bookmarksPath), where('ownerUid', '==', uid), limit(50))),
+    ]);
+
+    return {
+      exportedAt: new Date().toISOString(),
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIRESTORE_DATABASE_ID,
+      profile: profileSnap.exists() ? serializeDocData(profileSnap.data()) : null,
+      posts: postsSnap.docs.map((d) => ({ id: d.id, ...serializeDocData(d.data()) })),
+      chronicles: chroniclesSnap.docs.map((d) => ({ id: d.id, ...serializeDocData(d.data()) })),
+      drafts: draftsSnap.docs.map((d) => ({ id: d.id, ...serializeDocData(d.data()) })),
+      bookmarks: bookmarksSnap.docs.map((d) => ({ id: d.id, ...serializeDocData(d.data()) })),
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, profilePath);
+  }
+}
+

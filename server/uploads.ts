@@ -20,14 +20,29 @@ const VIDEO_MIME_EXT: Record<string, string> = {
 
 const AUDIO_MIME_EXT: Record<string, string> = {
   'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/mp4a-latm': '.m4a',
+  'audio/aac': '.aac',
+  'audio/x-aac': '.aac',
   'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
   'audio/ogg': '.ogg',
+  'audio/x-ogg': '.ogg',
+  'audio/opus': '.ogg',
   'audio/wav': '.wav',
   'audio/x-wav': '.wav',
+  'audio/wave': '.wav',
   'audio/webm': '.webm',
+  'audio/3gpp': '.3gp',
+  'audio/3gpp2': '.3g2',
+  'audio/flac': '.flac',
 };
 
 export type UploadBucket = keyof typeof UPLOAD_SUBDIRS;
+
+function normalizeMime(rawMime: string): string {
+  return String(rawMime || '').split(';', 1)[0].trim().toLowerCase();
+}
 
 function createUploader(bucket: UploadBucket, allowVideo: boolean, maxBytes: number, allowAudio = false) {
   const allowedMimes = allowVideo
@@ -40,7 +55,11 @@ function createUploader(bucket: UploadBucket, allowVideo: boolean, maxBytes: num
       cb(null, UPLOAD_SUBDIRS[bucket]);
     },
     filename: (_req, file, cb) => {
-      const ext = allowedMimes[file.mimetype.split(';', 1)[0].toLowerCase()];
+      const mime = normalizeMime(file.mimetype);
+      let ext = allowedMimes[mime];
+      if (!ext && allowAudio && (file.originalname || '').startsWith('voice-message')) {
+        ext = '.webm';
+      }
       if (!ext) {
         cb(new Error('Unsupported file format'), '');
         return;
@@ -54,14 +73,17 @@ function createUploader(bucket: UploadBucket, allowVideo: boolean, maxBytes: num
     storage,
     limits: { fileSize: maxBytes },
     fileFilter: (_req, file, cb) => {
-      if (allowedMimes[file.mimetype.split(';', 1)[0].toLowerCase()]) {
+      const mime = normalizeMime(file.mimetype);
+      if (allowedMimes[mime] || (allowAudio && (mime === 'application/octet-stream' || !mime) && (file.originalname || '').startsWith('voice-message'))) {
         cb(null, true);
       } else {
         cb(
           new Error(
-            allowVideo
-              ? 'Only JPG, PNG, WEBP, GIF images and MP4, WEBM, MOV videos are allowed.'
-              : 'Only JPG, PNG, WEBP, or GIF images are allowed.'
+            allowAudio
+              ? 'Only images, videos (MP4/WEBM/MOV), and voice/audio files (WEBM/M4A/MP3/OGG/WAV/AAC) are allowed.'
+              : allowVideo
+                ? 'Only JPG, PNG, WEBP, GIF images and MP4, WEBM, MOV videos are allowed.'
+                : 'Only JPG, PNG, WEBP, or GIF images are allowed.'
           )
         );
       }

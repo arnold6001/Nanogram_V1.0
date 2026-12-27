@@ -20,7 +20,7 @@ const DEFAULT_COLLECTIONS = ['Saved', 'Inspiration', 'Favorites', 'Travel'];
 
 export function SavedPage({ onNavigate }: SavedPageProps) {
   const { user } = useAuth();
-  const { firebaseUser, refreshCounts } = useFirebase();
+  const { firebaseUser, connectGoogle, syncing, refreshCounts } = useFirebase();
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [bookmarks, setBookmarks] = useState<Record<number, CloudBookmarkRecord>>({});
   const [activeCollection, setActiveCollection] = useState<string>('All');
@@ -114,6 +114,30 @@ export function SavedPage({ onNavigate }: SavedPageProps) {
           </div>
         )}
       </div>
+
+      {!isCloudReady && (
+        <div className="ng-surface border ng-border rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl ng-surface-alt border ng-border flex items-center justify-center shrink-0">
+              <Cloud className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+            </div>
+            <div className="min-w-0">
+              <div className="text-xs font-semibold">Organize saved posts with Firebase</div>
+              <div className="text-[11px] ng-muted">
+                Connect Google to create custom cloud collections across your devices.
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncing}
+            onClick={() => void connectGoogle()}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50"
+          >
+            {syncing ? 'Connecting...' : 'Connect Google'}
+          </button>
+        </div>
+      )}
 
       {/* Collection filter tabs */}
       {isCloudReady && posts.length > 0 && (

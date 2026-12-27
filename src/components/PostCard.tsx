@@ -1,7 +1,14 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Bookmark, Flag, Heart, MessageCircle, MoreHorizontal, Pencil, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
+import { Bookmark, Check, Flag, Heart, Link2, MessageCircle, MoreHorizontal, Pencil, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useFirebase } from '../context/FirebaseContext';
 import { apiRequest } from '../lib/api';
+import {
+  deleteCloudBookmark,
+  deleteSyncedPostFromFirestore,
+  saveCloudBookmark,
+  updateSyncedPostInFirestore,
+} from '../lib/firebase';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { CommentItem, PostItem } from '../types';
 import { Avatar } from './Avatar';
@@ -10,6 +17,8 @@ import { applyMentionSelection, getActiveMentionQuery, MentionDropdown, RichText
 import { ShareModal } from './ShareModal';
 import { UserListModal } from './UserListModal';
 import { VerifiedBadge } from './VerifiedBadge';
+
+const QUICK_BOOKMARK_COLLECTIONS = ['Saved', 'Inspiration', 'Favorites', 'Travel'] as const;
 
 interface PostCardProps {
   post: PostItem;
@@ -21,6 +30,7 @@ interface PostCardProps {
 
 export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComments = false }: PostCardProps) {
   const { user } = useAuth();
+  const { firebaseUser, autoSync, refreshCounts } = useFirebase();
   const [commentsOpen, setCommentsOpen] = useState(defaultOpenComments);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
@@ -36,11 +46,19 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('spam');
   const [actionError, setActionError] = useState('');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmBlock, setConfirmBlock] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [likesOpen, setLikesOpen] = useState(false);
+  const [collectionBarOpen, setCollectionBarOpen] = useState(false);
+  const [selectedCollection, setSelectedCollection] = useState('Saved');
+  const [collectionNotice, setCollectionNotice] = useState('');
   const lastTapRef = useRef<number>(0);
 
   const isSelf = user?.id === post.author.id;
+  const canDelete = isSelf || user?.role === 'admin';
+  const canMirrorToCloud = Boolean(firebaseUser?.emailVerified && user && autoSync);
   const taggedUsers = post.taggedUsers ?? [];
   const commentMentionQuery = getActiveMentionQuery(commentText);
   const editMentionQuery = editing ? getActiveMentionQuery(captionDraft) : null;
@@ -53,6 +71,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         { method: 'POST' }
       );
       onUpdate({ ...post, isLiked: res.isLiked, likesCount: res.likesCount });
+      if (isSelf && canMirrorToCloud) {
+        void updateSyncedPostInFirestore(post.id, { likesCount: res.likesCount }).catch(() => {});
+      }
     } catch {
       // ignore like error
     }
@@ -118,6 +139,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       setCommentText('');
       if (!commentsOpen) setCommentsOpen(true);
       onUpdate({ ...post, commentsCount: res.commentsCount });
+      if (isSelf && canMirrorToCloud) {
+        void updateSyncedPostInFirestore(post.id, { commentsCount: res.commentsCount }).catch(() => {});
+      }
     } catch {
       // ignore
     } finally {
@@ -133,6 +157,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       );
       setComments((prev) => prev.filter((item) => item.id !== commentId));
       onUpdate({ ...post, commentsCount: res.commentsCount });
+      if (isSelf && canMirrorToCloud) {
+        void updateSyncedPostInFirestore(post.id, { commentsCount: res.commentsCount }).catch(() => {});
+      }
     } catch (err) {
       setActionError((err as Error).message);
     }
@@ -142,16 +169,47 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     if (savingAction) return;
     setSavingAction(true);
     setActionError('');
+    setCollectionNotice('');
     try {
       const res = await apiRequest<{ isSaved: boolean }>(`/api/posts/${post.id}/save`, {
         method: 'POST',
         body: { saved: !post.isSaved },
       });
       onUpdate({ ...post, isSaved: res.isSaved });
+      if (firebaseUser?.emailVerified && user) {
+        if (res.isSaved) {
+          setCollectionBarOpen(true);
+          void saveCloudBookmark(user, post, selectedCollection)
+            .then(() => refreshCounts())
+            .catch(() => {});
+        } else {
+          setCollectionBarOpen(false);
+          void deleteCloudBookmark(post.id)
+            .then(() => refreshCounts())
+            .catch(() => {});
+        }
+      }
     } catch (err) {
       setActionError((err as Error).message);
     } finally {
       setSavingAction(false);
+    }
+  };
+
+  const assignBookmarkCollection = async (collectionName: string) => {
+    if (!user || !firebaseUser?.emailVerified) return;
+    setSelectedCollection(collectionName);
+    setCollectionNotice('');
+    try {
+      await saveCloudBookmark(user, post, collectionName);
+      setCollectionNotice(`Saved to "${collectionName}"`);
+      void refreshCounts();
+      window.setTimeout(() => {
+        setCollectionNotice('');
+        setCollectionBarOpen(false);
+      }, 1800);
+    } catch {
+      setCollectionNotice('Could not move bookmark');
     }
   };
 
@@ -165,6 +223,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         body: { caption: captionDraft },
       });
       onUpdate({ ...post, caption: res.caption });
+      if (isSelf && canMirrorToCloud) {
+        void updateSyncedPostInFirestore(post.id, { caption: res.caption }).catch(() => {});
+      }
       setEditing(false);
       setMenuOpen(false);
     } catch (err) {
@@ -175,31 +236,50 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   };
 
   const deletePost = async () => {
-    if (!window.confirm('Delete this post? This cannot be undone.')) return;
     setSavingAction(true);
     setActionError('');
     try {
       await apiRequest(`/api/posts/${post.id}`, { method: 'DELETE' });
+      if (isSelf && canMirrorToCloud) {
+        void deleteSyncedPostFromFirestore(post.id)
+          .then(() => refreshCounts())
+          .catch(() => {});
+      }
+      setConfirmDelete(false);
+      setMenuOpen(false);
       onDelete?.(post.id);
       if (!onDelete) onNavigate('/');
     } catch (err) {
-      setActionError((err as Error).message);
+      setActionError((err as Error).message || 'Could not delete this post.');
     } finally {
       setSavingAction(false);
     }
   };
 
   const blockAuthor = async () => {
-    if (!window.confirm(`Block @${post.author.username}? Their content and messages will be hidden from you.`)) return;
     setSavingAction(true);
     setActionError('');
     try {
       await apiRequest(`/api/users/${post.author.id}/block`, { method: 'POST' });
+      setConfirmBlock(false);
+      setMenuOpen(false);
       onNavigate('/search');
     } catch (err) {
       setActionError((err as Error).message);
       setSavingAction(false);
     }
+  };
+
+  const copyPostLink = () => {
+    const shareUrl = `${window.location.origin}/post/${post.id}`;
+    void navigator.clipboard
+      ?.writeText(shareUrl)
+      .then(() => {
+        setCopiedLink(true);
+        window.setTimeout(() => setCopiedLink(false), 1800);
+      })
+      .catch(() => {});
+    setMenuOpen(false);
   };
 
   const submitReport = async (e: FormEvent) => {
@@ -265,29 +345,109 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         <div className="relative shrink-0">
           <button
             type="button"
-            onClick={() => setMenuOpen((open) => !open)}
+            onClick={() => {
+              setMenuOpen((open) => !open);
+              setConfirmDelete(false);
+              setConfirmBlock(false);
+            }}
             aria-label="Post actions"
             className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-full ng-muted"
           >
             <MoreHorizontal className="w-5 h-5" />
           </button>
           {menuOpen && (
-            <div className="absolute right-0 top-9 z-20 min-w-44 ng-surface border ng-border rounded-xl shadow-lg p-1.5">
-              {isSelf ? (
-                <>
-                  <button type="button" onClick={() => { setCaptionDraft(post.caption); setEditing(true); }} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5">
-                    <Pencil className="w-3.5 h-3.5" /> Edit caption
-                  </button>
-                  <button type="button" disabled={savingAction} onClick={deletePost} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg disabled:opacity-50" style={{ color: 'var(--ng-danger)' }}>
+            <div className="absolute right-0 top-9 z-20 min-w-48 ng-surface border ng-border rounded-xl shadow-lg p-1.5 space-y-0.5">
+              <button
+                type="button"
+                onClick={copyPostLink}
+                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Link2 className="w-3.5 h-3.5" />}
+                {copiedLink ? 'Link copied!' : 'Copy link'}
+              </button>
+              {isSelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCaptionDraft(post.caption);
+                    setEditing(true);
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                >
+                  <Pencil className="w-3.5 h-3.5" /> Edit caption
+                </button>
+              )}
+              {canDelete && (
+                confirmDelete ? (
+                  <div className="flex items-center gap-1 px-1.5 py-1">
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() => void deletePost()}
+                      className="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      {savingAction ? 'Deleting…' : 'Confirm'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2 py-1.5 rounded-lg text-xs ng-muted hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => setConfirmDelete(true)}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-rose-500/10 disabled:opacity-50"
+                    style={{ color: 'var(--ng-danger)' }}
+                  >
                     <Trash2 className="w-3.5 h-3.5" /> Delete post
                   </button>
-                </>
-              ) : (
+                )
+              )}
+              {!isSelf && (
                 <>
-                  <button type="button" disabled={savingAction} onClick={blockAuthor} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg disabled:opacity-50">
-                    <ShieldOff className="w-3.5 h-3.5" /> Block @{post.author.username}
-                  </button>
-                  <button type="button" onClick={() => setReportOpen(true)} className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg">
+                  {confirmBlock ? (
+                    <div className="flex items-center gap-1 px-1.5 py-1">
+                      <button
+                        type="button"
+                        disabled={savingAction}
+                        onClick={() => void blockAuthor()}
+                        className="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        Block
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBlock(false)}
+                        className="px-2 py-1.5 rounded-lg text-xs ng-muted hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() => setConfirmBlock(true)}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50"
+                    >
+                      <ShieldOff className="w-3.5 h-3.5" /> Block @{post.author.username}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  >
                     <Flag className="w-3.5 h-3.5" /> Report account
                   </button>
                 </>
@@ -394,6 +554,40 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
             <Bookmark className="w-[22px] h-[22px]" fill={post.isSaved ? 'currentColor' : 'none'} strokeWidth={1.9} />
           </button>
         </div>
+
+        {collectionBarOpen && post.isSaved && firebaseUser?.emailVerified && (
+          <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 rounded-xl border ng-border ng-surface-alt">
+            <span className="text-[11px] font-medium ng-muted mr-1">
+              {collectionNotice || 'Save to:'}
+            </span>
+            {QUICK_BOOKMARK_COLLECTIONS.map((col) => {
+              const active = selectedCollection === col;
+              return (
+                <button
+                  key={col}
+                  type="button"
+                  onClick={() => void assignBookmarkCollection(col)}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--ng-brand-blue)' : 'var(--ng-surface)',
+                    color: active ? '#ffffff' : 'var(--ng-text)',
+                    borderColor: active ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                  }}
+                >
+                  {col}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setCollectionBarOpen(false)}
+              aria-label="Close collection picker"
+              className="ml-auto p-1 ng-muted hover:opacity-80"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         <div className="text-sm font-semibold font-mono-num flex items-center">
           <button

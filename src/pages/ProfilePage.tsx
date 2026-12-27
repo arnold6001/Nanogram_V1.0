@@ -6,6 +6,7 @@ import { UserListModal } from '../components/UserListModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { deleteSyncedChronicleFromFirestore } from '../lib/firebase';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { PostItem, UserProfile } from '../types';
 
@@ -57,6 +58,8 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   const [shareOpen, setShareOpen] = useState(false);
   const [avatarPreviewOpen, setAvatarPreviewOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [confirmDeleteChronicleId, setConfirmDeleteChronicleId] = useState<number | null>(null);
+  const [confirmBlock, setConfirmBlock] = useState(false);
   const [gridSort, setGridSort] = useState<'latest' | 'liked' | 'discussed'>('latest');
   const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('other');
   const [actionBusy, setActionBusy] = useState(false);
@@ -141,9 +144,14 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   }, [tab, archiveLoaded, profile]);
 
   const deleteArchiveChronicle = async (id: number) => {
-    if (!window.confirm('Delete this Chronicle permanently?')) return;
+    if (confirmDeleteChronicleId !== id) {
+      setConfirmDeleteChronicleId(id);
+      return;
+    }
+    setConfirmDeleteChronicleId(null);
     try {
       await apiRequest(`/api/chronicles/${id}`, { method: 'DELETE' });
+      void deleteSyncedChronicleFromFirestore(id).catch(() => {});
       setArchiveItems((prev) => prev.filter((item) => item.id !== id));
     } catch (err) {
       setError((err as Error).message);
@@ -196,7 +204,12 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
   };
 
   const blockProfile = async () => {
-    if (!profile || !window.confirm(`Block @${profile.username}? Their content and messages will be hidden.`)) return;
+    if (!profile) return;
+    if (!confirmBlock) {
+      setConfirmBlock(true);
+      return;
+    }
+    setConfirmBlock(false);
     setActionBusy(true);
     try {
       await apiRequest(`/api/users/${profile.id}/block`, { method: 'POST' });
@@ -454,11 +467,15 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                     type="button"
                     disabled={actionBusy}
                     onClick={blockProfile}
-                    aria-label={`Block ${profile.username}`}
-                    title="Block account"
-                    className="min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center"
+                    aria-label={confirmBlock ? `Confirm block ${profile.username}` : `Block ${profile.username}`}
+                    title={confirmBlock ? 'Tap again to block' : 'Block account'}
+                    className={
+                      confirmBlock
+                        ? 'px-2.5 min-h-[34px] rounded-lg bg-rose-600 text-white text-[11px] font-semibold flex items-center justify-center'
+                        : 'min-w-[34px] min-h-[34px] rounded-lg ng-surface-alt border ng-border flex items-center justify-center'
+                    }
                   >
-                    <ShieldOff className="w-4 h-4" />
+                    {confirmBlock ? 'Block?' : <ShieldOff className="w-4 h-4" />}
                   </button>
                   <button
                     type="button"
@@ -630,10 +647,14 @@ export function ProfilePage({ username, onNavigate, onStartMessage }: ProfilePag
                   <button
                     type="button"
                     onClick={() => void deleteArchiveChronicle(item.id)}
-                    aria-label="Delete archived Chronicle"
-                    className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center opacity-90 hover:bg-rose-600 transition-colors"
+                    aria-label={confirmDeleteChronicleId === item.id ? 'Confirm delete archived Chronicle' : 'Delete archived Chronicle'}
+                    className={
+                      confirmDeleteChronicleId === item.id
+                        ? 'absolute top-2 right-2 px-2 h-7 rounded-full bg-rose-600 text-white text-[10px] font-bold flex items-center justify-center shadow'
+                        : 'absolute top-2 right-2 w-7 h-7 rounded-full bg-black/65 text-white flex items-center justify-center opacity-90 hover:bg-rose-600 transition-colors'
+                    }
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    {confirmDeleteChronicleId === item.id ? 'Delete?' : <Trash2 className="w-3.5 h-3.5" />}
                   </button>
                   <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/85 via-black/40 to-transparent text-white text-[10px] space-y-0.5">
                     {item.caption && <p className="truncate font-medium">{item.caption}</p>}

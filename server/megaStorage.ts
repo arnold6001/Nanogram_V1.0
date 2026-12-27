@@ -100,8 +100,12 @@ function isMegaAuthError(err: unknown): boolean {
 
 function formatFriendlyMegaError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err || 'Unknown MEGA error');
-  if (raw.toLowerCase().includes('enoent (-9)') || raw.toLowerCase().includes('wrong password')) {
+  const lower = raw.toLowerCase();
+  if (lower.includes('enoent (-9)') || lower.includes('wrong password')) {
     return 'Invalid MEGA email or password (ENOENT -9). Double-check MEGA credentials and make sure 2FA is not blocking login.';
+  }
+  if (lower.includes('eblocked') || lower.includes('user blocked')) {
+    return 'This MEGA account is blocked or locked (EBLOCKED -16). Sign in directly at mega.nz to unlock it or use another MEGA account.';
   }
   return raw;
 }

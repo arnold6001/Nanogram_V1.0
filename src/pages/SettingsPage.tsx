@@ -28,6 +28,7 @@ import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
 import {
   checkFirestoreHealth,
+  exportCloudBackupFromFirestore,
   FIREBASE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
 } from '../lib/firebase';
@@ -62,6 +63,8 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
     syncing,
     syncSummary,
     syncError,
+    autoSync,
+    setAutoSync,
     connectGoogle,
     disconnectGoogle,
     syncNow,
@@ -736,6 +739,50 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
                       </div>
                     </div>
 
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t ng-border">
+                      <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={autoSync}
+                          onChange={(e) => setAutoSync(e.target.checked)}
+                          className="w-4 h-4 accent-[#0095f6]"
+                        />
+                        <span>Auto-sync changes to Cloud Firestore</span>
+                      </label>
+                      <button
+                        type="button"
+                        disabled={exportingBackup}
+                        onClick={() => {
+                          if (!firebaseUser) return;
+                          setExportingBackup(true);
+                          clearFeedback();
+                          void exportCloudBackupFromFirestore(firebaseUser.uid)
+                            .then((payload) => {
+                              const blob = new Blob([JSON.stringify(payload, null, 2)], {
+                                type: 'application/json',
+                              });
+                              const url = URL.createObjectURL(blob);
+                              const link = document.createElement('a');
+                              link.href = url;
+                              link.download = `nanogram-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
+                              document.body.appendChild(link);
+                              link.click();
+                              link.remove();
+                              URL.revokeObjectURL(url);
+                              setNotice('Downloaded your Cloud Firestore backup (JSON).');
+                            })
+                            .catch((err) => {
+                              setError(err instanceof Error ? err.message : 'Could not export backup.');
+                            })
+                            .finally(() => setExportingBackup(false));
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border ng-border ng-surface text-xs font-semibold min-h-[36px] disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>{exportingBackup ? 'Exporting...' : 'Download JSON backup'}</span>
+                      </button>
+                    </div>
+
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] ng-muted">
                         {syncSummary?.syncedAt
@@ -762,7 +809,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
               </div>
 
               <p className="text-xs ng-muted leading-relaxed">
-                Your contact email and phone number are stored in an isolated private document readable only by you and the platform owner. Posts, Chronicles, 24h Notes, Drafts, and Bookmarks sync directly to Cloud Firestore when connected.
+                No external PostgreSQL database or JWT keys are required. Nanogram runs automatically on built-in storage and syncs your profile, posts, Chronicles, 24h Status Notes, Drafts, and Bookmarks directly to Cloud Firestore when connected. Your contact email and phone number stay isolated in a private document readable only by you and the platform owner.
               </p>
             </div>
           )}

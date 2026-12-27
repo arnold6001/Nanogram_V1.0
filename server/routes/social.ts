@@ -13,7 +13,7 @@ import {
   syncPostHashtags,
   syncPostTags,
 } from '../social-data.ts';
-import { saveUploadedMedia } from '../megaStorage.ts';
+import { deleteMegaFileByUrl, saveUploadedMedia } from '../megaStorage.ts';
 import {
   getMediaKindFromMime,
   uploadAvatar,
@@ -1006,7 +1006,7 @@ router.patch('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
   res.json({ id: postId, caption: parsed.data.caption, taggedUsers });
 });
 
-// DELETE /api/posts/:id (Delete the signed-in user's post)
+// DELETE /api/posts/:id (Delete the signed-in user's post, or any post for admins)
 router.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
   const postId = Number(req.params.id);
   if (!Number.isInteger(postId) || postId <= 0) {
@@ -1015,14 +1015,36 @@ router.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
   }
 
   const db = getDb();
-  const post = db.prepare('SELECT id, post_type FROM posts WHERE id = ? AND user_id = ?').get(postId, req.user!.id) as
-    | { id: number; post_type: 'post' | 'insight' }
+  const post = db
+    .prepare('SELECT id, user_id, post_type, media_url FROM posts WHERE id = ?')
+    .get(postId) as
+    | { id: number; user_id: number; post_type: 'post' | 'insight'; media_url: string }
     | undefined;
   if (!post) {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
-  db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
+  const isAdmin = req.user!.role === 'admin';
+  if (post.user_id !== req.user!.id && !isAdmin) {
+    res.status(403).json({ error: 'You can only delete your own posts.' });
+    return;
+  }
+
+  const deleteTx = db.transaction(() => {
+    db.prepare('DELETE FROM likes WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM comments WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM saved_posts WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM post_hashtags WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM post_tags WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM notifications WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
+  });
+  deleteTx();
+
+  if (post.media_url) {
+    void deleteMegaFileByUrl(post.media_url);
+  }
+
   recordActivityLog({
     level: 'warning',
     category: 'content',
@@ -1031,7 +1053,7 @@ router.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     targetLabel: `${post.post_type}:${postId}`,
     ipAddress: getClientIp(req),
   });
-  res.json({ ok: true });
+  res.json({ ok: true, id: postId });
 });
 
 // POST /api/posts/:id/save

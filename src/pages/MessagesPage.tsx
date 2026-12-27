@@ -80,6 +80,8 @@ export function MessagesPage({
   const [attachment, setAttachment] = useState<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
+  const [recordingSec, setRecordingSec] = useState(0);
+  const [confirmUnsendId, setConfirmUnsendId] = useState<number | null>(null);
   const [peerTyping, setPeerTyping] = useState(false);
   const [reactionMenuMessageId, setReactionMenuMessageId] = useState<number | null>(null);
   const [messageError, setMessageError] = useState('');
@@ -93,6 +95,8 @@ export function MessagesPage({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordShouldSendRef = useRef(true);
   const typingTimeoutRef = useRef<number | null>(null);
   const typingActiveRef = useRef(false);
 
@@ -347,7 +351,11 @@ export function MessagesPage({
 
   const unsendMessage = async (message: DirectMessage) => {
     if (!activePeer) return;
-    if (!window.confirm('Unsend this message for everyone in the conversation?')) return;
+    if (confirmUnsendId !== message.id) {
+      setConfirmUnsendId(message.id);
+      return;
+    }
+    setConfirmUnsendId(null);
     try {
       await apiRequest(`/api/messages/${message.id}`, { method: 'DELETE' });
       if (user) {
@@ -366,41 +374,170 @@ export function MessagesPage({
     }
   };
 
+  const clearRecordTimer = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+  };
+
+  const stopVoiceRecording = (shouldSend: boolean) => {
+    recordShouldSendRef.current = shouldSend;
+    clearRecordTimer();
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch {
+        // ignore stop race
+      }
+    } else {
+      streamRef.current?.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+      recorderRef.current = null;
+      setRecording(false);
+      setRecordingSec(0);
+    }
+  };
+
+  const uploadAndSendVoiceNote = async (file: File) => {
+    if (!activePeer || !user) return;
+    setUploading(true);
+    setMessageError('');
+    try {
+      const uploaded = await uploadFirebaseChatMedia(
+        getFirebaseChatId(user.id, activePeer.id),
+        file
+      );
+      const res = await apiRequest<{ message: DirectMessage }>('/api/messages', {
+        method: 'POST',
+        body: {
+          receiverId: activePeer.id,
+          body: '',
+          mediaUrl: uploaded.mediaUrl,
+          mediaKind: 'audio',
+          replyToId: replyTarget?.id,
+        },
+      });
+      setMessages((prev) => [...prev, res.message]);
+      setReplyTarget(null);
+      loadConversations();
+      if (user) {
+        void sendFirebaseMessage({
+          chatId: getFirebaseChatId(user.id, activePeer.id),
+          senderId: user.id,
+          recipientId: activePeer.id,
+          text: '',
+          mediaUrl: uploaded.mediaUrl,
+          mediaType: 'audio',
+          replyTo: null,
+        });
+      }
+    } catch (err) {
+      setMessageError(err instanceof Error ? err.message : 'Could not send voice message.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const startVoiceRecording = async () => {
+    if (!activePeer || !user) {
+      setMessageError('Open a conversation before recording a voice message.');
+      return;
+    }
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setMessageError('Voice recording is not supported by this browser.');
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
       streamRef.current = stream;
-      const recorder = new MediaRecorder(stream);
+
+      const candidateTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+        'audio/ogg',
+      ];
+      const supportedMime =
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidateTypes.find((t) => MediaRecorder.isTypeSupported(t)) || ''
+          : '';
+
+      const recorder = supportedMime
+        ? new MediaRecorder(stream, { mimeType: supportedMime })
+        : new MediaRecorder(stream);
+
       const chunks: Blob[] = [];
+      recordShouldSendRef.current = true;
       recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.push(event.data);
+        if (event.data && event.data.size > 0) chunks.push(event.data);
       };
-      recorder.onstop = () => {
+      recorder.onerror = () => {
+        clearRecordTimer();
         stream.getTracks().forEach((track) => track.stop());
         streamRef.current = null;
         recorderRef.current = null;
         setRecording(false);
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        const extension = blob.type.includes('mp4') ? 'm4a' : blob.type.includes('ogg') ? 'ogg' : 'webm';
-        void uploadAttachment(new File([blob], `voice-message.${extension}`, { type: blob.type }));
+        setRecordingSec(0);
+        setMessageError('Recording failed. Check microphone permissions and try again.');
       };
+      recorder.onstop = () => {
+        clearRecordTimer();
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        recorderRef.current = null;
+        const shouldSend = recordShouldSendRef.current;
+        setRecording(false);
+        setRecordingSec(0);
+        if (!shouldSend) return;
+
+        const baseMime = (recorder.mimeType || supportedMime || 'audio/webm').split(';', 1)[0].trim().toLowerCase();
+        const safeMime = baseMime.startsWith('audio/') ? baseMime : 'audio/webm';
+        const blob = new Blob(chunks, { type: safeMime });
+        if (blob.size < 256) {
+          setMessageError('Recording was too short. Speak for at least 1 second and tap Send.');
+          return;
+        }
+        const extension = safeMime.includes('mp4') || safeMime.includes('m4a')
+          ? 'm4a'
+          : safeMime.includes('ogg')
+            ? 'ogg'
+            : safeMime.includes('aac')
+              ? 'aac'
+              : 'webm';
+        const voiceFile = new File([blob], `voice-message-${Date.now()}.${extension}`, {
+          type: safeMime,
+        });
+        void uploadAndSendVoiceNote(voiceFile);
+      };
+
       recorderRef.current = recorder;
-      recorder.start();
+      recorder.start(250);
       setRecording(true);
+      setRecordingSec(0);
+      clearRecordTimer();
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSec((s) => s + 1);
+      }, 1000);
       setMessageError('');
     } catch {
-      setMessageError('Microphone access was denied or unavailable.');
+      setMessageError('Microphone access was denied or unavailable in this browser.');
     }
   };
 
   useEffect(() => () => {
+    clearRecordTimer();
     if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
     streamRef.current?.getTracks().forEach((track) => track.stop());
-    if (recorderRef.current?.state === 'recording') recorderRef.current.stop();
+    if (recorderRef.current?.state === 'recording') {
+      recordShouldSendRef.current = false;
+      recorderRef.current.stop();
+    }
   }, []);
 
   const lastOutgoingMessageId = [...messages].reverse().find((message) => message.fromSelf)?.id;
@@ -838,7 +975,18 @@ export function MessagesPage({
                         <video src={msg.mediaUrl} controls playsInline className="max-h-80 max-w-full" />
                       )}
                       {msg.mediaUrl && msg.mediaKind === 'audio' && (
-                        <audio src={msg.mediaUrl} controls className="max-w-[min(18rem,75vw)] px-2 py-2" />
+                        <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px] max-w-[min(19rem,76vw)]">
+                          <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
+                            <Mic className="w-3.5 h-3.5 shrink-0" />
+                            <span>Voice note</span>
+                          </div>
+                          <audio
+                            src={msg.mediaUrl}
+                            controls
+                            preload="metadata"
+                            className="w-full h-9"
+                          />
+                        </div>
                       )}
                       {msg.sharedPost && (
                         <button
@@ -932,10 +1080,15 @@ export function MessagesPage({
                               <button
                                 type="button"
                                 onClick={() => void unsendMessage(msg)}
-                                aria-label="Unsend message"
-                                className="ng-muted hover:opacity-70"
+                                aria-label={confirmUnsendId === msg.id ? 'Confirm unsend message' : 'Unsend message'}
+                                title={confirmUnsendId === msg.id ? 'Tap again to unsend' : 'Unsend'}
+                                className={
+                                  confirmUnsendId === msg.id
+                                    ? 'px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold'
+                                    : 'ng-muted hover:opacity-70'
+                                }
                               >
-                                <Trash2 className="w-3 h-3" />
+                                {confirmUnsendId === msg.id ? 'Unsend?' : <Trash2 className="w-3 h-3" />}
                               </button>
                             </>
                           )}
@@ -994,59 +1147,84 @@ export function MessagesPage({
                     </button>
                   </div>
                 )}
-                <form onSubmit={sendMessage} className="flex items-center gap-2">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*,video/*,audio/*"
-                    className="hidden"
-                    onChange={(event) => {
-                      const file = event.currentTarget.files?.[0];
-                      if (file) void uploadAttachment(file);
-                      event.currentTarget.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploading || Boolean(editingMessage)}
-                    aria-label="Attach image, video, or audio"
-                    className="min-w-[40px] min-h-[40px] rounded-xl ng-muted flex items-center justify-center disabled:opacity-40"
-                  >
-                    <ImagePlus className="w-5 h-5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => recording ? recorderRef.current?.stop() : void startVoiceRecording()}
-                    disabled={uploading || Boolean(editingMessage)}
-                    aria-label={recording ? 'Stop voice recording' : 'Record voice message'}
-                    className={`min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center disabled:opacity-40 ${
-                      recording ? 'text-red-500' : 'ng-muted'
-                    }`}
-                  >
-                    {recording ? <Check className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-                  </button>
-                  <input
-                    type="text"
-                    value={draft}
-                    onChange={(event) => {
-                      setDraft(event.target.value);
-                      if (!editingMessage) announceTyping();
-                    }}
-                    placeholder={editingMessage ? 'Edit your message...' : 'Write a message...'}
-                    maxLength={1000}
-                    className="flex-1 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                    style={{ color: 'var(--ng-text)' }}
-                  />
-                  <button
-                    type="submit"
-                    disabled={(!draft.trim() && !attachment) || sending || uploading}
-                    aria-label={editingMessage ? 'Save edited message' : 'Send message'}
-                    className="min-w-[44px] min-h-[44px] rounded-xl ng-btn-primary flex items-center justify-center disabled:opacity-45"
-                  >
-                    {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                  </button>
-                </form>
+                {recording ? (
+                  <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 min-h-[46px]">
+                    <button
+                      type="button"
+                      onClick={() => stopVoiceRecording(false)}
+                      aria-label="Discard voice recording"
+                      className="w-9 h-9 rounded-full bg-white/10 text-rose-500 flex items-center justify-center hover:bg-rose-500/20 shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                    <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                    <span className="text-sm font-semibold font-mono-num">
+                      {Math.floor(recordingSec / 60)}:{String(recordingSec % 60).padStart(2, '0')}
+                    </span>
+                    <span className="text-xs ng-muted truncate flex-1">Recording voice note…</span>
+                    <button
+                      type="button"
+                      onClick={() => stopVoiceRecording(true)}
+                      aria-label="Send voice recording"
+                      className="px-3.5 h-9 rounded-full ng-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      Send
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={sendMessage} className="flex items-center gap-2">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*,video/*,audio/*"
+                      className="hidden"
+                      onChange={(event) => {
+                        const file = event.currentTarget.files?.[0];
+                        if (file) void uploadAttachment(file);
+                        event.currentTarget.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploading || Boolean(editingMessage)}
+                      aria-label="Attach image, video, or audio"
+                      className="min-w-[40px] min-h-[40px] rounded-xl ng-muted flex items-center justify-center disabled:opacity-40"
+                    >
+                      <ImagePlus className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startVoiceRecording()}
+                      disabled={uploading || Boolean(editingMessage)}
+                      aria-label="Record voice message"
+                      className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center ng-muted hover:text-[#5b9bff] disabled:opacity-40"
+                    >
+                      <Mic className="w-5 h-5" />
+                    </button>
+                    <input
+                      type="text"
+                      value={draft}
+                      onChange={(event) => {
+                        setDraft(event.target.value);
+                        if (!editingMessage) announceTyping();
+                      }}
+                      placeholder={uploading ? 'Uploading media…' : editingMessage ? 'Edit your message...' : 'Write a message...'}
+                      maxLength={1000}
+                      className="flex-1 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
+                      style={{ color: 'var(--ng-text)' }}
+                    />
+                    <button
+                      type="submit"
+                      disabled={(!draft.trim() && !attachment) || sending || uploading}
+                      aria-label={editingMessage ? 'Save edited message' : 'Send message'}
+                      className="min-w-[44px] min-h-[44px] rounded-xl ng-btn-primary flex items-center justify-center disabled:opacity-45"
+                    >
+                      {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                    </button>
+                  </form>
+                )}
               </div>
             </>
           ) : (

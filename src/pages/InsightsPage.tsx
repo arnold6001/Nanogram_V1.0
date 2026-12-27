@@ -5,7 +5,14 @@ import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
+import { useFirebase } from '../context/FirebaseContext';
 import { apiRequest } from '../lib/api';
+import {
+  deleteCloudBookmark,
+  deleteSyncedPostFromFirestore,
+  saveCloudBookmark,
+  updateSyncedPostInFirestore,
+} from '../lib/firebase';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { CommentItem, PostItem } from '../types';
 
@@ -17,6 +24,8 @@ interface InsightsPageProps {
 
 export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsPageProps) {
   const { user } = useAuth();
+  const { firebaseUser, autoSync, refreshCounts } = useFirebase();
+  const canMirrorToCloud = Boolean(firebaseUser?.emailVerified && user && autoSync);
   const [insights, setInsights] = useState<PostItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -25,6 +34,9 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentBody, setCommentBody] = useState('');
   const [soundEnabledId, setSoundEnabledId] = useState<number | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [editingInsight, setEditingInsight] = useState<PostItem | null>(null);
+  const [editCaptionDraft, setEditCaptionDraft] = useState('');
 
   const loadInsights = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -55,6 +67,9 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           i.id === item.id ? { ...i, isLiked: res.isLiked, likesCount: res.likesCount } : i
         )
       );
+      if (item.author.id === user?.id && canMirrorToCloud) {
+        void updateSyncedPostInFirestore(item.id, { likesCount: res.likesCount }).catch(() => {});
+      }
     } catch {
       // ignore
     }
@@ -86,29 +101,60 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
         body: { saved: !item.isSaved },
       });
       setInsights((prev) => prev.map((post) => post.id === item.id ? { ...post, isSaved: res.isSaved } : post));
+      if (firebaseUser?.emailVerified && user) {
+        if (res.isSaved) {
+          void saveCloudBookmark(user, item, 'Saved')
+            .then(() => refreshCounts())
+            .catch(() => {});
+        } else {
+          void deleteCloudBookmark(item.id)
+            .then(() => refreshCounts())
+            .catch(() => {});
+        }
+      }
     } catch {
       return;
     }
   };
 
-  const editInsightCaption = async (item: PostItem) => {
-    const caption = window.prompt('Edit caption', item.caption);
-    if (caption === null || caption.length > 600) return;
+  const editInsightCaption = (item: PostItem) => {
+    setEditingInsight(item);
+    setEditCaptionDraft(item.caption);
+  };
+
+  const submitEditCaption = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingInsight || editCaptionDraft.length > 600) return;
     try {
-      const res = await apiRequest<{ caption: string }>(`/api/posts/${item.id}`, {
+      const res = await apiRequest<{ caption: string }>(`/api/posts/${editingInsight.id}`, {
         method: 'PATCH',
-        body: { caption },
+        body: { caption: editCaptionDraft },
       });
-      setInsights((prev) => prev.map((post) => post.id === item.id ? { ...post, caption: res.caption } : post));
+      setInsights((prev) =>
+        prev.map((post) => (post.id === editingInsight.id ? { ...post, caption: res.caption } : post))
+      );
+      if (editingInsight.author.id === user?.id && canMirrorToCloud) {
+        void updateSyncedPostInFirestore(editingInsight.id, { caption: res.caption }).catch(() => {});
+      }
+      setEditingInsight(null);
     } catch {
       return;
     }
   };
 
   const deleteInsight = async (item: PostItem) => {
-    if (!window.confirm('Delete this Insight? This cannot be undone.')) return;
+    if (confirmDeleteId !== item.id) {
+      setConfirmDeleteId(item.id);
+      return;
+    }
+    setConfirmDeleteId(null);
     try {
       await apiRequest(`/api/posts/${item.id}`, { method: 'DELETE' });
+      if (item.author.id === user?.id && canMirrorToCloud) {
+        void deleteSyncedPostFromFirestore(item.id)
+          .then(() => refreshCounts())
+          .catch(() => {});
+      }
       setInsights((prev) => prev.filter((post) => post.id !== item.id));
     } catch {
       return;
@@ -299,9 +345,18 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
               <Send className="w-7 h-7 drop-shadow" />
               <span className="text-xs font-mono-num">{formatCount(item.sharesCount)}</span>
             </button>
-            {user?.id === item.author.id && (
-              <button type="button" onClick={() => deleteInsight(item)} aria-label="Delete Insight" className="min-w-[44px] min-h-[44px] flex items-center justify-center text-red-200">
-                <X className="w-6 h-6 drop-shadow" />
+            {(user?.id === item.author.id || user?.role === 'admin') && (
+              <button
+                type="button"
+                onClick={() => void deleteInsight(item)}
+                aria-label={confirmDeleteId === item.id ? 'Confirm delete Insight' : 'Delete Insight'}
+                className={
+                  confirmDeleteId === item.id
+                    ? 'px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold shadow'
+                    : 'min-w-[44px] min-h-[44px] flex items-center justify-center text-red-200'
+                }
+              >
+                {confirmDeleteId === item.id ? 'Delete?' : <X className="w-6 h-6 drop-shadow" />}
               </button>
             )}
           </div>
@@ -379,6 +434,48 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
               </button>
             </form>
           </div>
+        </div>
+      )}
+      {editingInsight && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          onClick={() => setEditingInsight(null)}
+        >
+          <form
+            onSubmit={submitEditCaption}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md ng-surface border ng-border rounded-2xl p-5 space-y-3 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold">Edit caption</h2>
+              <button type="button" onClick={() => setEditingInsight(null)} className="ng-muted p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              maxLength={600}
+              value={editCaptionDraft}
+              onChange={(e) => setEditCaptionDraft(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+              style={{ color: 'var(--ng-text)' }}
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingInsight(null)}
+                className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl ng-btn-primary text-xs font-semibold"
+              >
+                Save
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>
