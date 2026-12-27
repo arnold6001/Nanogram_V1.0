@@ -31,6 +31,13 @@ function NanogramRouter() {
     const peer = Number(params.get('peer'));
     return Number.isInteger(peer) && peer > 0 ? peer : null;
   });
+  const [messagePeerUsername, setMessagePeerUsername] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const uname = params.get('username')?.trim();
+    if (uname) return uname;
+    if (window.location.pathname === '/ai') return 'nanobot';
+    return null;
+  });
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [toast, setToast] = useState<{ title: string; body: string; target: string } | null>(null);
@@ -38,12 +45,28 @@ function NanogramRouter() {
 
   const navigate = useCallback((nextPath: string) => {
     const [pathOnly, queryString] = nextPath.split('?');
-    const normalizedPath = pathOnly || '/';
+    let normalizedPath = pathOnly || '/';
+    if (normalizedPath === '/ai') {
+      normalizedPath = '/messages';
+      setMessagePeerId(null);
+      setMessagePeerUsername('nanobot');
+      window.history.pushState({}, '', '/messages?username=nanobot');
+      setPathname('/messages');
+      window.scrollTo({ top: 0 });
+      return;
+    }
     if (queryString) {
       const params = new URLSearchParams(queryString);
       const peer = Number(params.get('peer'));
-      if (normalizedPath.startsWith('/messages') && Number.isInteger(peer) && peer > 0) {
-        setMessagePeerId(peer);
+      const uname = params.get('username')?.trim();
+      if (normalizedPath.startsWith('/messages')) {
+        if (Number.isInteger(peer) && peer > 0) {
+          setMessagePeerId(peer);
+          setMessagePeerUsername(null);
+        } else if (uname) {
+          setMessagePeerId(null);
+          setMessagePeerUsername(uname);
+        }
       }
     }
     const fullUrl = queryString ? `${normalizedPath}?${queryString}` : normalizedPath;
@@ -56,11 +79,22 @@ function NanogramRouter() {
 
   useEffect(() => {
     const onPopState = () => {
-      setPathname(window.location.pathname || '/');
+      const currentPath = window.location.pathname || '/';
+      setPathname(currentPath === '/ai' ? '/messages' : currentPath);
       const params = new URLSearchParams(window.location.search);
       const peer = Number(params.get('peer'));
-      if (window.location.pathname.startsWith('/messages') && Number.isInteger(peer) && peer > 0) {
-        setMessagePeerId(peer);
+      const uname = params.get('username')?.trim();
+      if (currentPath === '/ai') {
+        setMessagePeerId(null);
+        setMessagePeerUsername('nanobot');
+      } else if (currentPath.startsWith('/messages')) {
+        if (Number.isInteger(peer) && peer > 0) {
+          setMessagePeerId(peer);
+          setMessagePeerUsername(null);
+        } else if (uname) {
+          setMessagePeerId(null);
+          setMessagePeerUsername(uname);
+        }
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -202,6 +236,7 @@ function NanogramRouter() {
     content = (
       <MessagesPage
         initialPeerId={messagePeerId}
+        initialPeerUsername={messagePeerUsername}
         onNavigate={navigate}
         onOpenCreate={() => setCreateMode('post')}
         unreadNotificationsCount={unreadNotificationsCount}

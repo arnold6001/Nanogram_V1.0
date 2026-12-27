@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
-import { Clapperboard, Clock, FileText, ImagePlus, Tag, Trash2, UploadCloud, X } from 'lucide-react';
+import { Clapperboard, Clock, FileText, ImagePlus, Sparkles, Tag, Trash2, UploadCloud, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useFirebase } from '../context/FirebaseContext';
@@ -51,6 +51,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const [error, setError] = useState('');
   const [draftNotice, setDraftNotice] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
+  const [aiCaptionBusy, setAiCaptionBusy] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
   const [drafts, setDrafts] = useState<CloudDraftRecord[]>([]);
   const [offlineDrafts, setOfflineDrafts] = useState<OfflineDraftItem[]>(() => getOfflineDrafts());
@@ -113,6 +114,29 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       setDraftNotice('Saved offline on this device — will sync when online.');
     } finally {
       setDraftBusy(false);
+    }
+  };
+
+  const handleGenerateAiCaption = async () => {
+    if (aiCaptionBusy) return;
+    setAiCaptionBusy(true);
+    setError('');
+    setDraftNotice('');
+    try {
+      const res = await apiRequest<{ caption: string }>('/api/ai/caption', {
+        method: 'POST',
+        body: {
+          mode,
+          topic: caption.trim(),
+          tone: 'chill',
+        },
+      });
+      setCaption(res.caption);
+      setDraftNotice('Nano AI wrote a caption for you!');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Nano AI could not write a caption right now.');
+    } finally {
+      setAiCaptionBusy(false);
     }
   };
 
@@ -585,8 +609,21 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             </label>
           )}
 
-          {/* Quick caption templates */}
+          {/* Quick caption templates + Nano AI writer */}
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+            <button
+              type="button"
+              disabled={aiCaptionBusy}
+              onClick={() => void handleGenerateAiCaption()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0 transition-opacity hover:opacity-90 disabled:opacity-50"
+              style={{
+                backgroundColor: 'var(--ng-brand-blue)',
+                color: '#ffffff',
+              }}
+            >
+              <Sparkles className={`w-3 h-3 ${aiCaptionBusy ? 'animate-pulse' : ''}`} />
+              <span>{aiCaptionBusy ? 'Writing...' : 'Write with Nano AI'}</span>
+            </button>
             {[
               { label: 'Daily vibe', text: 'Current mood and daily vibe ✨ #dailyvibe' },
               { label: 'Now playing', text: 'This track has been on repeat all day 🎧 #nowplaying' },

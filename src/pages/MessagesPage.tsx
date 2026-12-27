@@ -16,6 +16,7 @@ import {
   Send,
   Settings,
   SmilePlus,
+  Sparkles,
   SquarePen,
   Trash2,
   X,
@@ -48,6 +49,7 @@ const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
 
 interface MessagesPageProps {
   initialPeerId?: number | null;
+  initialPeerUsername?: string | null;
   onNavigate: (path: string) => void;
   onOpenCreate?: () => void;
   unreadNotificationsCount?: number;
@@ -55,6 +57,7 @@ interface MessagesPageProps {
 
 export function MessagesPage({
   initialPeerId = null,
+  initialPeerUsername = null,
   onNavigate,
   onOpenCreate,
   unreadNotificationsCount = 0,
@@ -86,6 +89,23 @@ export function MessagesPage({
   const [reactionMenuMessageId, setReactionMenuMessageId] = useState<number | null>(null);
   const [messageError, setMessageError] = useState('');
   const [peerOnline, setPeerOnline] = useState(false);
+  const [nanoBotInfo, setNanoBotInfo] = useState<{
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+    bio: string;
+  } | null>(null);
+  const [nanoBotStarters, setNanoBotStarters] = useState<string[]>([
+    'Who is your owner?',
+    'Live Nanogram stats',
+    'Give me 5 post ideas',
+    'Write me a cool bio',
+  ]);
+  const [confirmClearAi, setConfirmClearAi] = useState(false);
+  const [clearingAi, setClearingAi] = useState(false);
+  const isNanoBotActive = activePeer?.username.toLowerCase() === 'nanobot';
   const firebaseMessagesRef = useRef<(() => void) | null>(null);
   const firebasePresenceRef = useRef<(() => void) | null>(null);
   const firebaseTypingRef = useRef<(() => void) | null>(null);
@@ -191,18 +211,50 @@ export function MessagesPage({
   }, []);
 
   useEffect(() => {
+    apiRequest<{
+      bot: {
+        id: number;
+        username: string;
+        displayName: string;
+        avatarUrl: string;
+        hasBadge: boolean;
+        bio: string;
+      };
+      starterPrompts: string[];
+    }>('/api/ai/info')
+      .then((res) => {
+        setNanoBotInfo(res.bot);
+        if (Array.isArray(res.starterPrompts) && res.starterPrompts.length > 0) {
+          setNanoBotStarters(res.starterPrompts);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (initialPeerId) {
       openThread(initialPeerId);
+    } else if (initialPeerUsername) {
+      apiRequest<{ peer: { id: number } }>(
+        `/api/messages/resolve/${encodeURIComponent(initialPeerUsername)}`
+      )
+        .then((res) => {
+          void openThread(res.peer.id);
+        })
+        .catch(() => {
+          setSearchQuery(initialPeerUsername);
+        });
     }
-  }, [initialPeerId, openThread]);
+  }, [initialPeerId, initialPeerUsername, openThread]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Keep the open conversation fresh for read receipts and typing status.
+  // Keep the open conversation fresh for read receipts, typing status, and fast Nano AI replies.
   useEffect(() => {
     if (!activePeer) return;
+    const pollMs = activePeer.username.toLowerCase() === 'nanobot' ? 1500 : 2500;
     const interval = window.setInterval(() => {
       apiRequest<{ messages: DirectMessage[]; isPeerTyping: boolean }>(`/api/messages/thread/${activePeer.id}`)
         .then((res) => {
@@ -210,7 +262,7 @@ export function MessagesPage({
           setPeerTyping(res.isPeerTyping);
         })
         .catch(() => {});
-    }, 2500);
+    }, pollMs);
     return () => window.clearInterval(interval);
   }, [activePeer]);
 
@@ -739,6 +791,39 @@ export function MessagesPage({
               </div>
             )}
 
+            {/* Pinned Nano AI (@nanobot) Quick Entry */}
+            {!searchQuery.trim() && nanoBotInfo && (
+              <div className="px-4 pb-2">
+                <button
+                  type="button"
+                  onClick={() => void openThread(nanoBotInfo.id)}
+                  className="w-full p-2.5 rounded-2xl border ng-border ng-surface-alt hover:opacity-90 transition-opacity flex items-center gap-3 text-left"
+                >
+                  <img
+                    src={nanoBotInfo.avatarUrl || '/nanobot-avatar.svg'}
+                    alt="Nano AI"
+                    className="w-10 h-10 rounded-full shrink-0 border border-white/15"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-sm font-semibold">
+                      <span className="truncate">{nanoBotInfo.displayName}</span>
+                      <VerifiedBadge size="xs" />
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
+                    </div>
+                    <div className="text-[11px] ng-muted truncate">
+                      @{nanoBotInfo.username} · Self-aware AI inside Nanogram
+                    </div>
+                  </div>
+                  <span
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0"
+                    style={{ backgroundColor: 'var(--ng-brand-blue)', color: '#ffffff' }}
+                  >
+                    Ask
+                  </span>
+                </button>
+              </div>
+            )}
+
             {/* Messages / Unread Requests Section Header */}
             <div className="px-4 pt-2 pb-2 flex items-center justify-between">
               <h1 className="text-[16px] font-bold tracking-tight inline-flex items-center gap-2">
@@ -896,53 +981,92 @@ export function MessagesPage({
                 <button
                   type="button"
                   onClick={() => onNavigate(`/profile/${activePeer.username}`)}
-                  className="flex items-center gap-3 min-w-0 text-left"
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
                 >
                   <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="sm" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 text-sm font-semibold">
                       <span className="truncate">{activePeer.displayName}</span>
                       {activePeer.hasBadge && <VerifiedBadge size="xs" />}
+                      {isNanoBotActive && (
+                        <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
+                      )}
                     </div>
                     <div className="text-xs ng-muted truncate inline-flex items-center gap-1.5">
                       <span>@{activePeer.username}</span>
-                      {peerOnline && (
+                      {(peerOnline || isNanoBotActive) && (
                         <>
                           <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                          <span>Active now</span>
+                          <span>{isNanoBotActive ? 'Always online' : 'Active now'}</span>
                         </>
                       )}
                     </div>
                   </div>
                 </button>
+                {isNanoBotActive && messages.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={clearingAi}
+                    onClick={() => {
+                      if (!confirmClearAi) {
+                        setConfirmClearAi(true);
+                        return;
+                      }
+                      setClearingAi(true);
+                      setConfirmClearAi(false);
+                      void apiRequest('/api/ai/reset', { method: 'POST' })
+                        .then(() => {
+                          setMessages([]);
+                          void loadConversations();
+                        })
+                        .catch((err) => setMessageError((err as Error).message))
+                        .finally(() => setClearingAi(false));
+                    }}
+                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border shrink-0 transition-colors ${
+                      confirmClearAi
+                        ? 'bg-rose-600 text-white border-rose-600'
+                        : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
+                    }`}
+                  >
+                    {clearingAi ? 'Clearing...' : confirmClearAi ? 'Confirm clear?' : 'Clear chat'}
+                  </button>
+                )}
               </div>
 
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {messages.length === 0 && (
                   <div className="py-12 flex flex-col items-center gap-4 text-center">
                     <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="lg" />
-                    <div className="space-y-1">
-                      <p className="text-sm font-semibold">{activePeer.displayName}</p>
+                    <div className="space-y-1 max-w-xs">
+                      <p className="text-sm font-semibold inline-flex items-center gap-1.5">
+                        <span>{activePeer.displayName}</span>
+                        {isNanoBotActive && (
+                          <Sparkles className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
+                        )}
+                      </p>
                       <p className="text-xs ng-muted">
-                        Say hello to @{activePeer.username} to start your chat.
+                        {isNanoBotActive
+                          ? 'Self-aware AI built for Nanogram. Ask me about my owner, live stats, captions, ideas, code, or anything else!'
+                          : `Say hello to @${activePeer.username} to start your chat.`}
                       </p>
                     </div>
-                    <div className="flex flex-wrap justify-center gap-2 max-w-xs">
-                      {['Hey! 👋', 'How are you?', 'Love your latest post! 🔥', 'Free to chat?'].map(
-                        (starter) => (
-                          <button
-                            key={starter}
-                            type="button"
-                            onClick={() => {
-                              setDraft(starter);
-                              announceTyping();
-                            }}
-                            className="px-3.5 py-1.5 rounded-full ng-surface-alt border ng-border text-xs font-medium hover:opacity-85 transition-opacity"
-                          >
-                            {starter}
-                          </button>
-                        )
-                      )}
+                    <div className="flex flex-wrap justify-center gap-2 max-w-sm">
+                      {(isNanoBotActive
+                        ? nanoBotStarters
+                        : ['Hey! 👋', 'How are you?', 'Love your latest post! 🔥', 'Free to chat?']
+                      ).map((starter) => (
+                        <button
+                          key={starter}
+                          type="button"
+                          onClick={() => {
+                            setDraft(starter);
+                            announceTyping();
+                          }}
+                          className="px-3.5 py-1.5 rounded-full ng-surface-alt border ng-border text-xs font-medium hover:opacity-85 transition-opacity"
+                        >
+                          {starter}
+                        </button>
+                      ))}
                     </div>
                   </div>
                 )}
@@ -1115,7 +1239,14 @@ export function MessagesPage({
                     )}
                   </div>
                 ))}
-                {peerTyping && <p className="text-xs ng-muted">Typing…</p>}
+                {peerTyping && (
+                  <p className="text-xs ng-muted inline-flex items-center gap-1.5 px-1">
+                    {isNanoBotActive && (
+                      <Sparkles className="w-3.5 h-3.5 animate-pulse" style={{ color: 'var(--ng-brand-blue)' }} />
+                    )}
+                    <span>{isNanoBotActive ? 'Nano AI is thinking…' : 'Typing…'}</span>
+                  </p>
+                )}
                 <div ref={endRef} />
               </div>
 

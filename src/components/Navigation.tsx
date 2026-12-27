@@ -8,6 +8,7 @@ import {
   PlusSquare,
   Search,
   Settings,
+  Sparkles,
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -46,6 +47,7 @@ export function Navigation({
     { id: 'saved', label: 'Saved', path: '/saved', icon: Bookmark, active: isSaved, badge: 0 },
     { id: 'insights', label: 'Insights', path: '/insights', icon: Clapperboard, active: isInsights, badge: 0 },
     { id: 'messages', label: 'Messages', path: '/messages', icon: MessageCircle, active: isMessages, badge: unreadMessagesCount },
+    { id: 'nanoai', label: 'Nano AI', path: '/ai', icon: Sparkles, active: false, badge: 0 },
     { id: 'notifications', label: 'Notifications', path: '/notifications', icon: Heart, active: isNotifications, badge: unreadNotificationsCount },
     { id: 'profile', label: 'Profile', path: `/profile/${user.username}`, icon: User, active: isProfile, badge: 0 },
     { id: 'settings', label: 'Settings', path: '/settings', icon: Settings, active: isSettings, badge: 0 },
@@ -162,6 +164,16 @@ export function Navigation({
           </button>
 
           <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('/ai')}
+              aria-label="Chat with Nano AI"
+              title="Nano AI (@nanobot)"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              style={{ color: 'var(--ng-brand-blue)' }}
+            >
+              <Sparkles className="w-5 h-5" />
+            </button>
             <button
               type="button"
               onClick={onOpenCreate}

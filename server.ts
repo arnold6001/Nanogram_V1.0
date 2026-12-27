@@ -7,6 +7,7 @@ import { PORT, ROOT_DIR, UPLOADS_DIR, ensureDirectories } from './server/config.
 import { closeDbSafely, getDb } from './server/db.ts';
 import { recordActivityLog } from './server/logger.ts';
 import adminRoutes from './server/routes/admin.ts';
+import aiRoutes from './server/routes/ai.ts';
 import authRoutes from './server/routes/auth.ts';
 import messageRoutes from './server/routes/messages.ts';
 import musicRoutes from './server/routes/music.ts';
@@ -135,6 +136,7 @@ async function startServer() {
   app.use('/api/auth', authRoutes);
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);
+  app.use('/api/ai', aiRoutes);
   app.use('/api/music', musicRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/admin', adminRoutes);

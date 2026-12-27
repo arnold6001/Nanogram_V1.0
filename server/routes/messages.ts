@@ -6,6 +6,7 @@ import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { isNanoBotUserId, triggerNanoBotReply } from '../nanoAi.ts';
 import { getClientIp, resolveSafeUploadPath } from '../security.ts';
 import { deleteMegaFileByUrl, isMegaMediaUrl, saveUploadedMedia } from '../megaStorage.ts';
 import { getMediaKindFromMime, uploadMessageMedia } from '../uploads.ts';
@@ -120,6 +121,34 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
     .sort((a, b) => b.lastMessage.createdAt - a.lastMessage.createdAt);
 
   res.json({ conversations });
+});
+
+// GET /api/messages/resolve/:username — resolve a username (e.g. nanobot) to peerId for DM deep links
+router.get('/resolve/:username', requireAuth, (req: AuthedRequest, res) => {
+  const username = String(req.params.username || '').trim().toLowerCase();
+  if (!username) {
+    res.status(400).json({ error: 'Username required.' });
+    return;
+  }
+  const db = getDb();
+  const peer = db
+    .prepare('SELECT id, username, display_name, avatar_url, has_badge FROM users WHERE LOWER(username) = ? AND is_banned = 0 LIMIT 1')
+    .get(username) as
+    | { id: number; username: string; display_name: string; avatar_url: string; has_badge: number }
+    | undefined;
+  if (!peer) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  res.json({
+    peer: {
+      id: peer.id,
+      username: peer.username,
+      displayName: peer.display_name,
+      avatarUrl: peer.avatar_url,
+      hasBadge: peer.has_badge === 1,
+    },
+  });
 });
 
 // GET /api/messages/thread/:peerId
@@ -376,27 +405,42 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
           ? 'Sent you media'
           : 'Sent you a message';
 
-  createAndPushNotification({
-    recipientId: receiverId,
-    actorId: req.user!.id,
-    type: sharedPostId && !body ? 'share' : 'message',
-    title: sharedPostId && !body
-      ? `${req.user!.username} shared a ${sharedPost?.postType === 'insight' ? 'Insight' : 'post'}`
-      : `${req.user!.username} sent you a message`,
-    body: notifBody,
-    targetUrl: `/messages?peer=${req.user!.id}`,
-    postId: sharedPostId ?? null,
-  });
+  const messageId = Number(info.lastInsertRowid);
+  const recipientIsNanoBot = isNanoBotUserId(receiverId);
+
+  if (recipientIsNanoBot) {
+    // Mark user's message as read instantly and trigger self-aware Nano AI response asynchronously
+    db.prepare('UPDATE messages SET read_at = ? WHERE id = ?').run(now, messageId);
+    void triggerNanoBotReply({
+      viewerId: req.user!.id,
+      viewerMessageId: messageId,
+      userText: body,
+      mediaKind: mediaKind ?? null,
+      hasSharedPost: Boolean(sharedPostId),
+    });
+  } else {
+    createAndPushNotification({
+      recipientId: receiverId,
+      actorId: req.user!.id,
+      type: sharedPostId && !body ? 'share' : 'message',
+      title: sharedPostId && !body
+        ? `${req.user!.username} shared a ${sharedPost?.postType === 'insight' ? 'Insight' : 'post'}`
+        : `${req.user!.username} sent you a message`,
+      body: notifBody,
+      targetUrl: `/messages?peer=${req.user!.id}`,
+      postId: sharedPostId ?? null,
+    });
+  }
 
   res.status(201).json({
     message: {
-      id: Number(info.lastInsertRowid),
+      id: messageId,
       fromSelf: true,
       body,
       createdAt: now,
       editedAt: null,
       isUnsent: false,
-      readAt: null,
+      readAt: recipientIsNanoBot ? now : null,
       replyTo: replyTo
         ? { id: replyTo.id, body: replyTo.body, fromSelf: replyTo.sender_id === req.user!.id }
         : null,

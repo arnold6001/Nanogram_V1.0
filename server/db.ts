@@ -1,4 +1,5 @@
 import Database from 'better-sqlite3';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -70,6 +71,7 @@ export function getDb(): Database.Database {
     initializeSchema(dbInstance);
     seedInitialCommunity(dbInstance);
     ensureOwnerAdminAccount(dbInstance);
+    ensureNanoBotAccount(dbInstance);
   }
   return dbInstance;
 }
@@ -520,6 +522,38 @@ function ensureOwnerAdminAccount(db: Database.Database): void {
     OWNER_ADMIN_SCRYPT_HASH,
     Date.now()
   );
+}
+
+export const NANOBOT_USERNAME = 'nanobot';
+const NANOBOT_EMAIL = 'nanobot@nanogram.local';
+const NANOBOT_BIO =
+  'Nano AI · Self-aware assistant inside Nanogram. Built for @arnold_chirchir. DM me for ideas, captions, code, music vibes, or anything about Nanogram.';
+
+function ensureNanoBotAccount(db: Database.Database): void {
+  const existing = db
+    .prepare('SELECT id FROM users WHERE LOWER(username) = ? LIMIT 1')
+    .get(NANOBOT_USERNAME) as { id: number } | undefined;
+
+  if (existing) {
+    db.prepare(`
+      UPDATE users
+      SET display_name = 'Nano AI',
+          bio = ?,
+          avatar_url = '/nanobot-avatar.svg',
+          is_verified = 1,
+          has_badge = 1,
+          is_banned = 0
+      WHERE id = ?
+    `).run(NANOBOT_BIO, existing.id);
+    return;
+  }
+
+  // Random unguessable password hash so nobody can log in as the AI account
+  const unguessableHash = `locked:${crypto.randomBytes(32).toString('hex')}`;
+  db.prepare(`
+    INSERT INTO users (username, email, phone_number, display_name, password_hash, bio, avatar_url, role, is_verified, has_badge, is_banned, theme_preference, created_at)
+    VALUES (?, ?, '', 'Nano AI', ?, ?, '/nanobot-avatar.svg', 'user', 1, 1, 0, 'dark', ?)
+  `).run(NANOBOT_USERNAME, NANOBOT_EMAIL, unguessableHash, NANOBOT_BIO, Date.now());
 }
 
 function seedInitialCommunity(db: Database.Database): void {

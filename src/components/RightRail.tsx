@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Sparkles } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import type { UserSummary } from '../types';
@@ -61,6 +62,32 @@ export function RightRail({ onNavigate }: RightRailProps) {
           Settings
         </button>
       </div>
+
+      {/* Nano AI (@nanobot) Quick Access */}
+      <button
+        type="button"
+        onClick={() => onNavigate('/ai')}
+        className="w-full p-3 rounded-2xl border ng-border ng-surface hover:opacity-90 transition-opacity flex items-center gap-3 text-left"
+      >
+        <img
+          src="/nanobot-avatar.svg"
+          alt="Nano AI"
+          className="w-10 h-10 rounded-full shrink-0 border border-white/15"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1 text-xs font-bold">
+            <span>Nano AI</span>
+            <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--ng-brand-blue)' }} />
+          </div>
+          <div className="text-[11px] ng-muted truncate">Text @nanobot anything</div>
+        </div>
+        <span
+          className="text-[11px] font-semibold shrink-0"
+          style={{ color: 'var(--ng-brand-blue)' }}
+        >
+          Chat
+        </span>
+      </button>
 
       {/* Suggested for you */}
       {suggested.length > 0 && (
