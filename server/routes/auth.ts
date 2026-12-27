@@ -414,11 +414,6 @@ router.post('/google', async (req, res) => {
   }
 
   const ip = getClientIp(req);
-  if (ENV_ADMIN.email && verified.email === ENV_ADMIN.email) {
-    res.status(403).json({ error: 'Use the administrator login page for the owner account.' });
-    return;
-  }
-
   const db = getDb();
   let user = db.prepare(`
     SELECT id, username, email, phone_number, display_name, bio, avatar_url, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
@@ -430,10 +425,6 @@ router.post('/google', async (req, res) => {
   let isNewUser = false;
 
   if (user) {
-    if (user.role === 'admin') {
-      res.status(403).json({ error: 'Use the administrator login page for the owner account.' });
-      return;
-    }
     if (user.is_banned === 1) {
       res.status(403).json({ error: 'Your account has been restricted by an administrator.' });
       return;
@@ -466,7 +457,7 @@ router.post('/google', async (req, res) => {
     const now = Date.now();
     const info = db.prepare(`
       INSERT INTO users (username, email, phone_number, display_name, password_hash, avatar_url, role, is_verified, is_banned, theme_preference, created_at)
-      VALUES (?, ?, '', ?, ?, ?, 'user', 1, 0, 'light', ?)
+      VALUES (?, ?, '', ?, ?, ?, 'user', 1, 0, 'dark', ?)
     `).run(candidate, verified.email, displayName, randomPassHash, verified.picture, now);
 
     const newId = Number(info.lastInsertRowid);
@@ -562,7 +553,7 @@ router.post('/register', (req, res) => {
 
   const result = db.prepare(`
     INSERT INTO users (username, email, phone_number, display_name, password_hash, role, is_verified, is_banned, theme_preference, created_at)
-    VALUES (?, ?, ?, ?, ?, 'user', 1, 0, 'light', ?)
+    VALUES (?, ?, ?, ?, ?, 'user', 1, 0, 'dark', ?)
   `).run(username, email, phoneNumber, displayName, passwordHash, now);
 
   const userId = Number(result.lastInsertRowid);
@@ -599,35 +590,28 @@ router.post('/login', (req, res) => {
   }
 
   const ip = getClientIp(req);
-  const mode = parsed.data.mode;
   const identifier = parsed.data.identifier.trim().toLowerCase();
   const normalizedPhone = normalizePhone(parsed.data.identifier);
+  const altPhone =
+    normalizedPhone.startsWith('+254')
+      ? `0${normalizedPhone.slice(4)}`
+      : normalizedPhone.startsWith('254') && normalizedPhone.length >= 12
+        ? `0${normalizedPhone.slice(3)}`
+        : normalizedPhone.startsWith('0') && normalizedPhone.length === 10
+          ? `+254${normalizedPhone.slice(1)}`
+          : normalizedPhone;
   const db = getDb();
 
-  let user: (Parameters<typeof formatPublicUser>[0] & { password_hash: string; is_banned: number }) | undefined;
-
-  if (mode === 'email') {
-    user = db.prepare(`
-      SELECT id, username, email, phone_number, display_name, bio, avatar_url, password_hash, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
-      FROM users WHERE LOWER(email) = ?
-    `).get(identifier) as typeof user;
-  } else if (mode === 'username') {
-    user = db.prepare(`
-      SELECT id, username, email, phone_number, display_name, bio, avatar_url, password_hash, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
-      FROM users WHERE LOWER(username) = ?
-    `).get(identifier) as typeof user;
-  } else if (mode === 'phone') {
-    user = db.prepare(`
-      SELECT id, username, email, phone_number, display_name, bio, avatar_url, password_hash, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
-      FROM users WHERE phone_number != '' AND phone_number = ?
-    `).get(normalizedPhone) as typeof user;
-  } else {
-    user = db.prepare(`
-      SELECT id, username, email, phone_number, display_name, bio, avatar_url, password_hash, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
-      FROM users
-      WHERE LOWER(email) = ? OR LOWER(username) = ? OR (phone_number != '' AND phone_number = ?)
-    `).get(identifier, identifier, normalizedPhone) as typeof user;
-  }
+  const user = db.prepare(`
+    SELECT id, username, email, phone_number, display_name, bio, avatar_url, password_hash, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
+    FROM users
+    WHERE LOWER(email) = ?
+       OR LOWER(username) = ?
+       OR (phone_number != '' AND (phone_number = ? OR phone_number = ?))
+    LIMIT 1
+  `).get(identifier, identifier, normalizedPhone, altPhone) as
+    | (Parameters<typeof formatPublicUser>[0] & { password_hash: string; is_banned: number })
+    | undefined;
 
   if (!user || !verifyPassword(parsed.data.password, user.password_hash)) {
     recordActivityLog({

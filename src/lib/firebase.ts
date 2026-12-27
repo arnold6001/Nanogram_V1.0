@@ -200,6 +200,8 @@ export const FIREBASE_LIMITS = {
   noteMood: 12,
   noteText: 60,
   noteLyrics: 1200,
+  noteLocation: 60,
+  noteSticker: 24,
   draftCaption: 600,
   collectionName: 40,
 } as const;
@@ -607,6 +609,22 @@ function safeNoteTheme(raw: unknown): NoteTheme {
   return ALLOWED_NOTE_THEMES.has(val) ? (val as NoteTheme) : 'obsidian';
 }
 
+export type NoteAudience = 'friends' | 'close_friends';
+export type NoteStyle = 'bubble' | 'glow' | 'neon';
+
+function safeNoteAudience(raw: unknown): NoteAudience {
+  return raw === 'close_friends' ? 'close_friends' : 'friends';
+}
+
+function safeNoteStyle(raw: unknown): NoteStyle {
+  return raw === 'glow' || raw === 'neon' ? raw : 'bubble';
+}
+
+function safeStickerId(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, FIREBASE_LIMITS.noteSticker);
+}
+
 export interface CloudStatusNote {
   id: string;
   ownerUid: string;
@@ -621,6 +639,10 @@ export interface CloudStatusNote {
   songCoverUrl: string;
   songLyrics: string;
   noteTheme: NoteTheme;
+  location: string;
+  stickerId: string;
+  audience: NoteAudience;
+  noteStyle: NoteStyle;
   expiresAtMs: number;
   updatedAtMs: number;
 }
@@ -662,6 +684,10 @@ export function listenToStatusNotes(
             songCoverUrl: safeFirestoreUrl(data.songCoverUrl),
             songLyrics: String(data.songLyrics || ''),
             noteTheme: safeNoteTheme(data.noteTheme),
+            location: String(data.location || ''),
+            stickerId: safeStickerId(data.stickerId),
+            audience: safeNoteAudience(data.audience),
+            noteStyle: safeNoteStyle(data.noteStyle),
             expiresAtMs: Number(data.expiresAtMs) || 0,
             updatedAtMs: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
           };
@@ -693,6 +719,10 @@ export async function saveMyStatusNote(
     songCoverUrl?: string;
     songLyrics?: string;
     noteTheme?: NoteTheme;
+    location?: string;
+    stickerId?: string;
+    audience?: NoteAudience;
+    noteStyle?: NoteStyle;
   }
 ): Promise<CloudStatusNote> {
   const firebaseUser = requireVerifiedFirebaseUser();
@@ -706,9 +736,13 @@ export async function saveMyStatusNote(
   const songCoverUrl = safeFirestoreUrl(input.songCoverUrl);
   const songLyrics = clampString(input.songLyrics || '', FIREBASE_LIMITS.noteLyrics);
   const noteTheme = safeNoteTheme(input.noteTheme);
-  const text = rawText || clampString(songTitle, FIREBASE_LIMITS.noteText);
+  const location = clampString(input.location || '', FIREBASE_LIMITS.noteLocation);
+  const stickerId = safeStickerId(input.stickerId);
+  const audience = safeNoteAudience(input.audience);
+  const noteStyle = safeNoteStyle(input.noteStyle);
+  const text = rawText || clampString(songTitle, FIREBASE_LIMITS.noteText) || (stickerId ? 'Feeling the vibe' : '');
   if (!text) {
-    throw new Error('Write a short note or pick a song before sharing.');
+    throw new Error('Write a short note, add a song, or pick a sticker before sharing.');
   }
   const mood = clampString(input.mood, FIREBASE_LIMITS.noteMood);
   const expiresAtMs = Date.now() + 24 * 60 * 60 * 1000;
@@ -729,6 +763,10 @@ export async function saveMyStatusNote(
       songCoverUrl,
       songLyrics,
       noteTheme,
+      location,
+      stickerId,
+      audience,
+      noteStyle,
       expiresAtMs,
       updatedAt: serverTimestamp(),
     };
@@ -756,6 +794,10 @@ export async function saveMyStatusNote(
       songCoverUrl,
       songLyrics,
       noteTheme,
+      location,
+      stickerId,
+      audience,
+      noteStyle,
       expiresAtMs,
       updatedAtMs: Date.now(),
     };

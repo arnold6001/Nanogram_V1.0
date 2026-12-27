@@ -126,7 +126,7 @@ export const SUPPORT_EMAIL = (process.env.SUPPORT_EMAIL || 'arnoldkipruto193@gma
 
 export const MEGA_CONFIG = {
   email: (process.env.MEGA_EMAIL || '').trim(),
-  password: process.env.MEGA_PASSWORD || '',
+  password: (process.env.MEGA_PASSWORD || '').replace(/[\r\n]+$/g, ''),
   folder: (process.env.MEGA_FOLDER || 'Nanogram').trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'Nanogram',
 };
 

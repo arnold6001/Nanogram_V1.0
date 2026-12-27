@@ -180,6 +180,10 @@ service cloud.firestore {
         (!('songCoverUrl' in data) || isSafeUrlString(data.songCoverUrl)) &&
         (!('songLyrics' in data) || (data.songLyrics is string && data.songLyrics.size() <= 1200)) &&
         (!('noteTheme' in data) || data.noteTheme in ['obsidian', 'magenta', 'ocean', 'sunset', 'emerald']) &&
+        (!('location' in data) || (data.location is string && data.location.size() <= 60)) &&
+        (!('stickerId' in data) || (data.stickerId is string && data.stickerId.size() <= 24 && data.stickerId.matches('^[a-z0-9_\\-]*$'))) &&
+        (!('audience' in data) || data.audience in ['friends', 'close_friends']) &&
+        (!('noteStyle' in data) || data.noteStyle in ['bubble', 'glow', 'neon']) &&
         isNonNegInt(data.expiresAtMs) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -543,6 +547,10 @@ service cloud.firestore {
           'songCoverUrl',
           'songLyrics',
           'noteTheme',
+          'location',
+          'stickerId',
+          'audience',
+          'noteStyle',
           'expiresAtMs',
           'createdAt',
           'updatedAt'
@@ -569,6 +577,10 @@ service cloud.firestore {
           'songCoverUrl',
           'songLyrics',
           'noteTheme',
+          'location',
+          'stickerId',
+          'audience',
+          'noteStyle',
           'expiresAtMs',
           'updatedAt'
         ]);

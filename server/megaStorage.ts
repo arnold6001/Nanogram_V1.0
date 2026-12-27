@@ -43,6 +43,8 @@ export interface MegaPublicStatus {
   source: 'env' | 'admin' | 'none';
   emailMasked: string;
   folder: string;
+  healthy?: boolean;
+  lastError?: string;
 }
 
 const MEGA_URL_PREFIX = '/api/media/mega/';
@@ -72,6 +74,66 @@ let clientPromise: Promise<MegaClient> | null = null;
 let clientConfigSignature = '';
 let rootAppFolderId: string | null = null;
 const bucketFolderCache = new Map<string, MegaNode>();
+
+const AUTH_FAILURE_COOLDOWN_MS = 60 * 60 * 1000;
+let authFailure: { signature: string; at: number; message: string; logged: boolean } | null = null;
+
+function getConfigSignature(cfg: ResolvedMegaConfig): string {
+  const passHash = crypto.createHash('sha256').update(cfg.password).digest('hex').slice(0, 12);
+  return `${cfg.email}:${cfg.folder}:${cfg.source}:${passHash}`;
+}
+
+function isMegaAuthError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    msg.includes('enoent (-9)') ||
+    msg.includes('wrong password') ||
+    msg.includes('eaccess') ||
+    msg.includes('emfa') ||
+    msg.includes('two-factor') ||
+    msg.includes('2fa') ||
+    msg.includes('eblocked') ||
+    msg.includes('eexpired') ||
+    msg.includes('unconfirmed')
+  );
+}
+
+function formatFriendlyMegaError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err || 'Unknown MEGA error');
+  if (raw.toLowerCase().includes('enoent (-9)') || raw.toLowerCase().includes('wrong password')) {
+    return 'Invalid MEGA email or password (ENOENT -9). Double-check MEGA credentials and make sure 2FA is not blocking login.';
+  }
+  return raw;
+}
+
+function clearAuthFailure(): void {
+  authFailure = null;
+}
+
+function isInAuthCooldown(signature: string): boolean {
+  if (!authFailure || authFailure.signature !== signature) return false;
+  if (Date.now() - authFailure.at >= AUTH_FAILURE_COOLDOWN_MS) {
+    authFailure = null;
+    return false;
+  }
+  return true;
+}
+
+function recordAuthFailure(signature: string, err: unknown, _context: string): void {
+  const friendly = formatFriendlyMegaError(err);
+  const alreadyLogged = Boolean(authFailure && authFailure.signature === signature && authFailure.logged);
+  authFailure = {
+    signature,
+    at: Date.now(),
+    message: friendly,
+    logged: true,
+  };
+  if (!alreadyLogged) {
+    // Full diagnostic is surfaced cleanly in Admin Panel -> MEGA Cloud Media Storage (getMegaStatus).
+    // Keep server log calm because local file storage fallback is active and uploads still succeed.
+    console.log('[Nanogram Storage] Cloud storage unavailable; using local file storage fallback.');
+  }
+}
 
 function sanitizeFolderName(raw: string | undefined): string {
   return (raw || 'Nanogram').trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'Nanogram';
@@ -132,14 +194,7 @@ export function decryptSecret(payload: string): string | null {
 }
 
 export function getActiveMegaConfig(): ResolvedMegaConfig | null {
-  if (MEGA_CONFIG.email && MEGA_CONFIG.password) {
-    return {
-      email: MEGA_CONFIG.email,
-      password: MEGA_CONFIG.password,
-      folder: sanitizeFolderName(MEGA_CONFIG.folder),
-      source: 'env',
-    };
-  }
+  // Prefer verified admin-saved credentials so owners can override stale/broken env secrets from the Admin Panel.
   try {
     const db = getDb();
     const rows = db
@@ -149,20 +204,36 @@ export function getActiveMegaConfig(): ResolvedMegaConfig | null {
     const email = (map.get(CONFIG_KEY_EMAIL) || '').trim();
     const encPass = map.get(CONFIG_KEY_PASS_ENC) || '';
     const folder = sanitizeFolderName(map.get(CONFIG_KEY_FOLDER) || MEGA_CONFIG.folder);
-    if (!email || !encPass) return null;
-    const password = decryptSecret(encPass);
-    if (!password) return null;
-    return { email, password, folder, source: 'admin' };
+    if (email && encPass) {
+      const password = decryptSecret(encPass);
+      if (password) {
+        return { email, password, folder, source: 'admin' };
+      }
+    }
   } catch {
-    return null;
+    // fall through to env config
   }
+
+  if (MEGA_CONFIG.email && MEGA_CONFIG.password) {
+    return {
+      email: MEGA_CONFIG.email,
+      password: MEGA_CONFIG.password,
+      folder: sanitizeFolderName(MEGA_CONFIG.folder),
+      source: 'env',
+    };
+  }
+  return null;
 }
 
 function resetClientCache(): void {
+  const prev = clientPromise;
   clientPromise = null;
   clientConfigSignature = '';
   rootAppFolderId = null;
   bucketFolderCache.clear();
+  if (prev) {
+    prev.then((c) => c.close?.()).catch(() => {});
+  }
 }
 
 export function getMegaStatus(): MegaPublicStatus {
@@ -173,13 +244,18 @@ export function getMegaStatus(): MegaPublicStatus {
       source: 'none',
       emailMasked: '',
       folder: sanitizeFolderName(MEGA_CONFIG.folder),
+      healthy: false,
     };
   }
+  const sig = getConfigSignature(cfg);
+  const failed = authFailure && authFailure.signature === sig && Date.now() - authFailure.at < AUTH_FAILURE_COOLDOWN_MS;
   return {
     configured: true,
     source: cfg.source,
     emailMasked: maskEmail(cfg.email),
     folder: cfg.folder,
+    healthy: !failed,
+    ...(failed && authFailure ? { lastError: authFailure.message } : {}),
   };
 }
 
@@ -199,8 +275,13 @@ export async function saveMegaAdminConfig(input: {
     password,
     keepalive: false,
   }) as unknown as MegaClient;
-  await testClient.ready;
-  await getOrCreateFolder(testClient.root, folder);
+  try {
+    await testClient.ready;
+    await getOrCreateFolder(testClient.root, folder);
+  } catch (err) {
+    testClient.close?.().catch(() => {});
+    throw new Error(formatFriendlyMegaError(err));
+  }
 
   const db = getDb();
   const saveTx = db.transaction(() => {
@@ -213,9 +294,10 @@ export async function saveMegaAdminConfig(input: {
   });
   saveTx();
 
+  clearAuthFailure();
   resetClientCache();
   clientPromise = Promise.resolve(testClient);
-  clientConfigSignature = `${email}:${folder}:admin`;
+  clientConfigSignature = getConfigSignature({ email, password, folder, source: 'admin' });
 
   return getMegaStatus();
 }
@@ -227,12 +309,16 @@ export function clearMegaAdminConfig(): MegaPublicStatus {
     CONFIG_KEY_PASS_ENC,
     CONFIG_KEY_FOLDER
   );
+  clearAuthFailure();
   resetClientCache();
   return getMegaStatus();
 }
 
 export async function getMegaClient(cfg: ResolvedMegaConfig): Promise<MegaClient> {
-  const signature = `${cfg.email}:${cfg.folder}:${cfg.source}`;
+  const signature = getConfigSignature(cfg);
+  if (isInAuthCooldown(signature)) {
+    throw new Error(authFailure?.message || 'MEGA sign-in temporarily paused after authentication error.');
+  }
   if (clientPromise && clientConfigSignature !== signature) {
     resetClientCache();
   }
@@ -245,10 +331,19 @@ export async function getMegaClient(cfg: ResolvedMegaConfig): Promise<MegaClient
         password: cfg.password,
         keepalive: false,
       }) as unknown as MegaClient;
-      await client.ready;
+      try {
+        await client.ready;
+      } catch (err) {
+        client.close?.().catch(() => {});
+        throw err;
+      }
+      clearAuthFailure();
       return client;
     })().catch((err) => {
       resetClientCache();
+      if (isMegaAuthError(err)) {
+        recordAuthFailure(signature, err, 'Sign-in');
+      }
       throw err;
     });
   }
@@ -295,6 +390,27 @@ export function isMegaMediaUrl(url: string | null | undefined): boolean {
   return NODE_ID_RE.test(url.slice(MEGA_URL_PREFIX.length));
 }
 
+async function uploadFileToBucketFolder(
+  client: MegaClient,
+  cfg: ResolvedMegaConfig,
+  bucket: UploadBucket,
+  file: Express.Multer.File
+): Promise<MegaNode> {
+  const folder = await getBucketFolder(client, cfg, bucket);
+  const stream = fs.createReadStream(file.path);
+  try {
+    return await folder.upload(
+      {
+        name: path.basename(file.filename),
+        size: file.size,
+      },
+      stream
+    ).complete;
+  } finally {
+    stream.destroy();
+  }
+}
+
 export async function saveUploadedMedia(
   bucket: UploadBucket,
   file: Express.Multer.File
@@ -305,17 +421,40 @@ export async function saveUploadedMedia(
     return localUrl;
   }
 
+  const signature = getConfigSignature(cfg);
+  if (isInAuthCooldown(signature)) {
+    return localUrl;
+  }
+
+  let client: MegaClient;
   try {
-    const client = await getMegaClient(cfg);
-    const folder = await getBucketFolder(client, cfg, bucket);
-    const stream = fs.createReadStream(file.path);
-    const uploaded = await folder.upload(
-      {
-        name: path.basename(file.filename),
-        size: file.size,
-      },
-      stream
-    ).complete;
+    client = await getMegaClient(cfg);
+  } catch (err) {
+    if (!isMegaAuthError(err)) {
+      console.info(
+        `[Nanogram MEGA] Unavailable for "${bucket}" upload, using local file fallback:`,
+        (err as Error).message
+      );
+    }
+    return localUrl;
+  }
+
+  try {
+    let uploaded: MegaNode;
+    try {
+      uploaded = await uploadFileToBucketFolder(client, cfg, bucket, file);
+    } catch (uploadErr) {
+      const msg = (uploadErr instanceof Error ? uploadErr.message : String(uploadErr)).toLowerCase();
+      // If a cached folder node was deleted/renamed in MEGA, reload tree and retry once
+      if (msg.includes('enoent') || msg.includes('not found')) {
+        bucketFolderCache.delete(bucket);
+        rootAppFolderId = null;
+        await client.reload(true);
+        uploaded = await uploadFileToBucketFolder(client, cfg, bucket, file);
+      } else {
+        throw uploadErr;
+      }
+    }
 
     if (!uploaded.nodeId || !NODE_ID_RE.test(uploaded.nodeId)) {
       throw new Error('MEGA returned an invalid file ID.');
@@ -325,10 +464,15 @@ export async function saveUploadedMedia(
     fs.unlink(file.path, () => {});
     return `${MEGA_URL_PREFIX}${uploaded.nodeId}`;
   } catch (err) {
-    console.warn(
-      `[Nanogram MEGA] Upload to "${bucket}" failed, keeping local file fallback:`,
-      (err as Error).message
-    );
+    if (isMegaAuthError(err)) {
+      recordAuthFailure(signature, err, `Upload to "${bucket}"`);
+      resetClientCache();
+    } else {
+      console.warn(
+        `[Nanogram MEGA] Upload to "${bucket}" failed, keeping local file fallback:`,
+        (err as Error).message
+      );
+    }
     return localUrl;
   }
 }

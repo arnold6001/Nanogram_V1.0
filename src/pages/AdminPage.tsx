@@ -157,6 +157,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     source: 'env' | 'admin' | 'none';
     emailMasked: string;
     folder: string;
+    healthy?: boolean;
+    lastError?: string;
   } | null>(null);
   const [megaEmail, setMegaEmail] = useState('');
   const [megaPassword, setMegaPassword] = useState('');
@@ -171,6 +173,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         source: 'env' | 'admin' | 'none';
         emailMasked: string;
         folder: string;
+        healthy?: boolean;
+        lastError?: string;
       }>('/api/admin/mega-status', { useAdminToken: true });
       setMegaStatus(status);
       if (status.folder) setMegaFolder(status.folder);
@@ -1795,10 +1799,19 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               {megaStatus?.configured && (
                 <div
                   className="text-xs font-medium px-3.5 py-2.5 rounded-xl border ng-border flex flex-wrap items-center justify-between gap-2"
-                  style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}
+                  style={{
+                    backgroundColor: megaStatus.healthy === false ? 'var(--ng-danger-bg)' : 'var(--ng-ok-bg)',
+                    color: megaStatus.healthy === false ? 'var(--ng-danger)' : 'var(--ng-ok)',
+                  }}
                 >
                   <span>
-                    Connected to {megaStatus.emailMasked || 'MEGA'} · Folder: <strong>{megaStatus.folder}</strong>
+                    {megaStatus.healthy === false
+                      ? `MEGA sign-in failed (${megaStatus.emailMasked || 'MEGA'}): ${megaStatus.lastError || 'Using local file fallback.'}`
+                      : (
+                        <>
+                          Connected to {megaStatus.emailMasked || 'MEGA'} · Folder: <strong>{megaStatus.folder}</strong>
+                        </>
+                      )}
                   </span>
                   <span className="opacity-80">
                     {megaStatus.source === 'env' ? 'Configured via environment variable' : 'Saved securely in Admin Panel'}
@@ -1818,7 +1831,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 </div>
               )}
 
-              {megaStatus?.source !== 'env' && (
+              {(megaStatus?.source !== 'env' || megaStatus?.healthy === false) && (
                 <form onSubmit={(e) => void handleSaveMegaConfig(e)} className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   <div className="space-y-1">
                     <label className="block text-[11px] font-semibold ng-muted">MEGA Email</label>

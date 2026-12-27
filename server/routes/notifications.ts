@@ -32,6 +32,16 @@ const unsubscribeSchema = z.object({
 
 const markReadSchema = z.object({
   ids: z.array(z.number().int().positive()).max(100).optional(),
+  actorId: z.number().int().positive().optional(),
+});
+
+const muteSchema = z.object({
+  actorId: z.number().int().positive(),
+  muted: z.boolean(),
+});
+
+const snoozeSchema = z.object({
+  minutes: z.number().int().min(0).max(1440),
 });
 
 // GET /api/notifications/vapid-public-key
@@ -108,10 +118,20 @@ router.get('/', requireAuth, (req: AuthedRequest, res) => {
     .prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?')
     .get(userId) as { cnt: number };
 
+  const mutedRows = db
+    .prepare('SELECT muted_actor_id FROM notification_mutes WHERE user_id = ?')
+    .all(userId) as Array<{ muted_actor_id: number }>;
+
+  const prefRow = db
+    .prepare('SELECT snoozed_until FROM notification_prefs WHERE user_id = ?')
+    .get(userId) as { snoozed_until: number } | undefined;
+
   res.json({
     unreadCount: unreadNotif.cnt,
     unreadMessagesCount: unreadMessages.cnt,
     subscriptionCount: subsCount.cnt,
+    mutedActorIds: mutedRows.map((m) => m.muted_actor_id),
+    snoozedUntil: prefRow && prefRow.snoozed_until > Date.now() ? prefRow.snoozed_until : 0,
     notifications: rows.map((r) => ({
       id: r.id,
       type: r.type,
@@ -159,6 +179,10 @@ router.post('/mark-read', requireAuth, (req: AuthedRequest, res) => {
     db.prepare(
       `UPDATE notifications SET read_at = ? WHERE recipient_id = ? AND read_at IS NULL AND id IN (${placeholders})`
     ).run(now, userId, ...parsed.data.ids);
+  } else if (parsed.data.actorId) {
+    db.prepare(
+      'UPDATE notifications SET read_at = ? WHERE recipient_id = ? AND actor_id = ? AND read_at IS NULL'
+    ).run(now, userId, parsed.data.actorId);
   } else {
     db.prepare('UPDATE notifications SET read_at = ? WHERE recipient_id = ? AND read_at IS NULL').run(
       now,
@@ -171,6 +195,60 @@ router.post('/mark-read', requireAuth, (req: AuthedRequest, res) => {
     .get(userId) as { cnt: number };
 
   res.json({ ok: true, unreadCount: unread.cnt });
+});
+
+// POST /api/notifications/mute
+router.post('/mute', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = muteSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid mute request.' });
+    return;
+  }
+
+  const db = getDb();
+  const userId = req.user!.id;
+  if (parsed.data.muted) {
+    db.prepare(`
+      INSERT INTO notification_mutes (user_id, muted_actor_id, created_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(user_id, muted_actor_id) DO NOTHING
+    `).run(userId, parsed.data.actorId, Date.now());
+  } else {
+    db.prepare('DELETE FROM notification_mutes WHERE user_id = ? AND muted_actor_id = ?').run(
+      userId,
+      parsed.data.actorId
+    );
+  }
+
+  const mutedRows = db
+    .prepare('SELECT muted_actor_id FROM notification_mutes WHERE user_id = ?')
+    .all(userId) as Array<{ muted_actor_id: number }>;
+
+  res.json({ ok: true, mutedActorIds: mutedRows.map((m) => m.muted_actor_id) });
+});
+
+// POST /api/notifications/snooze
+router.post('/snooze', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = snoozeSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid snooze duration.' });
+    return;
+  }
+
+  const db = getDb();
+  const userId = req.user!.id;
+  const now = Date.now();
+  const snoozedUntil = parsed.data.minutes > 0 ? now + parsed.data.minutes * 60 * 1000 : 0;
+
+  db.prepare(`
+    INSERT INTO notification_prefs (user_id, snoozed_until, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      snoozed_until = excluded.snoozed_until,
+      updated_at = excluded.updated_at
+  `).run(userId, snoozedUntil, now);
+
+  res.json({ ok: true, snoozedUntil });
 });
 
 // POST /api/notifications/subscribe

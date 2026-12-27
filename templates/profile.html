@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{% if profile %}@{{ profile.username }}{% else %}Profile not found{% endif %} — Nanogram{% endblock %}
+{% block content %}
+{% if not profile %}
+  <div class="card" style="text-align:center;padding:48px 20px;margin-top:40px;">
+    <h2>Profile not found.</h2>
+    <a href="{{ url_for('feed_page') }}" class="btn-primary" style="display:inline-block;margin-top:10px;">Back home</a>
+  </div>
+{% else %}
+  <section class="card" style="margin-top:12px;">
+    <div style="display:flex;align-items:center;gap:16px;flex-wrap:wrap;">
+      {% if profile.avatar_url %}
+        <img src="{{ profile.avatar_url }}" alt="{{ profile.username }}" class="avatar" style="width:80px;height:80px;" />
+      {% else %}
+        <span class="avatar" style="width:80px;height:80px;font-size:28px;">{{ (profile.display_name or profile.username)[:1]|upper }}</span>
+      {% endif %}
+      <div style="flex:1;min-width:180px;">
+        <h1 style="margin:0;font-size:20px;display:inline-flex;align-items:center;gap:6px;">
+          {{ profile.username }}
+          {% if profile.has_badge %}{{ verified_badge(18) }}{% endif %}
+        </h1>
+        <div class="muted" style="font-size:14px;">{{ profile.display_name }}</div>
+        <div style="display:flex;gap:14px;margin-top:8px;font-size:13px;">
+          <span><strong>{{ stats.posts }}</strong> posts</span>
+          <span><strong>{{ stats.followers }}</strong> followers</span>
+          <span><strong>{{ stats.following }}</strong> following</span>
+        </div>
+      </div>
+      {% if profile.id != me['id'] %}
+        <div style="display:flex;gap:8px;">
+          <form method="post" action="{{ url_for('toggle_follow', username=profile.username) }}" style="margin:0;">
+            <button type="submit" class="btn-primary">{% if is_following %}Following{% else %}Follow{% endif %}</button>
+          </form>
+          <a href="{{ url_for('messages_page', to=profile.username) }}" class="btn-ghost">Message</a>
+        </div>
+      {% endif %}
+    </div>
+    {% if profile.bio %}
+      <p style="margin:14px 0 0;font-size:14px;line-height:1.45;">{{ profile.bio }}</p>
+    {% endif %}
+  </section>
+
+  <section style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:16px;">
+    {% for post in posts %}
+      <div style="aspect-ratio:1/1;border-radius:12px;overflow:hidden;background:var(--surface);">
+        {% if post.media_url %}
+          <img src="{{ post.media_url }}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" />
+        {% else %}
+          <div style="padding:10px;font-size:12px;color:var(--muted);">{{ post.caption[:90] }}</div>
+        {% endif %}
+      </div>
+    {% else %}
+      <div class="card muted" style="grid-column:1/-1;text-align:center;padding:30px;">No posts yet.</div>
+    {% endfor %}
+  </section>
+{% endif %}
+{% endblock %}

@@ -11,6 +11,18 @@ interface ItunesTrack {
   artworkUrl100?: string;
   previewUrl?: string;
   trackTimeMillis?: number;
+  trackExplicitness?: string;
+}
+
+export interface SafeMusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string;
+  previewUrl: string;
+  durationSec: number;
+  isExplicit: boolean;
 }
 
 function toSafeHttpsUrl(raw: unknown, allowedHosts?: string[]): string {
@@ -18,7 +30,10 @@ function toSafeHttpsUrl(raw: unknown, allowedHosts?: string[]): string {
   try {
     const parsed = new URL(raw.trim());
     if (parsed.protocol !== 'https:') return '';
-    if (allowedHosts && !allowedHosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`))) {
+    if (
+      allowedHosts &&
+      !allowedHosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`))
+    ) {
       return '';
     }
     return parsed.toString();
@@ -33,6 +48,116 @@ function upgradeArtworkUrl(raw: unknown): string {
   return safe.replace(/\/100x100bb\.(jpg|png|webp)$/i, '/300x300bb.$1');
 }
 
+function mapItunesTrack(item: ItunesTrack): SafeMusicTrack | null {
+  const previewUrl = toSafeHttpsUrl(item.previewUrl, [
+    'audio-ssl.itunes.apple.com',
+    'audio.itunes.apple.com',
+    'itunes.apple.com',
+  ]);
+  const title = String(item.trackName || '').trim().slice(0, 80);
+  const artist = String(item.artistName || '').trim().slice(0, 60);
+  if (!previewUrl || !title || !artist) return null;
+  return {
+    id: String(item.trackId || `${title}-${artist}`),
+    title,
+    artist,
+    album: String(item.collectionName || '').trim().slice(0, 80),
+    coverUrl: upgradeArtworkUrl(item.artworkUrl100),
+    previewUrl,
+    durationSec: Math.round((Number(item.trackTimeMillis) || 30000) / 1000),
+    isExplicit: item.trackExplicitness === 'explicit',
+  };
+}
+
+async function fetchItunesTracks(query: string, limit = 15): Promise<SafeMusicTrack[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const upstream = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=${limit}`,
+      { signal: controller.signal, headers: { Accept: 'application/json' } }
+    );
+    if (!upstream.ok) return [];
+    const payload = (await upstream.json()) as { results?: ItunesTrack[] };
+    const results = Array.isArray(payload.results) ? payload.results : [];
+    return results.map(mapItunesTrack).filter((t): t is SafeMusicTrack => Boolean(t));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const FEED_CACHE_TTL_MS = 30 * 60 * 1000;
+const feedCache = new Map<string, { at: number; tracks: SafeMusicTrack[] }>();
+
+const FEED_SEEDS: Record<'for_you' | 'trending', string[]> = {
+  for_you: [
+    'Sean Paul Temperature',
+    'The Weeknd Hardest To Love',
+    'Ne-Yo Miss Independent',
+    'Michael Jackson Human Nature',
+    'twenty one pilots Stressed Out',
+    'Burna Boy Last Last',
+    'Michael Jackson Man in the Mirror',
+    'Old Man Canyon It Just Comes and Goes',
+  ],
+  trending: [
+    'Tyla Water',
+    'Rema Calm Down',
+    'Asake Lonely At The Top',
+    'SZA Snooze',
+    'Kendrick Lamar Luther',
+    'Sabrina Carpenter Espresso',
+    'Ayra Starr Rush',
+    'Drake One Dance',
+  ],
+};
+
+// GET /api/music/feed?tab=for_you|trending
+// Returns real cached iTunes tracks with artwork & 30s playable previews for instant picker browsing
+router.get('/feed', requireAuth, async (req, res) => {
+  const tab = req.query.tab === 'trending' ? 'trending' : 'for_you';
+  const cached = feedCache.get(tab);
+  if (cached && Date.now() - cached.at < FEED_CACHE_TTL_MS && cached.tracks.length > 0) {
+    res.json({ tracks: cached.tracks });
+    return;
+  }
+
+  const seeds = FEED_SEEDS[tab];
+  const batches = await Promise.all(seeds.map((seed) => fetchItunesTracks(seed, 3)));
+  const seen = new Set<string>();
+  const tracks: SafeMusicTrack[] = [];
+
+  for (const batch of batches) {
+    for (const track of batch) {
+      const dedupeKey = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      tracks.push(track);
+      break;
+    }
+  }
+  // Fill remaining slots up to 14 with extra results from the batches
+  if (tracks.length < 12) {
+    for (const batch of batches) {
+      for (const track of batch) {
+        const dedupeKey = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        tracks.push(track);
+        if (tracks.length >= 14) break;
+      }
+      if (tracks.length >= 14) break;
+    }
+  }
+
+  if (tracks.length > 0) {
+    feedCache.set(tab, { at: Date.now(), tracks });
+  }
+  res.json({ tracks });
+});
+
 // GET /api/music/search?q=<query>
 // Proxies iTunes Search API for real 30-second song previews (no API key needed)
 router.get('/search', requireAuth, async (req, res) => {
@@ -43,44 +168,7 @@ router.get('/search', requireAuth, async (req, res) => {
   }
 
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 7000);
-    const upstream = await fetch(
-      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=10`,
-      { signal: controller.signal, headers: { Accept: 'application/json' } }
-    );
-    clearTimeout(timer);
-
-    if (!upstream.ok) {
-      res.status(502).json({ error: 'Music catalog is temporarily unavailable.' });
-      return;
-    }
-
-    const payload = (await upstream.json()) as { results?: ItunesTrack[] };
-    const results = Array.isArray(payload.results) ? payload.results : [];
-
-    const tracks = results
-      .map((item) => {
-        const previewUrl = toSafeHttpsUrl(item.previewUrl, [
-          'audio-ssl.itunes.apple.com',
-          'audio.itunes.apple.com',
-          'itunes.apple.com',
-        ]);
-        const title = String(item.trackName || '').trim().slice(0, 80);
-        const artist = String(item.artistName || '').trim().slice(0, 60);
-        if (!previewUrl || !title || !artist) return null;
-        return {
-          id: String(item.trackId || `${title}-${artist}`),
-          title,
-          artist,
-          album: String(item.collectionName || '').trim().slice(0, 80),
-          coverUrl: upgradeArtworkUrl(item.artworkUrl100),
-          previewUrl,
-          durationSec: Math.round((Number(item.trackTimeMillis) || 30000) / 1000),
-        };
-      })
-      .filter((t): t is NonNullable<typeof t> => Boolean(t));
-
+    const tracks = await fetchItunesTracks(query, 20);
     res.json({ tracks });
   } catch {
     res.status(502).json({ error: 'Could not reach the music catalog right now.' });

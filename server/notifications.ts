@@ -80,14 +80,36 @@ export async function dispatchWebPush(
   recipientId: number,
   payload: {
     notificationId?: number;
+    actorId?: number | null;
     type: NotificationType;
     title: string;
     body: string;
     url: string;
+    silent?: boolean;
   }
 ): Promise<{ sent: number; failed: number }> {
   ensureVapidConfigured();
   const db = getDb();
+
+  // Check DND / snooze preference
+  const pref = db
+    .prepare('SELECT snoozed_until FROM notification_prefs WHERE user_id = ?')
+    .get(recipientId) as { snoozed_until: number } | undefined;
+  const isSnoozed = Boolean(pref && pref.snoozed_until > Date.now());
+
+  // Check sender mute
+  const isMuted = payload.actorId
+    ? Boolean(
+        db
+          .prepare('SELECT 1 FROM notification_mutes WHERE user_id = ? AND muted_actor_id = ?')
+          .get(recipientId, payload.actorId)
+      )
+    : false;
+
+  if (isSnoozed || isMuted) {
+    return { sent: 0, failed: 0 };
+  }
+
   const subs = db
     .prepare('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?')
     .all(recipientId) as Array<{ id: number; endpoint: string; p256dh: string; auth: string }>;
@@ -96,14 +118,57 @@ export async function dispatchWebPush(
     return { sent: 0, failed: 0 };
   }
 
+  let actorAvatar = '/pwa-192x192.png';
+  let actorName = payload.title;
+  let recentLines: Array<{ sender: string; text: string }> = [];
+
+  if (payload.actorId) {
+    const actor = db
+      .prepare('SELECT display_name, username, avatar_url FROM users WHERE id = ?')
+      .get(payload.actorId) as { display_name: string; username: string; avatar_url: string } | undefined;
+    if (actor) {
+      actorName = actor.display_name || actor.username;
+      if (actor.avatar_url && (actor.avatar_url.startsWith('https://') || actor.avatar_url.startsWith('/'))) {
+        actorAvatar = actor.avatar_url;
+      }
+    }
+    const grouped = db
+      .prepare(`
+        SELECT body FROM notifications
+        WHERE recipient_id = ? AND actor_id = ? AND read_at IS NULL
+        ORDER BY created_at DESC
+        LIMIT 3
+      `)
+      .all(recipientId, payload.actorId) as Array<{ body: string }>;
+    recentLines = grouped
+      .reverse()
+      .map((g) => ({ sender: actorName, text: g.body }))
+      .filter((g) => g.text);
+  }
+
+  const isDm = payload.type === 'message';
+  const groupTag = payload.actorId
+    ? `nanogram-actor-${payload.actorId}`
+    : isDm
+      ? `nanogram-dm-${payload.url}`
+      : `nanogram-${payload.notificationId || Date.now()}`;
+
   const jsonPayload = JSON.stringify({
+    notificationId: payload.notificationId,
+    actorId: payload.actorId ?? null,
+    actorName,
     title: payload.title,
     body: payload.body,
     url: payload.url,
     type: payload.type,
-    tag: payload.type === 'message' ? `nanogram-dm-${payload.url}` : `nanogram-${payload.notificationId || Date.now()}`,
-    icon: '/pwa-192x192.png',
+    tag: groupTag,
+    icon: actorAvatar,
     badge: '/pwa-192x192.png',
+    silent: Boolean(payload.silent),
+    timestamp: Date.now(),
+    lines: recentLines,
+    canReply: isDm && Boolean(payload.actorId),
+    canMute: Boolean(payload.actorId),
   });
 
   let sent = 0;
@@ -176,6 +241,7 @@ export function createAndPushNotification(params: {
   // Fire-and-forget Web Push delivery so API responses stay fast
   void dispatchWebPush(params.recipientId, {
     notificationId,
+    actorId: params.actorId ?? null,
     type: params.type,
     title: params.title.slice(0, 120),
     body: cleanBody,

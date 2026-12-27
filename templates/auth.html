@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}{% if mode == 'register' %}Create account{% else %}Log in{% endif %} — Nanogram{% endblock %}
+{% block content %}
+<div style="min-height:84vh;display:flex;align-items:center;justify-content:center;">
+  <div class="card" style="width:100%;max-width:420px;padding:28px;">
+    <div style="text-align:center;margin-bottom:20px;">
+      <div style="display:inline-flex;align-items:center;gap:10px;margin-bottom:10px;">
+        <span style="width:36px;height:36px;border-radius:12px;background:linear-gradient(135deg,#f59e0b,#ec4899,#6366f1);display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;">N</span>
+        <strong style="font-size:24px;">Nanogram</strong>
+      </div>
+      <h1 style="margin:4px 0;font-size:20px;">{% if mode == 'register' %}Create your account{% else %}Log in to Nanogram{% endif %}</h1>
+      <p class="muted" style="margin:0;font-size:13px;">Sign in with Google or your email, username, or phone number.</p>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--surface-alt);padding:4px;border-radius:14px;margin-bottom:16px;">
+      <a href="{{ url_for('login_page') }}" style="text-align:center;padding:8px;border-radius:10px;font-size:13px;font-weight:600;{% if mode == 'login' %}background:var(--accent);color:#06101d;{% else %}color:var(--muted);{% endif %}">Log in</a>
+      <a href="{{ url_for('register_page') }}" style="text-align:center;padding:8px;border-radius:10px;font-size:13px;font-weight:600;{% if mode == 'register' %}background:var(--accent);color:#06101d;{% else %}color:var(--muted);{% endif %}">Create account</a>
+    </div>
+
+    <div id="auth-error" style="{% if not error %}display:none;{% endif %}margin-bottom:14px;padding:10px 12px;border-radius:12px;background:rgba(244,63,94,0.16);border:1px solid rgba(244,63,94,0.4);color:#fecdd3;font-size:13px;">{{ error }}</div>
+
+    <button id="google-btn" type="button" style="width:100%;padding:11px 16px;border-radius:12px;border:0;background:#fff;color:#111;font-weight:600;font-size:14px;cursor:pointer;margin-bottom:14px;">
+      {% if mode == 'register' %}Sign up with Google{% else %}Continue with Google{% endif %}
+    </button>
+
+    <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;">
+      <span style="flex:1;height:1px;background:var(--border);"></span>
+      <span class="muted" style="font-size:11px;">OR</span>
+      <span style="flex:1;height:1px;background:var(--border);"></span>
+    </div>
+
+    {% if mode == 'login' %}
+      <form method="post" action="{{ url_for('login_page') }}" style="display:flex;flex-direction:column;gap:12px;">
+        <select name="mode" class="pill-input" style="border-radius:12px;">
+          <option value="email">Email address</option>
+          <option value="username">Username</option>
+          <option value="phone">Phone number</option>
+        </select>
+        <input name="identifier" required placeholder="Email, username, or phone" class="pill-input" style="border-radius:12px;" />
+        <input name="password" type="password" required placeholder="Password" class="pill-input" style="border-radius:12px;" />
+        <button type="submit" class="btn-primary" style="border-radius:12px;padding:12px;">Log in</button>
+      </form>
+    {% else %}
+      <form method="post" action="{{ url_for('register_page') }}" style="display:flex;flex-direction:column;gap:10px;">
+        <input name="display_name" placeholder="Full name" class="pill-input" style="border-radius:12px;" />
+        <input name="phone_number" required placeholder="Phone number (+254...)" class="pill-input" style="border-radius:12px;" />
+        <input name="username" required minlength="3" placeholder="Username" class="pill-input" style="border-radius:12px;" />
+        <input name="email" type="email" required placeholder="Email address" class="pill-input" style="border-radius:12px;" />
+        <input name="password" type="password" required minlength="6" placeholder="Password (min 6 chars)" class="pill-input" style="border-radius:12px;" />
+        <input name="confirm_password" type="password" required minlength="6" placeholder="Confirm password" class="pill-input" style="border-radius:12px;" />
+        <button type="submit" class="btn-primary" style="border-radius:12px;padding:12px;">Sign up &amp; get started</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+  import { getAuth, GoogleAuthProvider, signInWithPopup } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+
+  const cfg = {{ firebase_config | tojson }};
+  const btn = document.getElementById("google-btn");
+  const errEl = document.getElementById("auth-error");
+
+  function showErr(msg) {
+    errEl.textContent = msg;
+    errEl.style.display = "block";
+  }
+
+  if (cfg && cfg.apiKey && btn) {
+    const app = initializeApp(cfg);
+    const auth = getAuth(app);
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+
+    btn.addEventListener("click", async () => {
+      errEl.style.display = "none";
+      btn.disabled = true;
+      try {
+        const cred = await signInWithPopup(auth, provider);
+        const idToken = await cred.user.getIdToken(true);
+        const res = await fetch("/api/auth/google", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ idToken }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Google sign-in failed.");
+        window.location.href = "/";
+      } catch (err) {
+        const msg = err?.code === "auth/unauthorized-domain"
+          ? `Authorize domain "${window.location.hostname}" in Firebase Console → Authentication → Settings → Authorized domains.`
+          : (err?.message || "Google sign-in failed.");
+        showErr(msg);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+</script>
+{% endblock %}

@@ -169,6 +169,28 @@
   box-shadow: 0 8px 20px rgba(16, 185, 129, 0.32);
 }
 
+.ng-note-style-glow {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 10px 30px rgba(91, 155, 255, 0.32);
+}
+
+.ng-note-style-neon {
+  box-shadow:
+    0 0 0 1.5px rgba(236, 72, 153, 0.7),
+    0 0 24px rgba(236, 72, 153, 0.36);
+}
+
+@keyframes ngStickerFloat {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-3px) scale(1.08); }
+}
+
+.ng-sticker-anim {
+  display: inline-block;
+  animation: ngStickerFloat 1.9s ease-in-out infinite;
+}
+
 @keyframes ngEqBounce {
   0%, 100% { transform: scaleY(0.32); }
   50% { transform: scaleY(1); }

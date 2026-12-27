@@ -350,6 +350,23 @@
           "type": "string",
           "enum": ["obsidian", "magenta", "ocean", "sunset", "emerald"]
         },
+        "location": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "stickerId": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^[a-z0-9_\\-]*$"
+        },
+        "audience": {
+          "type": "string",
+          "enum": ["friends", "close_friends"]
+        },
+        "noteStyle": {
+          "type": "string",
+          "enum": ["bubble", "glow", "neon"]
+        },
         "expiresAtMs": {
           "type": "integer"
         },

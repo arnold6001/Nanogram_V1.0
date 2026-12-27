@@ -1,28 +1,38 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ChevronRight,
+  CirclePlay,
+  CircleStop,
   Cloud,
-  Disc3,
+  Copy,
+  Loader2,
+  MapPin,
   MessageCircle,
   MessageSquarePlus,
   Music,
+  Palette,
   Pause,
   Play,
   Search,
-  Sparkles,
+  Star,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { useAuth } from '../context/AuthContext';
 import { useFirebase } from '../context/FirebaseContext';
-import { apiRequest } from '../lib/api';
 import {
   deleteMyStatusNote,
   listenToStatusNotes,
   saveMyStatusNote,
   type CloudStatusNote,
+  type NoteAudience,
+  type NoteStyle,
   type NoteTheme,
 } from '../lib/firebase';
 
@@ -30,7 +40,13 @@ const MOOD_PRESETS = ['✨', '🎵', '☕', '🔥', '💭', '🌙', '📍', '�
 
 const HIGHLIGHT_MOODS = new Set(['🎵', '🔥', '🎉', '✨']);
 
-const NOTE_THEMES: Array<{ id: NoteTheme; label: string; className: string; dotColor: string; swatch: string }> = [
+const NOTE_THEMES: Array<{
+  id: NoteTheme;
+  label: string;
+  className: string;
+  dotColor: string;
+  swatch: string;
+}> = [
   { id: 'obsidian', label: 'Obsidian', className: 'ng-note-bubble', dotColor: '#252b32', swatch: '#252b32' },
   { id: 'magenta', label: 'Magenta', className: 'ng-note-highlight', dotColor: '#c015c9', swatch: 'linear-gradient(135deg, #e017d6, #c015c9)' },
   { id: 'ocean', label: 'Ocean', className: 'ng-note-ocean', dotColor: '#0ea5e9', swatch: 'linear-gradient(135deg, #2563eb, #0ea5e9)' },
@@ -38,15 +54,56 @@ const NOTE_THEMES: Array<{ id: NoteTheme; label: string; className: string; dotC
   { id: 'emerald', label: 'Emerald', className: 'ng-note-emerald', dotColor: '#10b981', swatch: 'linear-gradient(135deg, #059669, #10b981)' },
 ];
 
-interface MusicTrack {
+const NOTE_STYLES: Array<{ id: NoteStyle; label: string }> = [
+  { id: 'bubble', label: 'Classic' },
+  { id: 'glow', label: 'Soft Glow' },
+  { id: 'neon', label: 'Neon Ring' },
+];
+
+const LOCATION_PRESETS = [
+  'Nairobi, Kenya',
+  'Mombasa, Kenya',
+  'Kisumu, Kenya',
+  'Eldoret, Kenya',
+  'Nakuru, Kenya',
+  'Westlands, Nairobi',
+  'Kilimani, Nairobi',
+  'Home',
+  'At the gym',
+  'In transit',
+  'Coffee spot',
+  'Studio',
+];
+
+interface AnimatedSticker {
   id: string;
-  title: string;
-  artist: string;
-  album?: string;
-  coverUrl: string;
-  previewUrl: string;
-  durationSec?: number;
+  emoji: string;
+  label: string;
+  bg: string;
 }
+
+const ANIMATED_STICKERS: AnimatedSticker[] = [
+  { id: 'vibe', emoji: '🪩', label: 'Vibe', bg: 'linear-gradient(135deg, #6366f1, #ec4899)' },
+  { id: 'fire', emoji: '🔥', label: 'Lit', bg: 'linear-gradient(135deg, #f97316, #ef4444)' },
+  { id: 'heart', emoji: '💖', label: 'Love', bg: 'linear-gradient(135deg, #ec4899, #f43f5e)' },
+  { id: 'music', emoji: '🎧', label: 'Spinning', bg: 'linear-gradient(135deg, #0ea5e9, #6366f1)' },
+  { id: 'sparkle', emoji: '✨', label: 'Main Era', bg: 'linear-gradient(135deg, #f59e0b, #ec4899)' },
+  { id: 'laugh', emoji: '😭', label: 'Dead', bg: 'linear-gradient(135deg, #3b82f6, #8b5cf6)' },
+  { id: 'crown', emoji: '👑', label: 'King/Queen', bg: 'linear-gradient(135deg, #eab308, #f97316)' },
+  { id: 'wave', emoji: '👋', label: 'Say Hi', bg: 'linear-gradient(135deg, #10b981, #0ea5e9)' },
+  { id: 'moon', emoji: '🌙', label: 'Late Night', bg: 'linear-gradient(135deg, #312e81, #6366f1)' },
+  { id: 'bolt', emoji: '⚡', label: 'Locked In', bg: 'linear-gradient(135deg, #facc15, #f97316)' },
+  { id: 'party', emoji: '🎉', label: 'Celebrate', bg: 'linear-gradient(135deg, #a855f7, #ec4899)' },
+  { id: 'chill', emoji: '☕', label: 'Chilling', bg: 'linear-gradient(135deg, #059669, #14b8a6)' },
+];
+
+const QUICK_REACTIONS = ['🔥', '❤️', '😂', '👏', '🎵', '😮'];
+
+function findSticker(id: string | undefined): AnimatedSticker | undefined {
+  if (!id) return undefined;
+  return ANIMATED_STICKERS.find((s) => s.id === id);
+}
+
 
 interface SyncedLyricLine {
   timeSec: number;
@@ -105,6 +162,12 @@ function resolveNoteTheme(note: Pick<CloudStatusNote, 'noteTheme' | 'mood'>) {
   return NOTE_THEMES[0];
 }
 
+function resolveNoteStyleClass(style?: NoteStyle): string {
+  if (style === 'glow') return 'ng-note-style-glow';
+  if (style === 'neon') return 'ng-note-style-neon';
+  return '';
+}
+
 function EqualizerBars({ playing = true, color = 'currentColor' }: { playing?: boolean; color?: string }) {
   return (
     <span className="inline-flex items-end gap-[2px] h-3 shrink-0" aria-hidden="true">
@@ -123,6 +186,8 @@ function EqualizerBars({ playing = true, color = 'currentColor' }: { playing?: b
   );
 }
 
+type ActiveTray = 'none' | 'palette' | 'location' | 'gif';
+
 interface NotesBarProps {
   onNavigateProfile: (username: string) => void;
   onReplyInMessages?: (username: string) => void;
@@ -134,30 +199,34 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const { firebaseUser, connectGoogle } = useFirebase();
   const [notes, setNotes] = useState<CloudStatusNote[]>([]);
   const [composerOpen, setComposerOpen] = useState(false);
-  const [composerTab, setComposerTab] = useState<'note' | 'music' | 'lyrics'>('note');
-  const [mood, setMood] = useState('✨');
+  const [songPickerOpen, setSongPickerOpen] = useState(false);
+  const [activeTray, setActiveTray] = useState<ActiveTray>('none');
+
+  // Note draft state
+  const [mood, setMood] = useState('');
   const [text, setText] = useState('');
   const [noteTheme, setNoteTheme] = useState<NoteTheme>('obsidian');
+  const [noteStyle, setNoteStyle] = useState<NoteStyle>('bubble');
+  const [audience, setAudience] = useState<NoteAudience>('friends');
+  const [location, setLocation] = useState('');
+  const [stickerId, setStickerId] = useState('');
   const [selectedSong, setSelectedSong] = useState<MusicTrack | null>(null);
-  const [customSongUrl, setCustomSongUrl] = useState('');
-  const [customSongTitle, setCustomSongTitle] = useState('');
-  const [customSongArtist, setCustomSongArtist] = useState('');
   const [songLyrics, setSongLyrics] = useState('');
 
-  // Music search state
-  const [songQuery, setSongQuery] = useState('');
-  const [songResults, setSongResults] = useState<MusicTrack[]>([]);
-  const [searchingSongs, setSearchingSongs] = useState(false);
-  const [songSearchError, setSongSearchError] = useState('');
-  const [fetchingLyrics, setFetchingLyrics] = useState(false);
-  const [lyricsNotice, setLyricsNotice] = useState('');
+  // Pickers state
+  const [locating, setLocating] = useState(false);
+  const [locationNotice, setLocationNotice] = useState('');
+  const [gifFilter, setGifFilter] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [selectedNote, setSelectedNote] = useState<CloudStatusNote | null>(null);
+  const [copiedLyrics, setCopiedLyrics] = useState(false);
+  const [floatingReaction, setFloatingReaction] = useState<string | null>(null);
 
   // Shared audio streaming player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const bubbleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(30);
@@ -178,7 +247,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     setAudioError('');
   };
 
-  const toggleStream = (id: string, url: string) => {
+  const toggleStream = (id: string, url: string, startAtSec?: number) => {
     if (!url) return;
     setAudioError('');
     if (!audioRef.current) {
@@ -212,17 +281,39 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
 
     if (audio.src !== url) {
       audio.src = url;
-      setAudioCurrentTime(0);
+      setAudioCurrentTime(startAtSec || 0);
       setAudioDuration(30);
     }
 
+    const seekTarget = typeof startAtSec === 'number' && startAtSec > 0 ? startAtSec : undefined;
     audio
       .play()
-      .then(() => setPlayingId(id))
+      .then(() => {
+        if (seekTarget !== undefined) {
+          try {
+            audio.currentTime = seekTarget;
+            setAudioCurrentTime(seekTarget);
+          } catch {
+            // ignore seek failure before metadata settles
+          }
+        }
+        setPlayingId(id);
+      })
       .catch(() => {
         setPlayingId(null);
         setAudioError('Tap play again to start audio streaming.');
       });
+  };
+
+  const seekPreview = (timeSec: number) => {
+    setAudioCurrentTime(timeSec);
+    if (audioRef.current) {
+      try {
+        audioRef.current.currentTime = timeSec;
+      } catch {
+        // ignore if audio not ready
+      }
+    }
   };
 
   useEffect(() => {
@@ -232,6 +323,15 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   }, [muted]);
 
   useEffect(() => () => stopAudio(), []);
+
+  useEffect(() => {
+    if (!composerOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [composerOpen]);
 
   useEffect(() => {
     if (!isCloudReady) {
@@ -257,14 +357,27 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     return notes.filter((n) => n.ownerUid !== firebaseUser.uid);
   }, [notes, firebaseUser]);
 
+  const filteredStickers = useMemo(() => {
+    const q = gifFilter.trim().toLowerCase();
+    if (!q) return ANIMATED_STICKERS;
+    return ANIMATED_STICKERS.filter(
+      (s) => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q) || s.emoji.includes(q)
+    );
+  }, [gifFilter]);
+
   const openComposer = () => {
     setError('');
-    setLyricsNotice('');
-    setSongSearchError('');
-    setComposerTab('note');
-    setMood(myNote?.mood || '✨');
+    setLocationNotice('');
+    setGifFilter('');
+    setActiveTray('none');
+    setSongPickerOpen(false);
+    setMood(myNote?.mood || '');
     setText(myNote?.text || '');
     setNoteTheme(myNote?.noteTheme || 'obsidian');
+    setNoteStyle(myNote?.noteStyle || 'bubble');
+    setAudience(myNote?.audience || 'friends');
+    setLocation(myNote?.location || '');
+    setStickerId(myNote?.stickerId || '');
     setSongLyrics(myNote?.songLyrics || '');
     if (myNote?.songUrl && myNote?.songTitle) {
       setSelectedSong({
@@ -274,28 +387,26 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
         coverUrl: myNote.songCoverUrl,
         previewUrl: myNote.songUrl,
       });
-      setCustomSongUrl('');
-      setCustomSongTitle('');
-      setCustomSongArtist('');
     } else {
       setSelectedSong(null);
-      setCustomSongUrl('');
-      setCustomSongTitle('');
-      setCustomSongArtist('');
     }
     setComposerOpen(true);
+    window.setTimeout(() => bubbleInputRef.current?.focus(), 60);
   };
 
   const closeComposer = () => {
     stopAudio();
+    setSongPickerOpen(false);
+    setActiveTray('none');
     setComposerOpen(false);
   };
 
   const openNoteViewer = (note: CloudStatusNote) => {
     setSelectedNote(note);
     setAudioError('');
+    setCopiedLyrics(false);
+    setFloatingReaction(null);
     if (note.songUrl) {
-      // Auto-start stream when user explicitly taps the note card
       toggleStream(`note:${note.id}`, note.songUrl);
     } else {
       stopAudio();
@@ -307,98 +418,74 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     setSelectedNote(null);
   };
 
-  const handleSongSearch = async (e?: FormEvent) => {
-    e?.preventDefault();
-    const q = songQuery.trim();
-    if (q.length < 2) {
-      setSongSearchError('Enter at least 2 characters to search songs.');
-      return;
-    }
-    setSearchingSongs(true);
-    setSongSearchError('');
-    try {
-      const res = await apiRequest<{ tracks: MusicTrack[] }>(
-        `/api/music/search?q=${encodeURIComponent(q)}`
-      );
-      setSongResults(res.tracks);
-      if (res.tracks.length === 0) {
-        setSongSearchError('No matching songs found. Try another artist or title.');
-      }
-    } catch (err) {
-      setSongSearchError(err instanceof Error ? err.message : 'Song search failed.');
-    } finally {
-      setSearchingSongs(false);
-    }
+  const toggleTray = (next: ActiveTray) => {
+    setActiveTray((curr) => (curr === next ? 'none' : next));
   };
 
-  const handleFetchLyrics = async () => {
-    const title = selectedSong?.title || customSongTitle.trim();
-    const artist = selectedSong?.artist || customSongArtist.trim();
-    if (!title) {
-      setLyricsNotice('Pick a song first or enter a song title to fetch lyrics.');
+  const handleUseCurrentLocation = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocationNotice('Location is unavailable on this browser. Pick or type a place below.');
       return;
     }
-    setFetchingLyrics(true);
-    setLyricsNotice('');
-    try {
-      const res = await apiRequest<{ found: boolean; plainLyrics: string; syncedLyrics: string }>(
-        `/api/music/lyrics?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`
-      );
-      const nextLyrics = res.syncedLyrics || res.plainLyrics;
-      if (res.found && nextLyrics) {
-        setSongLyrics(nextLyrics);
-        setLyricsNotice(
-          res.syncedLyrics
-            ? 'Synced lyrics loaded! They highlight automatically as the song plays.'
-            : 'Lyrics loaded! Feel free to trim or edit your favorite lines.'
-        );
-      } else {
-        setLyricsNotice('Lyrics were not found automatically—type or paste your favorite lines below.');
-      }
-    } catch {
-      setLyricsNotice('Could not reach lyrics service—paste your favorite lines below.');
-    } finally {
-      setFetchingLyrics(false);
-    }
+    setLocating(true);
+    setLocationNotice('');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const { latitude, longitude } = pos.coords;
+          const resp = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(latitude)}&lon=${encodeURIComponent(longitude)}&zoom=12`
+          );
+          if (resp.ok) {
+            const data = (await resp.json()) as {
+              address?: { suburb?: string; city?: string; town?: string; county?: string; country?: string };
+            };
+            const a = data.address || {};
+            const area = a.suburb || a.city || a.town || a.county || '';
+            const place = [area, a.country].filter(Boolean).join(', ');
+            if (place) {
+              setLocation(place.slice(0, 60));
+              setLocationNotice(`Detected: ${place}`);
+              setLocating(false);
+              return;
+            }
+          }
+          setLocation(`${latitude.toFixed(2)}, ${longitude.toFixed(2)}`.slice(0, 60));
+          setLocationNotice('Added current coordinates.');
+        } catch {
+          setLocationNotice('Could not look up city name—type it below.');
+        } finally {
+          setLocating(false);
+        }
+      },
+      () => {
+        setLocating(false);
+        setLocationNotice('Location permission denied. Type or tap a preset place below.');
+      },
+      { timeout: 7000 }
+    );
   };
 
-  const applyCustomSong = () => {
-    const url = customSongUrl.trim();
-    const title = customSongTitle.trim();
-    if (!url.startsWith('https://') || !title) {
-      setSongSearchError('Enter an HTTPS audio URL (.mp3/.m4a) and a song title.');
-      return;
-    }
-    setSongSearchError('');
-    setSelectedSong({
-      id: `custom-${Date.now()}`,
-      title: title.slice(0, 80),
-      artist: (customSongArtist.trim() || 'Custom track').slice(0, 60),
-      coverUrl: '',
-      previewUrl: url,
-    });
-  };
+  const canShare = Boolean(text.trim() || selectedSong || stickerId);
 
-  const handleSave = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!user) return;
-    const trimmed = text.trim();
-    if (!trimmed && !selectedSong) {
-      setError('Write a short thought or attach a song before sharing.');
-      return;
-    }
+  const handleSave = async () => {
+    if (!user || !canShare) return;
     setSaving(true);
     setError('');
     try {
       await saveMyStatusNote(user, {
         mood,
-        text: trimmed || selectedSong?.title || '',
+        text: text.trim() || selectedSong?.title || (findSticker(stickerId)?.label ?? ''),
         songTitle: selectedSong?.title || '',
         songArtist: selectedSong?.artist || '',
         songUrl: selectedSong?.previewUrl || '',
         songCoverUrl: selectedSong?.coverUrl || '',
         songLyrics: songLyrics.trim(),
         noteTheme,
+        location: location.trim(),
+        stickerId,
+        audience,
+        noteStyle,
       });
       closeComposer();
     } catch (err) {
@@ -414,8 +501,11 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     try {
       await deleteMyStatusNote();
       setText('');
+      setMood('');
       setSelectedSong(null);
       setSongLyrics('');
+      setLocation('');
+      setStickerId('');
       closeComposer();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not remove your note.');
@@ -448,7 +538,25 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     }
   }, [activeLyricIndex]);
 
+  const handleCopyLyrics = () => {
+    if (!selectedNote?.songLyrics) return;
+    const plainText = parsedViewerLyrics.lines.map((l) => l.text).join('\n');
+    void navigator.clipboard
+      ?.writeText(plainText)
+      .then(() => {
+        setCopiedLyrics(true);
+        window.setTimeout(() => setCopiedLyrics(false), 1800);
+      })
+      .catch(() => {});
+  };
+
+  const triggerReaction = (emoji: string) => {
+    setFloatingReaction(emoji);
+    window.setTimeout(() => setFloatingReaction(null), 950);
+  };
+
   const renderBubbleContent = (note: CloudStatusNote, isPlaying: boolean) => {
+    const sticker = findSticker(note.stickerId);
     if (note.songTitle) {
       const lyricSnippet = firstLyricSnippet(note.songLyrics);
       return (
@@ -460,23 +568,31 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           <span className="text-[9.5px] opacity-80 truncate max-w-full">
             {note.songArtist || note.text}
           </span>
-          {lyricSnippet && (
+          {lyricSnippet ? (
             <span className="text-[9px] opacity-90 italic line-clamp-1 max-w-full">
               “{lyricSnippet}”
             </span>
-          )}
+          ) : sticker ? (
+            <span className="text-[11px] leading-none ng-sticker-anim">{sticker.emoji}</span>
+          ) : null}
         </span>
       );
     }
     return (
-      <span className="line-clamp-3 break-words">
-        {note.mood ? `${note.mood} ` : ''}
-        {note.text}
+      <span className="flex flex-col items-center gap-0.5">
+        {sticker && <span className="text-base leading-none ng-sticker-anim">{sticker.emoji}</span>}
+        <span className="line-clamp-3 break-words">
+          {note.mood ? `${note.mood} ` : ''}
+          {note.text}
+        </span>
       </span>
     );
   };
 
+  const activeThemeObj = NOTE_THEMES.find((t) => t.id === noteTheme) || NOTE_THEMES[0];
+  const activeStickerObj = findSticker(stickerId);
   const activeViewerPlaying = selectedNote ? playingId === `note:${selectedNote.id}` : false;
+  const activeViewerSticker = findSticker(selectedNote?.stickerId);
 
   return (
     <>
@@ -496,14 +612,16 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                 type="button"
                 onClick={openComposer}
                 className={`absolute top-0 left-1/2 -translate-x-1/2 w-[86px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 ${
-                  myNote ? resolveNoteTheme(myNote).className : 'ng-note-bubble'
+                  myNote
+                    ? `${resolveNoteTheme(myNote).className} ${resolveNoteStyleClass(myNote.noteStyle)}`
+                    : 'ng-note-bubble'
                 }`}
                 title={
                   myNote
                     ? myNote.songTitle
                       ? `${myNote.songTitle} · ${myNote.songArtist}`
                       : `${myNote.mood} ${myNote.text}`
-                    : 'Share a note, song, or lyrics'
+                    : 'Share a note, song, location, or GIF'
                 }
               >
                 {myNote ? (
@@ -541,7 +659,11 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                     src={user?.avatarUrl || null}
                     name={user?.displayName || 'You'}
                     size="lg"
-                    className="[&>div]:w-[64px] [&>div]:h-[64px] [&>div]:border-0"
+                    className={`[&>div]:w-[64px] [&>div]:h-[64px] ${
+                      myNote?.audience === 'close_friends'
+                        ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--ng-bg)]'
+                        : '[&>div]:border-0'
+                    }`}
                   />
                 </button>
                 {myNote?.songUrl ? (
@@ -581,14 +703,21 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
             </div>
             <div className="flex flex-col items-center leading-tight max-w-full">
               <span className="text-[11px] font-medium truncate max-w-full">Your note</span>
-              <span className="text-[10px] ng-muted truncate max-w-full">
-                {myNote?.songTitle
-                  ? 'Tap to play'
-                  : myNote
-                    ? 'Tap to edit'
-                    : isCloudReady
-                      ? 'Add song'
-                      : 'Cloud off'}
+              <span className="text-[10px] ng-muted truncate max-w-full inline-flex items-center gap-0.5">
+                {myNote?.location ? (
+                  <>
+                    <MapPin className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{myNote.location.split(',')[0]}</span>
+                  </>
+                ) : myNote?.songTitle ? (
+                  'Tap to play'
+                ) : myNote ? (
+                  'Tap to edit'
+                ) : isCloudReady ? (
+                  'Location off'
+                ) : (
+                  'Cloud off'
+                )}
               </span>
             </div>
           </div>
@@ -606,7 +735,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   <button
                     type="button"
                     onClick={() => openNoteViewer(note)}
-                    className={`absolute top-0 left-1/2 -translate-x-1/2 w-[86px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 ${theme.className}`}
+                    className={`absolute top-0 left-1/2 -translate-x-1/2 w-[86px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 ${theme.className} ${resolveNoteStyleClass(note.noteStyle)}`}
                     title={
                       note.songTitle
                         ? `${note.songTitle} · ${note.songArtist}`
@@ -637,7 +766,11 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                         src={note.avatarUrl || null}
                         name={note.displayName}
                         size="lg"
-                        className="[&>div]:w-[64px] [&>div]:h-[64px] [&>div]:border-0"
+                        className={`[&>div]:w-[64px] [&>div]:h-[64px] ${
+                          note.audience === 'close_friends'
+                            ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--ng-bg)]'
+                            : '[&>div]:border-0'
+                        }`}
                       />
                     </button>
                     {note.songUrl ? (
@@ -666,8 +799,15 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   <span className="text-[11px] font-medium truncate max-w-full">
                     {note.displayName.split(' ')[0] || note.username}
                   </span>
-                  <span className="text-[10px] ng-muted truncate max-w-full">
-                    @{note.username}
+                  <span className="text-[10px] ng-muted truncate max-w-full inline-flex items-center gap-0.5">
+                    {note.location ? (
+                      <>
+                        <MapPin className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">{note.location.split(',')[0]}</span>
+                      </>
+                    ) : (
+                      `@${note.username}`
+                    )}
                   </span>
                 </div>
               </div>
@@ -681,211 +821,257 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
               className="mb-5 flex items-center gap-2 px-3.5 py-2 rounded-full ng-surface-alt border ng-border text-xs font-medium ng-muted hover:opacity-90 min-h-[40px] whitespace-nowrap"
             >
               <Cloud className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
-              <span>Connect Google for live Notes & Songs</span>
+              <span>Connect Google for live Notes &amp; Songs</span>
             </button>
           )}
         </div>
       </section>
 
-      {/* Compose / Edit My Note + Song + Lyrics Modal */}
+      {/* FULL-SCREEN INSTAGRAM-STYLE NOTE COMPOSER */}
       {composerOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={closeComposer}
+          className="fixed inset-0 z-[70] flex flex-col text-white"
+          style={{ backgroundColor: '#090b0f' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Create a Note"
         >
-          <div
-            className="w-full max-w-md max-h-[90vh] overflow-y-auto ng-surface border ng-border rounded-3xl p-5 space-y-4"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-bold">
-                  {myNote ? 'Update your 24h Note' : 'Share a Note with Music'}
-                </h3>
-                <p className="text-[11px] ng-muted">
-                  Add a thought, streamable song preview, synced lyrics, and bubble theme.
+          {/* Top Bar */}
+          <div className="flex items-center justify-between px-5 pt-5 pb-2 shrink-0">
+            <button
+              type="button"
+              onClick={closeComposer}
+              aria-label="Close note creator"
+              className="w-10 h-10 -ml-2 rounded-full flex items-center justify-center text-white/90 hover:bg-white/10 transition-colors"
+            >
+              <X className="w-7 h-7 stroke-[1.8]" />
+            </button>
+
+            <div className="flex items-center gap-2">
+              {myNote && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleDelete()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 text-xs font-semibold text-rose-300 hover:bg-rose-500/20 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!isCloudReady ? (
+            <div className="flex-1 flex flex-col items-center justify-center px-6 text-center gap-4">
+              <div className="w-16 h-16 rounded-full bg-white/8 border border-white/10 flex items-center justify-center">
+                <Cloud className="w-8 h-8 text-[#5b9bff]" />
+              </div>
+              <div className="space-y-1.5 max-w-xs">
+                <h2 className="font-display text-xl font-bold">Connect Google for Notes</h2>
+                <p className="text-sm text-white/65 leading-relaxed">
+                  Share live 24-hour thoughts, streaming songs, synced lyrics, location tags, and animated stickers via Cloud Firestore.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={closeComposer}
-                aria-label="Close note editor"
-                className="w-9 h-9 rounded-full ng-muted flex items-center justify-center hover:opacity-80"
+                onClick={() => {
+                  void connectGoogle().then((ok) => {
+                    if (ok) setError('');
+                  });
+                }}
+                className="px-6 py-3 rounded-full bg-[#5b9bff] text-white text-sm font-semibold hover:bg-[#75acff] transition-colors"
               >
-                <X className="w-4 h-4" />
+                Connect Google
               </button>
             </div>
+          ) : (
+            <>
+              {/* Centerpiece Stage */}
+              <div className="flex-1 overflow-y-auto flex flex-col items-center justify-center px-5 pb-6">
+                <div className="flex flex-col items-center w-full max-w-sm">
+                  {/* Live Editable Thought Bubble */}
+                  <div className="relative mb-1 z-10 flex flex-col items-center">
+                    <div
+                      className={`relative min-w-[168px] max-w-[238px] px-4 py-3.5 rounded-[28px] transition-all duration-200 ${activeThemeObj.className} ${resolveNoteStyleClass(noteStyle)}`}
+                    >
+                      {/* Top-right white X remove button when a song is attached (matches Screenshot 2) */}
+                      {selectedSong && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            stopAudio();
+                            setSelectedSong(null);
+                            setSongLyrics('');
+                          }}
+                          aria-label="Remove attached song"
+                          className="absolute -top-2 -right-2 w-6 h-6 rounded-full bg-white text-[#111317] flex items-center justify-center shadow-lg hover:scale-105 transition-transform z-20"
+                        >
+                          <X className="w-3.5 h-3.5 stroke-[2.8]" />
+                        </button>
+                      )}
 
-            {!isCloudReady ? (
-              <div className="space-y-3 text-center py-4">
-                <Cloud className="w-8 h-8 mx-auto" style={{ color: 'var(--ng-brand-blue)' }} />
-                <p className="text-xs ng-muted">
-                  Notes, songs, and lyrics sync live via Firebase Cloud Firestore. Connect your Google account to share a Note.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void connectGoogle().then((ok) => {
-                      if (ok) setError('');
-                    });
-                  }}
-                  className="w-full px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary min-h-[42px]"
-                >
-                  Connect Google
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleSave} className="space-y-4">
-                {/* Live Mini Preview */}
-                <div className="flex justify-center py-1">
-                  <div
-                    className={`px-4 py-2.5 rounded-[20px] max-w-[230px] text-xs font-medium text-center ${
-                      NOTE_THEMES.find((t) => t.id === noteTheme)?.className || 'ng-note-bubble'
-                    }`}
-                  >
-                    {selectedSong ? (
-                      <div className="flex flex-col items-center gap-0.5">
-                        <span className="inline-flex items-center gap-1.5 font-semibold">
-                          <EqualizerBars playing={playingId === `preview:${selectedSong.id}`} />
-                          <span className="truncate max-w-[170px]">{selectedSong.title}</span>
-                        </span>
-                        <span className="text-[10.5px] opacity-85 truncate max-w-[170px]">
-                          {selectedSong.artist}
-                        </span>
-                        {firstLyricSnippet(songLyrics) && (
-                          <span className="text-[10px] italic opacity-90 line-clamp-1 max-w-[180px]">
-                            “{firstLyricSnippet(songLyrics)}”
+                      {activeStickerObj && (
+                        <div className="flex justify-center mb-1">
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold text-white shadow-sm"
+                            style={{ background: activeStickerObj.bg }}
+                          >
+                            <span className="ng-sticker-anim text-sm leading-none">{activeStickerObj.emoji}</span>
+                            <span>{activeStickerObj.label}</span>
+                          </span>
+                        </div>
+                      )}
+
+                      {selectedSong && (
+                        <div className="flex flex-col items-center mb-1.5 w-full">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              toggleStream(
+                                `preview:${selectedSong.id}`,
+                                selectedSong.previewUrl,
+                                selectedSong.clipStartSec
+                              )
+                            }
+                            aria-label="Preview selected song"
+                            className="flex items-center justify-center gap-1.5 max-w-full hover:opacity-90 transition-opacity"
+                          >
+                            {playingId === `preview:${selectedSong.id}` ? (
+                              <CircleStop className="w-5 h-5 text-white shrink-0" />
+                            ) : (
+                              <CirclePlay className="w-5 h-5 text-white shrink-0" />
+                            )}
+                            <span className="text-[16px] font-bold tracking-tight truncate text-white">
+                              {selectedSong.title}
+                            </span>
+                          </button>
+                          <span className="text-[13px] text-white/65 truncate max-w-full mt-0.5">
+                            {selectedSong.artist}
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex items-start justify-center gap-1">
+                        {mood && (
+                          <span className="text-lg leading-[1.35] shrink-0" aria-hidden="true">
+                            {mood}
                           </span>
                         )}
+                        <textarea
+                          ref={bubbleInputRef}
+                          rows={selectedSong ? 1 : 2}
+                          maxLength={60}
+                          value={text}
+                          onChange={(e) => setText(e.target.value)}
+                          placeholder={selectedSong ? 'Note...' : 'New day, new note...'}
+                          aria-label="Note text"
+                          className={`w-full min-w-[120px] bg-transparent text-center font-medium leading-[1.28] placeholder:text-white/55 text-white outline-none resize-none overflow-hidden ${
+                            selectedSong ? 'text-[16px]' : 'text-[19px]'
+                          }`}
+                        />
                       </div>
-                    ) : (
-                      <span>
-                        {mood ? `${mood} ` : ''}
-                        {text.trim() || 'Your note preview...'}
-                      </span>
-                    )}
-                  </div>
-                </div>
 
-                {/* Section Tabs */}
-                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl ng-surface-alt border ng-border">
-                  {(
-                    [
-                      { id: 'note', label: 'Thought', icon: Sparkles },
-                      { id: 'music', label: selectedSong ? 'Song ✓' : 'Song', icon: Music },
-                      { id: 'lyrics', label: songLyrics.trim() ? 'Lyrics ✓' : 'Lyrics', icon: Disc3 },
-                    ] as const
-                  ).map((item) => {
-                    const Icon = item.icon;
-                    const active = composerTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setComposerTab(item.id)}
-                        className={`flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-colors ${
-                          active ? 'ng-btn-primary' : 'ng-muted hover:opacity-90'
-                        }`}
-                      >
-                        <Icon className="w-3.5 h-3.5" />
-                        <span>{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+                      {firstLyricSnippet(songLyrics) && !selectedSong && (
+                        <p className="text-[10.5px] italic text-white/80 text-center mt-1 line-clamp-1">
+                          “{firstLyricSnippet(songLyrics)}”
+                        </p>
+                      )}
 
-                {/* Tab 1: Note Thought + Mood + Theme */}
-                {composerTab === 'note' && (
-                  <div className="space-y-3.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      {MOOD_PRESETS.map((emoji) => (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={() => setMood(emoji)}
-                          className="w-9 h-9 rounded-xl border text-base flex items-center justify-center transition-colors"
-                          style={{
-                            borderColor: mood === emoji ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
-                            backgroundColor: mood === emoji ? 'var(--ng-surface-alt)' : 'transparent',
-                          }}
-                        >
-                          {emoji}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="space-y-1">
-                      <input
-                        type="text"
-                        value={text}
-                        onChange={(e) => setText(e.target.value)}
-                        maxLength={60}
-                        placeholder="What's on your mind? (optional if a song is attached)"
-                        className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
-                        style={{ color: 'var(--ng-text)' }}
-                        autoFocus
+                      {/* Thought-bubble trailing dots */}
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-2.5 left-9 w-4 h-4 rounded-full transition-colors"
+                        style={{ backgroundColor: activeThemeObj.dotColor }}
                       />
-                      <div className="flex justify-between text-[11px] ng-muted px-1">
-                        <span>Synced live for 24 hours</span>
-                        <span className="font-mono-num">{text.length}/60</span>
-                      </div>
-                    </div>
-
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] font-semibold ng-muted">Bubble color</span>
-                      <div className="flex items-center gap-2">
-                        {NOTE_THEMES.map((theme) => (
-                          <button
-                            key={theme.id}
-                            type="button"
-                            onClick={() => setNoteTheme(theme.id)}
-                            aria-label={`${theme.label} theme`}
-                            title={theme.label}
-                            className={`w-8 h-8 rounded-full border-2 transition-transform ${
-                              noteTheme === theme.id ? 'scale-110 border-white' : 'border-transparent opacity-80'
-                            }`}
-                            style={{ background: theme.swatch }}
-                          />
-                        ))}
-                      </div>
+                      <span
+                        aria-hidden="true"
+                        className="absolute -bottom-5 left-12 w-2.5 h-2.5 rounded-full transition-colors"
+                        style={{ backgroundColor: activeThemeObj.dotColor }}
+                      />
                     </div>
                   </div>
-                )}
 
-                {/* Tab 2: Real Song Search & Stream Preview */}
-                {composerTab === 'music' && (
-                  <div className="space-y-3">
+                  {/* Large Avatar with overlapping Palette button */}
+                  <div className="relative mt-2">
+                    <div
+                      className={`rounded-full p-[3px] transition-all ${
+                        audience === 'close_friends' ? 'ring-2 ring-emerald-500 ring-offset-4 ring-offset-[#090b0f]' : ''
+                      }`}
+                    >
+                      <Avatar
+                        src={user?.avatarUrl || null}
+                        name={user?.displayName || 'You'}
+                        size="lg"
+                        className="[&>div]:w-[112px] [&>div]:h-[112px] [&>div]:border-0 shadow-2xl"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleTray('palette')}
+                      aria-label="Customize note theme, mood, and style"
+                      className={`absolute bottom-1 right-1 w-9 h-9 rounded-full flex items-center justify-center border-[3px] border-[#090b0f] shadow-lg transition-transform hover:scale-105 ${
+                        activeTray === 'palette' ? 'bg-white text-pink-600' : 'bg-[#1c2128] text-pink-400'
+                      }`}
+                    >
+                      <Palette className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* 3 Action Pill Buttons: Music (Pink), Location (Purple), GIF (Green) */}
+                  <div className="flex items-center justify-center gap-3 mt-6">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTray('none');
+                        setSongPickerOpen(true);
+                      }}
+                      aria-label="Add song and lyrics"
+                      className={`w-12 h-10 rounded-xl border flex items-center justify-center transition-all ${
+                        songPickerOpen || selectedSong
+                          ? 'bg-pink-500/20 border-pink-400/60 scale-105'
+                          : 'bg-[#12161c] border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <Music className="w-5 h-5 text-[#ff2d78]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleTray('location')}
+                      aria-label="Add location"
+                      className={`w-12 h-10 rounded-xl border flex items-center justify-center transition-all ${
+                        activeTray === 'location' || location
+                          ? 'bg-purple-500/20 border-purple-400/60 scale-105'
+                          : 'bg-[#12161c] border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <MapPin className="w-5 h-5 text-[#9d6bff]" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleTray('gif')}
+                      aria-label="Add animated GIF sticker"
+                      className={`w-12 h-10 rounded-xl border flex items-center justify-center transition-all ${
+                        activeTray === 'gif' || stickerId
+                          ? 'bg-emerald-500/20 border-emerald-400/60 scale-105'
+                          : 'bg-[#12161c] border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      <span className="px-1 py-[1px] rounded border-[1.5px] border-[#22c55e] text-[9px] font-black tracking-tight text-[#22c55e] leading-none">
+                        GIF
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* Subtle active attachment pills & character counter */}
+                  <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 min-h-[24px]">
                     {selectedSong && (
-                      <div className="flex items-center gap-2.5 p-2.5 rounded-2xl ng-surface-alt border ng-border">
-                        {selectedSong.coverUrl ? (
-                          <img
-                            src={selectedSong.coverUrl}
-                            alt={selectedSong.title}
-                            className="w-11 h-11 rounded-xl object-cover shrink-0"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
-                            <Music className="w-5 h-5" />
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold truncate">{selectedSong.title}</div>
-                          <div className="text-[11px] ng-muted truncate">{selectedSong.artist}</div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            toggleStream(`preview:${selectedSong.id}`, selectedSong.previewUrl)
-                          }
-                          aria-label={playingId === `preview:${selectedSong.id}` ? 'Pause song preview' : 'Play song preview'}
-                          className="w-8 h-8 rounded-full ng-btn-primary flex items-center justify-center shrink-0"
-                        >
-                          {playingId === `preview:${selectedSong.id}` ? (
-                            <Pause className="w-3.5 h-3.5" />
-                          ) : (
-                            <Play className="w-3.5 h-3.5 ml-[1px]" />
-                          )}
-                        </button>
+                      <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-pink-500/15 border border-pink-400/30 text-[11px] font-medium text-pink-100">
+                        <Music className="w-3 h-3 text-pink-400" />
+                        <span className="max-w-[140px] truncate">{selectedSong.title}</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -893,235 +1079,302 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                             setSelectedSong(null);
                           }}
                           aria-label="Remove song"
-                          className="w-8 h-8 rounded-full ng-muted flex items-center justify-center hover:opacity-80 shrink-0"
+                          className="p-0.5 rounded-full hover:bg-white/15"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+                    {location && (
+                      <span className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-purple-500/15 border border-purple-400/30 text-[11px] font-medium text-purple-100">
+                        <MapPin className="w-3 h-3 text-purple-400" />
+                        <span className="max-w-[140px] truncate">{location}</span>
+                        <button
+                          type="button"
+                          onClick={() => setLocation('')}
+                          aria-label="Remove location"
+                          className="p-0.5 rounded-full hover:bg-white/15"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+                    {activeStickerObj && (
+                      <span className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-medium text-emerald-100">
+                        <span>{activeStickerObj.emoji}</span>
+                        <span>{activeStickerObj.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => setStickerId('')}
+                          aria-label="Remove sticker"
+                          className="p-0.5 rounded-full hover:bg-white/15"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+                    {text.length > 0 && (
+                      <span className="text-[11px] text-white/40 font-mono-num px-1.5">
+                        {text.length}/60
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Interactive Drawer Tray */}
+                  {activeTray !== 'none' && (
+                    <div className="w-full mt-4 rounded-3xl bg-[#13171e] border border-white/10 p-4 space-y-3 shadow-2xl">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold uppercase tracking-wider text-white/75">
+                          {activeTray === 'palette' && 'Theme, Mood & Style'}
+                          {activeTray === 'location' && 'Add Location'}
+                          {activeTray === 'gif' && 'Animated Stickers (GIF)'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTray('none')}
+                          aria-label="Close panel"
+                          className="w-7 h-7 rounded-full bg-white/8 flex items-center justify-center text-white/70 hover:text-white"
                         >
                           <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                    )}
 
-                    <div className="flex gap-2">
-                      <div className="relative flex-1">
-                        <Search className="w-4 h-4 ng-muted absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={songQuery}
-                          onChange={(e) => setSongQuery(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleSongSearch();
-                            }
-                          }}
-                          placeholder="Search song or artist (e.g. Djo, Burna Boy)"
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none min-h-[40px]"
-                          style={{ color: 'var(--ng-text)' }}
-                        />
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void handleSongSearch()}
-                        disabled={searchingSongs}
-                        className="px-3.5 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px] disabled:opacity-50"
-                      >
-                        {searchingSongs ? '...' : 'Search'}
-                      </button>
-                    </div>
-
-                    {songSearchError && (
-                      <p className="text-[11px]" style={{ color: 'var(--ng-danger)' }}>
-                        {songSearchError}
-                      </p>
-                    )}
-
-                    {songResults.length > 0 && (
-                      <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
-                        {songResults.map((track) => {
-                          const isSelected = selectedSong?.previewUrl === track.previewUrl;
-                          const isPreviewPlaying = playingId === `preview:${track.id}`;
-                          return (
-                            <div
-                              key={track.id}
-                              className={`flex items-center gap-2.5 p-2 rounded-xl border transition-colors ${
-                                isSelected ? 'border-blue-500 ng-surface-alt' : 'ng-border hover:bg-white/5'
-                              }`}
-                            >
-                              {track.coverUrl ? (
-                                <img
-                                  src={track.coverUrl}
-                                  alt={track.title}
-                                  className="w-10 h-10 rounded-lg object-cover shrink-0"
+                      {/* PALETTE TRAY: Bubble Color, Style & Mood */}
+                      {activeTray === 'palette' && (
+                        <div className="space-y-3.5">
+                          <div className="space-y-1.5">
+                            <span className="text-[11px] text-white/55 font-medium">Bubble color</span>
+                            <div className="flex items-center gap-2.5">
+                              {NOTE_THEMES.map((theme) => (
+                                <button
+                                  key={theme.id}
+                                  type="button"
+                                  onClick={() => setNoteTheme(theme.id)}
+                                  title={theme.label}
+                                  aria-label={`${theme.label} color`}
+                                  className={`w-9 h-9 rounded-full border-2 transition-transform ${
+                                    noteTheme === theme.id ? 'scale-110 border-white' : 'border-white/15 opacity-80'
+                                  }`}
+                                  style={{ background: theme.swatch }}
                                 />
-                              ) : (
-                                <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center shrink-0">
-                                  <Music className="w-4 h-4" />
-                                </div>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedSong(track);
-                                  setLyricsNotice('');
-                                }}
-                                className="min-w-0 flex-1 text-left"
-                              >
-                                <div className="text-xs font-semibold truncate">{track.title}</div>
-                                <div className="text-[11px] ng-muted truncate">{track.artist}</div>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => toggleStream(`preview:${track.id}`, track.previewUrl)}
-                                aria-label={isPreviewPlaying ? `Pause ${track.title}` : `Preview ${track.title}`}
-                                className="w-8 h-8 rounded-full ng-surface-alt border ng-border flex items-center justify-center shrink-0"
-                              >
-                                {isPreviewPlaying ? (
-                                  <Pause className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Play className="w-3.5 h-3.5 ml-[1px]" />
-                                )}
-                              </button>
+                              ))}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          </div>
 
-                    {/* Optional direct HTTPS audio stream link */}
-                    <details className="text-[11px] ng-muted pt-1">
-                      <summary className="cursor-pointer hover:opacity-90 font-medium">
-                        Or paste a direct HTTPS audio link (.mp3 / .m4a)
-                      </summary>
-                      <div className="mt-2 space-y-2">
-                        <input
-                          type="url"
-                          value={customSongUrl}
-                          onChange={(e) => setCustomSongUrl(e.target.value)}
-                          placeholder="https://example.com/song.mp3"
-                          className="w-full px-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
-                          style={{ color: 'var(--ng-text)' }}
-                        />
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            type="text"
-                            value={customSongTitle}
-                            onChange={(e) => setCustomSongTitle(e.target.value)}
-                            maxLength={80}
-                            placeholder="Song title"
-                            className="px-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
-                            style={{ color: 'var(--ng-text)' }}
-                          />
-                          <input
-                            type="text"
-                            value={customSongArtist}
-                            onChange={(e) => setCustomSongArtist(e.target.value)}
-                            maxLength={60}
-                            placeholder="Artist name"
-                            className="px-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
-                            style={{ color: 'var(--ng-text)' }}
-                          />
+                          <div className="space-y-1.5">
+                            <span className="text-[11px] text-white/55 font-medium">Bubble effect</span>
+                            <div className="grid grid-cols-3 gap-1.5">
+                              {NOTE_STYLES.map((st) => (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  onClick={() => setNoteStyle(st.id)}
+                                  className={`py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                                    noteStyle === st.id
+                                      ? 'bg-[#5b9bff] border-[#5b9bff] text-white'
+                                      : 'bg-white/5 border-white/10 text-white/70'
+                                  }`}
+                                >
+                                  {st.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] text-white/55 font-medium">Mood emoji</span>
+                              {mood && (
+                                <button
+                                  type="button"
+                                  onClick={() => setMood('')}
+                                  className="text-[11px] text-white/55 hover:text-white"
+                                >
+                                  Clear
+                                </button>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {MOOD_PRESETS.map((emoji) => (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  onClick={() => setMood((m) => (m === emoji ? '' : emoji))}
+                                  className={`w-9 h-9 rounded-xl border text-base flex items-center justify-center ${
+                                    mood === emoji
+                                      ? 'bg-white/15 border-[#5b9bff]'
+                                      : 'bg-white/5 border-white/10'
+                                  }`}
+                                >
+                                  {emoji}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={applyCustomSong}
-                          className="w-full py-2 rounded-xl border ng-border text-xs font-semibold hover:opacity-85"
-                        >
-                          Use audio link
-                        </button>
-                      </div>
-                    </details>
-                  </div>
-                )}
+                      )}
 
-                {/* Tab 3: Lyrics (auto-fetch or manual / LRC timed) */}
-                {composerTab === 'lyrics' && (
-                  <div className="space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] ng-muted">
-                        Supports plain lyrics or timed <span className="font-mono-num">[00:12.00]</span> lines
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => void handleFetchLyrics()}
-                        disabled={fetchingLyrics || (!selectedSong && !customSongTitle.trim())}
-                        className="px-3 py-1.5 rounded-full text-[11px] font-semibold ng-btn-primary disabled:opacity-45 shrink-0"
-                      >
-                        {fetchingLyrics ? 'Fetching...' : 'Fetch lyrics'}
-                      </button>
+
+                      {/* LOCATION TRAY */}
+                      {activeTray === 'location' && (
+                        <div className="space-y-2.5">
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              maxLength={60}
+                              value={location}
+                              onChange={(e) => setLocation(e.target.value)}
+                              placeholder="Type a city, spot, or status..."
+                              className="flex-1 px-3.5 py-2 rounded-xl bg-white/8 border border-white/10 text-xs text-white placeholder:text-white/45 outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={locating}
+                              onClick={handleUseCurrentLocation}
+                              className="px-3 py-2 rounded-xl bg-[#9d6bff] text-white text-xs font-semibold shrink-0 disabled:opacity-50"
+                            >
+                              {locating ? <Loader2 className="w-4 h-4 animate-spin" /> : 'GPS'}
+                            </button>
+                          </div>
+
+                          {locationNotice && (
+                            <p className="text-[11px] text-purple-200">{locationNotice}</p>
+                          )}
+
+                          <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto">
+                            {LOCATION_PRESETS.map((place) => (
+                              <button
+                                key={place}
+                                type="button"
+                                onClick={() => setLocation(place)}
+                                className={`px-3 py-1.5 rounded-full text-[11px] font-medium border transition-colors ${
+                                  location === place
+                                    ? 'bg-purple-500/25 border-purple-400 text-white'
+                                    : 'bg-white/5 border-white/10 text-white/75 hover:bg-white/10'
+                                }`}
+                              >
+                                {place}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* ANIMATED GIF / STICKER TRAY */}
+                      {activeTray === 'gif' && (
+                        <div className="space-y-2.5">
+                          <div className="relative">
+                            <Search className="w-4 h-4 text-white/45 absolute left-3 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              value={gifFilter}
+                              onChange={(e) => setGifFilter(e.target.value)}
+                              placeholder="Filter stickers (e.g. vibe, fire, love)..."
+                              className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/8 border border-white/10 text-xs text-white placeholder:text-white/45 outline-none"
+                            />
+                          </div>
+
+                          <div className="grid grid-cols-4 gap-2 max-h-48 overflow-y-auto">
+                            {filteredStickers.map((st) => {
+                              const active = stickerId === st.id;
+                              return (
+                                <button
+                                  key={st.id}
+                                  type="button"
+                                  onClick={() => setStickerId((curr) => (curr === st.id ? '' : st.id))}
+                                  className={`flex flex-col items-center gap-1 py-2.5 px-1 rounded-2xl border transition-all ${
+                                    active
+                                      ? 'border-[#22c55e] bg-emerald-500/15 scale-105'
+                                      : 'border-white/8 bg-white/5 hover:bg-white/10'
+                                  }`}
+                                >
+                                  <span
+                                    className="w-10 h-10 rounded-full flex items-center justify-center text-xl shadow-md"
+                                    style={{ background: st.bg }}
+                                  >
+                                    <span className="ng-sticker-anim">{st.emoji}</span>
+                                  </span>
+                                  <span className="text-[10px] font-medium text-white/85 truncate max-w-full">
+                                    {st.label}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
-
-                    {lyricsNotice && (
-                      <p className="text-[11px] px-3 py-2 rounded-xl ng-surface-alt border ng-border ng-muted">
-                        {lyricsNotice}
-                      </p>
-                    )}
-
-                    <textarea
-                      rows={5}
-                      maxLength={1200}
-                      value={songLyrics}
-                      onChange={(e) => setSongLyrics(e.target.value)}
-                      placeholder={
-                        selectedSong
-                          ? `Add favorite lyrics for ${selectedSong.title}...`
-                          : 'Paste your favorite song lyrics or [00:05.00] synced lines...'
-                      }
-                      className="w-full px-3.5 py-2.5 rounded-2xl border ng-border ng-surface-alt text-xs leading-relaxed outline-none resize-none"
-                      style={{ color: 'var(--ng-text)' }}
-                    />
-                    <div className="flex justify-between text-[11px] ng-muted px-1">
-                      <span>First line previews on your bubble</span>
-                      <span className="font-mono-num">{songLyrics.length}/1200</span>
-                    </div>
-                  </div>
-                )}
-
-                {(error || audioError) && (
-                  <p
-                    className="text-xs px-3 py-2 rounded-lg"
-                    style={{ color: 'var(--ng-danger)', backgroundColor: 'var(--ng-danger-bg)' }}
-                  >
-                    {error || audioError}
-                  </p>
-                )}
-
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  {myNote ? (
-                    <button
-                      type="button"
-                      disabled={saving}
-                      onClick={() => void handleDelete()}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]"
-                      style={{ color: 'var(--ng-danger)' }}
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove</span>
-                    </button>
-                  ) : (
-                    <span />
                   )}
 
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={closeComposer}
-                      className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      disabled={saving || (!text.trim() && !selectedSong)}
-                      className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-45 min-h-[40px]"
-                    >
-                      {saving ? 'Sharing...' : myNote ? 'Update' : 'Share Note'}
-                    </button>
-                  </div>
+                  {(error || audioError) && (
+                    <p className="mt-3 text-xs px-3.5 py-2 rounded-xl bg-rose-500/20 border border-rose-400/35 text-rose-200 text-center">
+                      {error || audioError}
+                    </p>
+                  )}
                 </div>
-              </form>
-            )}
-          </div>
+              </div>
+
+              {/* Bottom Bar: Audience Selector + Share Pill */}
+              <div className="flex items-center justify-between px-5 py-4 border-t border-white/5 shrink-0 bg-[#090b0f]">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAudience((prev) => (prev === 'friends' ? 'close_friends' : 'friends'))
+                  }
+                  className="inline-flex items-center gap-2 text-sm font-medium text-white/90 hover:text-white transition-colors"
+                >
+                  {audience === 'close_friends' ? (
+                    <>
+                      <span className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center">
+                        <Star className="w-3 h-3 text-white fill-white" />
+                      </span>
+                      <span>Close friends</span>
+                    </>
+                  ) : (
+                    <>
+                      <Users className="w-4 h-4 text-white/85" />
+                      <span>Share with friends</span>
+                    </>
+                  )}
+                  <ChevronRight className="w-4 h-4 text-white/55" />
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!canShare || saving}
+                  onClick={() => void handleSave()}
+                  className={`px-6 py-2.5 rounded-full text-sm font-semibold transition-all min-w-[92px] ${
+                    canShare && !saving
+                      ? 'bg-[#4f6ef7] hover:bg-[#6180ff] text-white shadow-lg shadow-blue-600/30'
+                      : 'bg-[#26304d] text-white/45 cursor-not-allowed'
+                  }`}
+                >
+                  {saving ? 'Sharing...' : 'Share'}
+                </button>
+              </div>
+            </>
+          )}
         </div>
       )}
+
+      {/* Instagram-style Full Add Song Bottom Sheet */}
+      <SongPickerSheet
+        open={composerOpen && songPickerOpen}
+        initialSong={selectedSong}
+        initialLyrics={songLyrics}
+        playingId={playingId}
+        audioCurrentTime={audioCurrentTime}
+        onClose={() => setSongPickerOpen(false)}
+        onToggleStream={toggleStream}
+        onStopAudio={stopAudio}
+        onSeekPreview={seekPreview}
+        onConfirmSong={(track, lyrics) => {
+          setSelectedSong(track);
+          setSongLyrics(lyrics);
+          setSongPickerOpen(false);
+          window.setTimeout(() => bubbleInputRef.current?.focus(), 80);
+        }}
+      />
 
       {/* Now-Playing Note & Synced Lyrics Viewer Modal */}
       {selectedNote && (
@@ -1130,9 +1383,18 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           onClick={closeNoteViewer}
         >
           <div
-            className="w-full max-w-sm ng-surface border ng-border rounded-3xl p-5 space-y-4 shadow-2xl"
+            className="relative w-full max-w-sm ng-surface border ng-border rounded-3xl p-5 space-y-4 shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
+            {floatingReaction && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute left-1/2 bottom-20 text-5xl animate-float-reaction z-20"
+              >
+                {floatingReaction}
+              </div>
+            )}
+
             <div className="flex items-center justify-between gap-3">
               <button
                 type="button"
@@ -1145,8 +1407,19 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
               >
                 <Avatar src={selectedNote.avatarUrl || null} name={selectedNote.displayName} size="sm" />
                 <div className="min-w-0">
-                  <div className="text-sm font-bold truncate">{selectedNote.displayName}</div>
-                  <div className="text-[11px] ng-muted truncate">@{selectedNote.username}</div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-bold truncate">{selectedNote.displayName}</span>
+                    {selectedNote.audience === 'close_friends' && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">
+                        <Star className="w-2.5 h-2.5 fill-current" />
+                        Close
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[11px] ng-muted truncate">
+                    @{selectedNote.username}
+                    {selectedNote.location ? ` · ${selectedNote.location}` : ''}
+                  </div>
                 </div>
               </button>
               <button
@@ -1159,15 +1432,37 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
               </button>
             </div>
 
-            {/* Thought Text Bubble */}
-            {selectedNote.text && (
+            {/* Thought Text + Sticker Bubble */}
+            {(selectedNote.text || activeViewerSticker) && (
               <div
-                className={`px-4 py-2.5 rounded-2xl text-sm font-medium text-center ${
-                  resolveNoteTheme(selectedNote).className
-                }`}
+                className={`px-4 py-3 rounded-2xl text-sm font-medium text-center space-y-1.5 ${resolveNoteTheme(selectedNote).className} ${resolveNoteStyleClass(selectedNote.noteStyle)}`}
               >
-                {selectedNote.mood ? `${selectedNote.mood} ` : ''}
-                {selectedNote.text}
+                {activeViewerSticker && (
+                  <div className="flex justify-center">
+                    <span
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-white"
+                      style={{ background: activeViewerSticker.bg }}
+                    >
+                      <span className="ng-sticker-anim text-sm">{activeViewerSticker.emoji}</span>
+                      <span>{activeViewerSticker.label}</span>
+                    </span>
+                  </div>
+                )}
+                {selectedNote.text && (
+                  <div>
+                    {selectedNote.mood ? `${selectedNote.mood} ` : ''}
+                    {selectedNote.text}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedNote.location && (
+              <div className="flex justify-center">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-500/15 border border-purple-400/25 text-[11px] font-medium text-purple-300">
+                  <MapPin className="w-3 h-3" />
+                  <span>{selectedNote.location}</span>
+                </span>
               </div>
             )}
 
@@ -1256,8 +1551,18 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
             {/* Synced or Plain Lyrics Panel */}
             {parsedViewerLyrics.lines.length > 0 && (
               <div className="rounded-2xl ng-surface-alt border ng-border p-3.5 max-h-44 overflow-y-auto space-y-1.5 text-center">
-                <div className="text-[10px] font-semibold uppercase tracking-wider ng-muted mb-1">
-                  {parsedViewerLyrics.isSynced ? 'Synced Lyrics' : 'Lyrics'}
+                <div className="flex items-center justify-between mb-1">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider ng-muted">
+                    {parsedViewerLyrics.isSynced ? 'Synced Lyrics' : 'Lyrics'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyLyrics}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold ng-muted hover:opacity-100"
+                  >
+                    {copiedLyrics ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedLyrics ? 'Copied' : 'Copy'}</span>
+                  </button>
                 </div>
                 {parsedViewerLyrics.lines.map((line, index) => {
                   const isActive = parsedViewerLyrics.isSynced && index === activeLyricIndex;
@@ -1273,11 +1578,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                       }}
                       className={`transition-all leading-relaxed ${
                         parsedViewerLyrics.isSynced ? 'cursor-pointer' : ''
-                      } ${
-                        isActive
-                          ? 'text-sm font-bold scale-[1.03]'
-                          : 'text-xs ng-muted'
-                      }`}
+                      } ${isActive ? 'text-sm font-bold scale-[1.03]' : 'text-xs ng-muted'}`}
                       style={isActive ? { color: 'var(--ng-text)' } : undefined}
                     >
                       {line.text}
@@ -1286,6 +1587,21 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                 })}
               </div>
             )}
+
+            {/* Quick Reactions Row */}
+            <div className="flex items-center justify-center gap-2">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => triggerReaction(emoji)}
+                  className="w-9 h-9 rounded-full ng-surface-alt border ng-border text-base hover:scale-110 transition-transform"
+                  aria-label={`React with ${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
 
             <div className="grid grid-cols-2 gap-2">
               {selectedNote.ownerUid !== firebaseUser?.uid && onReplyInMessages ? (
