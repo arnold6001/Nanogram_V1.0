@@ -31,7 +31,15 @@ export function formatCount(count: number): string {
 export function isSafeUrl(url: string | null | undefined): boolean {
   if (!url) return false;
   const trimmed = url.trim();
-  if (trimmed.startsWith('/uploads/') || trimmed.startsWith('/src/assets/')) return true;
+  if (
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('/assets/') ||
+    trimmed.startsWith('/nanobot-avatar.svg') ||
+    trimmed.startsWith('/nano-ai-avatar.svg')
+  ) {
+    return true;
+  }
   try {
     const parsed = new URL(trimmed);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:';

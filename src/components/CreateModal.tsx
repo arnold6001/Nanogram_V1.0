@@ -2,13 +2,6 @@ import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent 
 import { Clapperboard, Clock, FileText, ImagePlus, Sparkles, Tag, Trash2, UploadCloud, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
-import { useFirebase } from '../context/FirebaseContext';
-import {
-  deleteCloudDraft,
-  listCloudDrafts,
-  saveCloudDraft,
-  type CloudDraftRecord,
-} from '../lib/firebase';
 import {
   addOfflineDraft,
   getOfflineDrafts,
@@ -17,6 +10,8 @@ import {
   type OfflineDraftItem,
 } from '../lib/offlineCache';
 import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
+import { ChronicleAlsoShareSheet } from './ChronicleShareSheets';
+import { VideoTrimmerModal } from './VideoTrimmerModal';
 import {
   applyMentionSelection,
   getActiveMentionQuery,
@@ -42,7 +37,6 @@ interface PendingTag {
 
 export function CreateModal({ initialMode = 'post', onClose, onCreated }: CreateModalProps) {
   const { user } = useAuth();
-  const { firebaseUser, refreshCounts } = useFirebase();
   const [mode, setMode] = useState<CreateMode>(initialMode);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -53,7 +47,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const [draftBusy, setDraftBusy] = useState(false);
   const [aiCaptionBusy, setAiCaptionBusy] = useState(false);
   const [showDrafts, setShowDrafts] = useState(false);
-  const [drafts, setDrafts] = useState<CloudDraftRecord[]>([]);
+  const [drafts, setDrafts] = useState<Array<{ id: string | number; mode: CreateMode; caption: string; updatedAt: number }>>([]);
   const [offlineDrafts, setOfflineDrafts] = useState<OfflineDraftItem[]>(() => getOfflineDrafts());
 
   // People tagging state (for posts & insights)
@@ -62,8 +56,17 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const [pendingPin, setPendingPin] = useState<{ x: number; y: number } | null>(null);
   const [tagSearch, setTagSearch] = useState('');
 
+  // 60-second video trimmer & post-publish share sheet for Chronicles
+  const [trimSourceFile, setTrimSourceFile] = useState<File | null>(null);
+  const [trimRange, setTrimRange] = useState<{ startSec: number; endSec: number } | null>(null);
+  const [publishedChronicle, setPublishedChronicle] = useState<{
+    id: number;
+    mediaUrl: string;
+    mediaKind: 'image' | 'video';
+    caption: string;
+  } | null>(null);
+
   const mentionQuery = mode === 'chronicle' ? null : getActiveMentionQuery(caption);
-  const canUseCloudDrafts = Boolean(firebaseUser?.emailVerified && user);
   const totalDraftsCount = drafts.length + offlineDrafts.length;
 
   useEffect(() => {
@@ -71,22 +74,22 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   }, []);
 
   useEffect(() => {
-    if (!canUseCloudDrafts || !firebaseUser) {
+    if (!user) {
       setDrafts([]);
       return;
     }
     let cancelled = false;
-    listCloudDrafts(firebaseUser.uid)
-      .then((rows) => {
-        if (!cancelled) setDrafts(rows);
+    apiRequest<{ drafts: Array<{ id: number; mode: CreateMode; caption: string; updatedAt: number }> }>('/api/drafts')
+      .then((res) => {
+        if (!cancelled) setDrafts(res.drafts);
       })
       .catch(() => {
-        // ignore if rules/network unavailable
+        // ignore if offline
       });
     return () => {
       cancelled = true;
     };
-  }, [canUseCloudDrafts, firebaseUser]);
+  }, [user]);
 
   const handleSaveDraft = async () => {
     if (!caption.trim()) {
@@ -98,11 +101,13 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     setDraftNotice('');
     try {
       const online = typeof navigator === 'undefined' ? true : navigator.onLine;
-      if (online && user && canUseCloudDrafts) {
-        const saved = await saveCloudDraft(user, { mode, caption });
-        setDrafts((prev) => [saved, ...prev.filter((d) => d.id !== saved.id)]);
-        setDraftNotice('Draft saved to Cloud Firestore.');
-        void refreshCounts();
+      if (online && user) {
+        const res = await apiRequest<{ draft: { id: number; mode: CreateMode; caption: string; updatedAt: number } }>('/api/drafts', {
+          method: 'POST',
+          body: { mode, caption },
+        });
+        setDrafts((prev) => [res.draft, ...prev.filter((d) => String(d.id) !== String(res.draft.id))]);
+        setDraftNotice('Draft saved permanently in Cloud SQL.');
       } else {
         const local = addOfflineDraft({ mode, caption });
         setOfflineDrafts((prev) => [local, ...prev.filter((d) => d.id !== local.id)]);
@@ -140,16 +145,15 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     }
   };
 
-  const handleDeleteDraft = async (draftId: string, isOffline = false) => {
+  const handleDeleteDraft = async (draftId: string | number, isOffline = false) => {
     setDraftBusy(true);
     try {
       if (isOffline) {
-        removeOfflineDraft(draftId);
-        setOfflineDrafts((prev) => prev.filter((d) => d.id !== draftId));
+        removeOfflineDraft(String(draftId));
+        setOfflineDrafts((prev) => prev.filter((d) => d.id !== String(draftId)));
       } else {
-        await deleteCloudDraft(draftId);
-        setDrafts((prev) => prev.filter((d) => d.id !== draftId));
-        void refreshCounts();
+        await apiRequest(`/api/drafts/${draftId}`, { method: 'DELETE' });
+        setDrafts((prev) => prev.filter((d) => String(d.id) !== String(draftId)));
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not delete draft.');
@@ -162,6 +166,8 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setFile(null);
     setPreviewUrl(null);
+    setTrimSourceFile(null);
+    setTrimRange(null);
     setTags([]);
     setPendingPin(null);
     setTaggingMode(false);
@@ -172,24 +178,38 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const selected = e.target.files?.[0];
     if (!selected) return;
-    if (selected.type.startsWith('video/') && mode === 'chronicle') {
-      const probe = document.createElement('video');
-      probe.preload = 'metadata';
-      probe.src = URL.createObjectURL(selected);
-      probe.onloadedmetadata = () => {
-        URL.revokeObjectURL(probe.src);
-        if (probe.duration > 60) {
-          setError('Chronicles can be no longer than 60 seconds.');
-          setFile(null);
-          setPreviewUrl(null);
-        }
-      };
-    }
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setFile(selected);
     setError('');
     setTags([]);
     setPendingPin(null);
+    setTrimRange(null);
+
+    if (selected.type.startsWith('video/') && mode === 'chronicle') {
+      const probeUrl = URL.createObjectURL(selected);
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.src = probeUrl;
+      probe.onloadedmetadata = () => {
+        URL.revokeObjectURL(probeUrl);
+        if (Number.isFinite(probe.duration) && probe.duration > 60) {
+          // Open the 60-second trimmer automatically instead of rejecting the upload!
+          setTrimSourceFile(selected);
+        } else {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          setFile(selected);
+          setPreviewUrl(URL.createObjectURL(selected));
+        }
+      };
+      probe.onerror = () => {
+        URL.revokeObjectURL(probeUrl);
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        setFile(selected);
+        setPreviewUrl(URL.createObjectURL(selected));
+      };
+      return;
+    }
+
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setFile(selected);
     setPreviewUrl(URL.createObjectURL(selected));
   };
 
@@ -225,10 +245,14 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     setSubmitting(true);
     setError('');
 
+    const metaWithTrim = trimRange
+      ? { ...result.editorMeta, trimStartSec: trimRange.startSec, trimEndSec: trimRange.endSec }
+      : result.editorMeta;
+
     const formData = new FormData();
     formData.append('media', result.file);
     formData.append('caption', result.caption.trim());
-    formData.append('editorMeta', JSON.stringify(result.editorMeta));
+    formData.append('editorMeta', JSON.stringify(metaWithTrim));
     formData.append('audience', result.audience);
 
     if (result.poll) {
@@ -242,10 +266,32 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     }
 
     try {
-      await apiRequest('/api/chronicles', { method: 'POST', body: formData });
+      const res = await apiRequest<{
+        chronicle?: { id: number; mediaUrl: string; mediaKind: 'image' | 'video'; caption: string };
+      }>('/api/chronicles', { method: 'POST', body: formData });
       if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (result.crosspostEcho) {
+        void apiRequest('/api/echoes', {
+          method: 'POST',
+          body: {
+            body: result.caption.trim() || 'Shared a new Chronicle on Nanogram!',
+            topic: 'Daily vibe',
+          },
+        }).catch(() => {
+          // Best-effort crosspost; Chronicle itself succeeded
+        });
+      }
       onCreated('chronicle');
-      onClose();
+      if (res.chronicle?.id) {
+        setPublishedChronicle({
+          id: res.chronicle.id,
+          mediaUrl: res.chronicle.mediaUrl,
+          mediaKind: res.chronicle.mediaKind,
+          caption: res.chronicle.caption || result.caption.trim(),
+        });
+      } else {
+        onClose();
+      }
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -293,7 +339,45 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     }
   };
 
-  // Launch full Instagram-style pre-post editor when a Chronicle media file is selected
+  // Post-publish "Also share to" sheet for Chronicles
+  if (publishedChronicle) {
+    return (
+      <ChronicleAlsoShareSheet
+        chronicleId={publishedChronicle.id}
+        mediaUrl={publishedChronicle.mediaUrl}
+        mediaKind={publishedChronicle.mediaKind}
+        caption={publishedChronicle.caption}
+        onDone={() => {
+          setPublishedChronicle(null);
+          onClose();
+        }}
+      />
+    );
+  }
+
+  // Open 60-second video trimmer when a long video is chosen for a Chronicle
+  if (trimSourceFile) {
+    return (
+      <VideoTrimmerModal
+        file={trimSourceFile}
+        maxDurationSec={60}
+        onCancel={() => {
+          setTrimSourceFile(null);
+          setDraftNotice('Trim cancelled — pick a shorter clip or try again.');
+        }}
+        onTrimComplete={({ file: trimmedFile, startSec, endSec, wasEncoded }) => {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          setTrimSourceFile(null);
+          setFile(trimmedFile);
+          setPreviewUrl(URL.createObjectURL(trimmedFile));
+          setTrimRange(wasEncoded ? null : { startSec, endSec });
+          setDraftNotice(`Ready! Clip trimmed to ${Math.round(endSec - startSec)}s for your Chronicle.`);
+        }}
+      />
+    );
+  }
+
+  // Launch full Nanogram pre-post editor when a Chronicle media file is selected
   if (mode === 'chronicle' && file && previewUrl) {
     return (
       <ChronicleEditor
@@ -303,6 +387,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         submitting={submitting}
         error={error}
         onCancel={resetMedia}
+        onTrimVideo={file.type.startsWith('video/') ? () => setTrimSourceFile(file) : undefined}
         onPublish={handlePublishChronicle}
       />
     );

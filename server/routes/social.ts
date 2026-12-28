@@ -49,26 +49,40 @@ const reportSchema = z.object({
   reason: z.enum(['spam', 'harassment', 'hate_or_abuse', 'impersonation', 'other']),
 });
 
-function hydratePost(row: {
-  id: number;
-  user_id: number;
-  post_type: 'post' | 'insight';
-  caption: string;
-  media_url: string;
-  media_kind: 'image' | 'video';
-  shares_count: number;
-  created_at: number;
-  username: string;
-  display_name: string;
-  avatar_url: string;
-  has_badge?: number;
-  likes_count: number;
-  comments_count: number;
-  is_liked: number;
-  is_saved: number;
-  is_follow_requested: number;
-  is_nantagged: number;
-}) {
+export function hydratePost(
+  row: {
+    id: number;
+    user_id: number;
+    post_type: 'post' | 'insight';
+    caption: string;
+    media_url: string;
+    media_kind: 'image' | 'video';
+    shares_count: number;
+    created_at: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge?: number;
+    likes_count: number;
+    comments_count: number;
+    is_liked: number;
+    is_saved: number;
+    is_follow_requested: number;
+    is_nantagged: number;
+  },
+  viewerId?: number
+) {
+  const db = getDb();
+  const repostCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM reposts WHERE post_id = ?')
+    .get(row.id) as { cnt: number };
+  const isReposted = viewerId
+    ? Boolean(
+        db
+          .prepare('SELECT 1 FROM reposts WHERE user_id = ? AND post_id = ?')
+          .get(viewerId, row.id)
+      )
+    : false;
   return {
     id: row.id,
     postType: row.post_type,
@@ -76,12 +90,14 @@ function hydratePost(row: {
     mediaUrl: row.media_url,
     mediaKind: row.media_kind,
     sharesCount: row.shares_count,
+    repostsCount: repostCountRow.cnt,
     likesCount: row.likes_count,
     commentsCount: row.comments_count,
     isLiked: row.is_liked === 1,
+    isReposted,
     isSaved: row.is_saved === 1,
     createdAt: row.created_at,
-    taggedUsers: getPostTags(getDb(), row.id),
+    taggedUsers: getPostTags(db, row.id),
     author: {
       id: row.user_id,
       username: row.username,
@@ -431,7 +447,7 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
     ORDER BY p.created_at DESC
   `).all(viewerId, viewerId, viewerId, viewerId, user.id, canViewPosts ? 1 : 0) as Parameters<typeof hydratePost>[0][];
 
-  const allItems = mediaRows.map(hydratePost);
+  const allItems = mediaRows.map((row) => hydratePost(row, viewerId));
 
   res.json({
     profile: {
@@ -577,7 +593,7 @@ router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => 
     typeof hydratePost
   >[0][];
 
-  res.json({ posts: rows.map((row) => hydratePost(row)) });
+  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
 // GET /api/hashtags/trending
@@ -641,7 +657,7 @@ router.get('/hashtags/:tag/posts', requireAuth, (req: AuthedRequest, res) => {
     ORDER BY p.created_at DESC
     LIMIT 50
   `).all(viewerId, viewerId, viewerId, viewerId, tag, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
-  res.json({ tag, posts: rows.map(hydratePost) });
+  res.json({ tag, posts: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
 // GET /api/follow-requests
@@ -881,7 +897,7 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
     viewerId, viewerId
   ) as Parameters<typeof hydratePost>[0][];
 
-  res.json({ posts: rows.map(hydratePost) });
+  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
 // GET /api/insights (Vertical Insights/Reels feed)
@@ -913,7 +929,7 @@ router.get('/insights', requireAuth, (req: AuthedRequest, res) => {
     LIMIT 40
   `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
 
-  res.json({ insights: rows.map(hydratePost) });
+  res.json({ insights: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
 // GET /api/posts/:id
@@ -953,7 +969,7 @@ router.get('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  res.json({ post: hydratePost(row) });
+  res.json({ post: hydratePost(row, viewerId) });
 });
 
 // PATCH /api/posts/:id (Edit a post caption)
@@ -1112,7 +1128,7 @@ router.get('/saved-posts', requireAuth, (req: AuthedRequest, res) => {
     ORDER BY sp.created_at DESC
     LIMIT 100
   `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
-  res.json({ posts: rows.map(hydratePost) });
+  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
 // POST /api/posts

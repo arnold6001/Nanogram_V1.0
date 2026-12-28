@@ -1,0 +1,876 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { getDb } from '../db.ts';
+import { requireAuth, type AuthedRequest } from '../middleware.ts';
+import { createAndPushNotification } from '../notifications.ts';
+import { hydratePost } from './social.ts';
+
+const router = Router();
+
+export const DEFAULT_USER_PREFERENCES = {
+  profileType: 'personal' as 'personal' | 'creator' | 'business',
+  hideLikeCounts: false,
+  limitInteractions: false,
+  hiddenWords: '',
+  messageReplies: 'everyone' as 'everyone' | 'nantaggers' | 'off',
+  tagsMode: 'everyone' as 'everyone' | 'nantaggers' | 'off',
+  commentsMode: 'everyone' as 'everyone' | 'nantaggers' | 'off',
+  allowReuse: true,
+  saveChroniclesArchive: true,
+  showLocationOnChronicles: true,
+  crosspostEchoes: false,
+  reducedMotion: false,
+  highContrastCaptions: false,
+  language: 'English',
+  dailyLimitMinutes: 0,
+  breakReminderEnabled: false,
+  teenSupervision: false,
+  wideLayout: false,
+};
+
+const preferencesPatchSchema = z.object({
+  profileType: z.enum(['personal', 'creator', 'business']).optional(),
+  hideLikeCounts: z.boolean().optional(),
+  limitInteractions: z.boolean().optional(),
+  hiddenWords: z.string().max(400).optional(),
+  messageReplies: z.enum(['everyone', 'nantaggers', 'off']).optional(),
+  tagsMode: z.enum(['everyone', 'nantaggers', 'off']).optional(),
+  commentsMode: z.enum(['everyone', 'nantaggers', 'off']).optional(),
+  allowReuse: z.boolean().optional(),
+  saveChroniclesArchive: z.boolean().optional(),
+  showLocationOnChronicles: z.boolean().optional(),
+  crosspostEchoes: z.boolean().optional(),
+  reducedMotion: z.boolean().optional(),
+  highContrastCaptions: z.boolean().optional(),
+  language: z.string().trim().min(2).max(40).optional(),
+  dailyLimitMinutes: z.number().int().min(0).max(480).optional(),
+  breakReminderEnabled: z.boolean().optional(),
+  teenSupervision: z.boolean().optional(),
+  wideLayout: z.boolean().optional(),
+});
+
+const highlightCreateSchema = z.object({
+  title: z.string().trim().min(1, 'Enter a highlight title.').max(28),
+  chronicleIds: z.array(z.number().int().positive()).min(1, 'Pick at least one Chronicle.').max(20),
+});
+
+const echoCreateSchema = z.object({
+  body: z.string().trim().min(1, 'Write an Echo first.').max(360),
+  topic: z.string().trim().max(40).optional().default(''),
+  pollOptionA: z.string().trim().max(60).optional().default(''),
+  pollOptionB: z.string().trim().max(60).optional().default(''),
+});
+
+const echoVoteSchema = z.object({
+  option: z.enum(['a', 'b']),
+});
+
+const echoReplyCreateSchema = z.object({
+  body: z.string().trim().min(1, 'Write a reply first.').max(280),
+});
+
+const listTypeSchema = z.enum(['inner_circle', 'restricted', 'favorite', 'muted']);
+
+function readUserPreferences(userId: number) {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT json_data FROM user_settings WHERE user_id = ?')
+    .get(userId) as { json_data: string } | undefined;
+  if (!row?.json_data) return { ...DEFAULT_USER_PREFERENCES };
+  try {
+    const parsed = JSON.parse(row.json_data) as Partial<typeof DEFAULT_USER_PREFERENCES>;
+    return { ...DEFAULT_USER_PREFERENCES, ...parsed };
+  } catch {
+    return { ...DEFAULT_USER_PREFERENCES };
+  }
+}
+
+// POST /api/posts/:id/repost — toggle repost on any visible post or insight
+router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid post ID.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare('SELECT id, user_id, caption FROM posts WHERE id = ?')
+    .get(postId) as { id: number; user_id: number; caption: string } | undefined;
+  if (!post) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  const viewerId = req.user!.id;
+  const existing = db
+    .prepare('SELECT 1 FROM reposts WHERE user_id = ? AND post_id = ?')
+    .get(viewerId, postId);
+
+  let isReposted = false;
+  if (existing) {
+    db.prepare('DELETE FROM reposts WHERE user_id = ? AND post_id = ?').run(viewerId, postId);
+    isReposted = false;
+  } else {
+    db.prepare('INSERT INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)').run(
+      viewerId,
+      postId,
+      Date.now()
+    );
+    isReposted = true;
+    if (post.user_id !== viewerId) {
+      createAndPushNotification({
+        recipientId: post.user_id,
+        actorId: viewerId,
+        type: 'share',
+        title: `${req.user!.display_name} reposted your post`,
+        body: post.caption ? post.caption.slice(0, 90) : 'Tap to view your post.',
+        targetUrl: `/post/${postId}`,
+        postId,
+      });
+    }
+  }
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM reposts WHERE post_id = ?')
+    .get(postId) as { cnt: number };
+
+  res.json({ isReposted, repostsCount: countRow.cnt });
+});
+
+// GET /api/users/:username/reposts — list reposted posts on a member's profile
+router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) => {
+  const username = String(req.params.username || '').trim().toLowerCase();
+  const db = getDb();
+  const target = db
+    .prepare('SELECT id, is_banned, is_private FROM users WHERE LOWER(username) = ?')
+    .get(username) as { id: number; is_banned: number; is_private: number } | undefined;
+  if (!target || target.is_banned === 1) {
+    res.status(404).json({ error: 'Profile not found.' });
+    return;
+  }
+
+  const viewerId = req.user!.id;
+  const canView =
+    viewerId === target.id ||
+    target.is_private !== 1 ||
+    Boolean(
+      db.prepare('SELECT 1 FROM nantags WHERE follower_id = ? AND following_id = ?').get(viewerId, target.id)
+    );
+  if (!canView) {
+    res.json({ posts: [] });
+    return;
+  }
+
+  const rows = db
+    .prepare(
+      `
+      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.shares_count, p.created_at,
+             u.username, u.display_name, u.avatar_url, u.has_badge,
+             (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
+             (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
+             EXISTS(SELECT 1 FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS is_liked,
+             EXISTS(SELECT 1 FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS is_saved,
+             EXISTS(SELECT 1 FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested,
+             EXISTS(SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = p.user_id) AS is_nantagged
+      FROM reposts r
+      JOIN posts p ON p.id = r.post_id
+      JOIN users u ON u.id = p.user_id
+      WHERE r.user_id = ?
+        AND u.is_banned = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+          WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)
+             OR (b.blocker_id = p.user_id AND b.blocked_id = ?)
+        )
+      ORDER BY r.created_at DESC
+      LIMIT 60
+      `
+    )
+    .all(viewerId, viewerId, viewerId, viewerId, target.id, viewerId, viewerId) as Parameters<
+    typeof hydratePost
+  >[0][];
+
+  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
+});
+
+// GET /api/users/:username/highlights — Chronicle highlights for a profile
+router.get('/users/:username/highlights', requireAuth, (req: AuthedRequest, res) => {
+  const username = String(req.params.username || '').trim().toLowerCase();
+  const db = getDb();
+  const target = db
+    .prepare('SELECT id, is_banned, is_private FROM users WHERE LOWER(username) = ?')
+    .get(username) as { id: number; is_banned: number; is_private: number } | undefined;
+  if (!target || target.is_banned === 1) {
+    res.status(404).json({ error: 'Profile not found.' });
+    return;
+  }
+
+  const viewerId = req.user!.id;
+  const canView =
+    viewerId === target.id ||
+    target.is_private !== 1 ||
+    Boolean(
+      db.prepare('SELECT 1 FROM nantags WHERE follower_id = ? AND following_id = ?').get(viewerId, target.id)
+    );
+  if (!canView) {
+    res.json({ highlights: [] });
+    return;
+  }
+
+  const highlightRows = db
+    .prepare(
+      'SELECT id, title, cover_url, created_at FROM chronicle_highlights WHERE user_id = ? ORDER BY created_at DESC LIMIT 20'
+    )
+    .all(target.id) as Array<{ id: number; title: string; cover_url: string; created_at: number }>;
+
+  const itemStmt = db.prepare(`
+    SELECT c.id, c.caption, c.media_url, c.media_kind, c.audio_url, c.audio_title, c.audio_artist,
+           c.editor_meta, c.audience, c.expires_at, c.created_at,
+           (SELECT COUNT(*) FROM chronicle_reactions cr WHERE cr.chronicle_id = c.id) AS reactions_count,
+           (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count
+    FROM chronicle_highlight_items hi
+    JOIN chronicles c ON c.id = hi.chronicle_id
+    WHERE hi.highlight_id = ?
+    ORDER BY hi.position ASC, c.created_at ASC
+  `);
+
+  const highlights = highlightRows.map((h) => {
+    const rawItems = itemStmt.all(h.id) as Array<{
+      id: number;
+      caption: string;
+      media_url: string;
+      media_kind: 'image' | 'video';
+      audio_url: string;
+      audio_title: string;
+      audio_artist: string;
+      editor_meta: string;
+      audience: 'public' | 'close_friends';
+      expires_at: number;
+      created_at: number;
+      reactions_count: number;
+      comments_count: number;
+    }>;
+    return {
+      id: h.id,
+      title: h.title,
+      coverUrl: h.cover_url || rawItems[0]?.media_url || '',
+      createdAt: h.created_at,
+      items: rawItems.map((r) => {
+        let editorMeta: unknown = null;
+        if (r.editor_meta) {
+          try {
+            editorMeta = JSON.parse(r.editor_meta);
+          } catch {
+            editorMeta = null;
+          }
+        }
+        return {
+          id: r.id,
+          caption: r.caption,
+          mediaUrl: r.media_url,
+          mediaKind: r.media_kind,
+          audioUrl: r.audio_url || '',
+          audioTitle: r.audio_title || '',
+          audioArtist: r.audio_artist || '',
+          editorMeta,
+          audience: r.audience === 'close_friends' ? 'close_friends' : 'public',
+          expiresAt: r.expires_at,
+          createdAt: r.created_at,
+          reactionsCount: r.reactions_count,
+          commentsCount: r.comments_count,
+        };
+      }),
+    };
+  });
+
+  res.json({ highlights });
+});
+
+// POST /api/highlights — create a Chronicle highlight from own archive items
+router.post('/highlights', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = highlightCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid highlight details.' });
+    return;
+  }
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const uniqueIds = Array.from(new Set(parsed.data.chronicleIds));
+
+  const validChronicles = uniqueIds
+    .map((cid) =>
+      db
+        .prepare('SELECT id, media_url FROM chronicles WHERE id = ? AND user_id = ?')
+        .get(cid, viewerId) as { id: number; media_url: string } | undefined
+    )
+    .filter((c): c is { id: number; media_url: string } => Boolean(c));
+
+  if (validChronicles.length === 0) {
+    res.status(400).json({ error: 'Select at least one of your Chronicles.' });
+    return;
+  }
+
+  const now = Date.now();
+  const coverUrl = validChronicles[0].media_url;
+  const insert = db
+    .prepare('INSERT INTO chronicle_highlights (user_id, title, cover_url, created_at) VALUES (?, ?, ?, ?)')
+    .run(viewerId, parsed.data.title, coverUrl, now);
+  const highlightId = Number(insert.lastInsertRowid);
+
+  const linkStmt = db.prepare(
+    'INSERT OR IGNORE INTO chronicle_highlight_items (highlight_id, chronicle_id, position) VALUES (?, ?, ?)'
+  );
+  validChronicles.forEach((c, idx) => linkStmt.run(highlightId, c.id, idx));
+
+  res.status(201).json({
+    id: highlightId,
+    title: parsed.data.title,
+    coverUrl,
+    createdAt: now,
+    count: validChronicles.length,
+  });
+});
+
+// DELETE /api/highlights/:id — delete own Chronicle highlight
+router.delete('/highlights/:id', requireAuth, (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid highlight ID.' });
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, user_id FROM chronicle_highlights WHERE id = ?')
+    .get(id) as { id: number; user_id: number } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Highlight not found.' });
+    return;
+  }
+  if (row.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'You can only delete your own highlights.' });
+    return;
+  }
+  db.prepare('DELETE FROM chronicle_highlights WHERE id = ?').run(id);
+  res.json({ ok: true });
+});
+
+// GET /api/lists/:listType — Inner Circle, Restricted, Favorites, or Muted accounts
+router.get('/lists/:listType', requireAuth, (req: AuthedRequest, res) => {
+  const parsedType = listTypeSchema.safeParse(req.params.listType);
+  if (!parsedType.success) {
+    res.status(400).json({ error: 'Invalid list type.' });
+    return;
+  }
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `
+      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge
+      FROM user_lists ul
+      JOIN users u ON u.id = ul.target_id
+      WHERE ul.user_id = ? AND ul.list_type = ? AND u.is_banned = 0
+      ORDER BY ul.created_at DESC
+      `
+    )
+    .all(req.user!.id, parsedType.data) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+  }>;
+
+  res.json({
+    users: rows.map((u) => ({
+      id: u.id,
+      username: u.username,
+      displayName: u.display_name,
+      avatarUrl: u.avatar_url,
+      hasBadge: u.has_badge === 1,
+    })),
+  });
+});
+
+// POST /api/lists/:listType/:targetId — add user to list
+router.post('/lists/:listType/:targetId', requireAuth, (req: AuthedRequest, res) => {
+  const parsedType = listTypeSchema.safeParse(req.params.listType);
+  const targetId = Number(req.params.targetId);
+  if (!parsedType.success || !Number.isInteger(targetId) || targetId <= 0 || targetId === req.user!.id) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  const db = getDb();
+  const exists = db.prepare('SELECT id FROM users WHERE id = ? AND is_banned = 0').get(targetId);
+  if (!exists) {
+    res.status(404).json({ error: 'Member not found.' });
+    return;
+  }
+  db.prepare(
+    'INSERT OR IGNORE INTO user_lists (user_id, target_id, list_type, created_at) VALUES (?, ?, ?, ?)'
+  ).run(req.user!.id, targetId, parsedType.data, Date.now());
+  res.json({ ok: true });
+});
+
+// DELETE /api/lists/:listType/:targetId — remove user from list
+router.delete('/lists/:listType/:targetId', requireAuth, (req: AuthedRequest, res) => {
+  const parsedType = listTypeSchema.safeParse(req.params.listType);
+  const targetId = Number(req.params.targetId);
+  if (!parsedType.success || !Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: 'Invalid request.' });
+    return;
+  }
+  const db = getDb();
+  db.prepare('DELETE FROM user_lists WHERE user_id = ? AND target_id = ? AND list_type = ?').run(
+    req.user!.id,
+    targetId,
+    parsedType.data
+  );
+  res.json({ ok: true });
+});
+
+// GET /api/settings/preferences
+router.get('/settings/preferences', requireAuth, (req: AuthedRequest, res) => {
+  res.json({ preferences: readUserPreferences(req.user!.id) });
+});
+
+// PATCH /api/settings/preferences
+router.patch('/settings/preferences', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = preferencesPatchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid preference value.' });
+    return;
+  }
+  const db = getDb();
+  const current = readUserPreferences(req.user!.id);
+  const merged = { ...current, ...parsed.data };
+  db.prepare(`
+    INSERT INTO user_settings (user_id, json_data, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET json_data = excluded.json_data, updated_at = excluded.updated_at
+  `).run(req.user!.id, JSON.stringify(merged), Date.now());
+
+  res.json({ preferences: merged });
+});
+
+// GET /api/settings/activity-summary
+router.get('/settings/activity-summary', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const uid = req.user!.id;
+  const count = (sql: string, ...args: number[]) =>
+    (db.prepare(sql).get(...args) as { c: number }).c;
+
+  const userRow = db
+    .prepare('SELECT is_verified, has_badge, role, is_banned FROM users WHERE id = ?')
+    .get(uid) as { is_verified: number; has_badge: number; role: 'user' | 'admin'; is_banned: number };
+
+  res.json({
+    postsCount: count("SELECT COUNT(*) AS c FROM posts WHERE user_id = ? AND post_type = 'post'", uid),
+    insightsCount: count("SELECT COUNT(*) AS c FROM posts WHERE user_id = ? AND post_type = 'insight'", uid),
+    repostsCount: count('SELECT COUNT(*) AS c FROM reposts WHERE user_id = ?', uid),
+    savedCount: count('SELECT COUNT(*) AS c FROM saved_posts WHERE user_id = ?', uid),
+    echoesCount: count('SELECT COUNT(*) AS c FROM echoes WHERE user_id = ?', uid),
+    likesGivenCount: count('SELECT COUNT(*) AS c FROM likes WHERE user_id = ?', uid),
+    likesReceivedCount: count(
+      'SELECT COUNT(*) AS c FROM likes l JOIN posts p ON p.id = l.post_id WHERE p.user_id = ?',
+      uid
+    ),
+    commentsGivenCount: count('SELECT COUNT(*) AS c FROM comments WHERE user_id = ?', uid),
+    commentsReceivedCount: count(
+      'SELECT COUNT(*) AS c FROM comments c JOIN posts p ON p.id = c.post_id WHERE p.user_id = ?',
+      uid
+    ),
+    chroniclesCount: count('SELECT COUNT(*) AS c FROM chronicles WHERE user_id = ?', uid),
+    messagesCount: count('SELECT COUNT(*) AS c FROM messages WHERE sender_id = ? AND unsent_at IS NULL', uid),
+    nantaggersCount: count('SELECT COUNT(*) AS c FROM nantags WHERE following_id = ?', uid),
+    nantagCount: count('SELECT COUNT(*) AS c FROM nantags WHERE follower_id = ?', uid),
+    highlightsCount: count('SELECT COUNT(*) AS c FROM chronicle_highlights WHERE user_id = ?', uid),
+    lists: {
+      inner_circle: count(
+        "SELECT COUNT(*) AS c FROM user_lists WHERE user_id = ? AND list_type = 'inner_circle'",
+        uid
+      ),
+      restricted: count(
+        "SELECT COUNT(*) AS c FROM user_lists WHERE user_id = ? AND list_type = 'restricted'",
+        uid
+      ),
+      favorite: count(
+        "SELECT COUNT(*) AS c FROM user_lists WHERE user_id = ? AND list_type = 'favorite'",
+        uid
+      ),
+      muted: count(
+        "SELECT COUNT(*) AS c FROM user_lists WHERE user_id = ? AND list_type = 'muted'",
+        uid
+      ),
+      blocked: count('SELECT COUNT(*) AS c FROM user_blocks WHERE blocker_id = ?', uid),
+    },
+    standing: {
+      isVerified: userRow.is_verified === 1,
+      hasBadge: userRow.has_badge === 1,
+      role: userRow.role,
+      status: userRow.is_banned === 1 ? 'Restricted' : 'In good standing',
+    },
+  });
+});
+
+// GET /api/echoes — Nanogram's built-in short thoughts feed with polls & replies
+router.get('/echoes', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const rows = db
+    .prepare(
+      `
+      SELECT e.id, e.body, e.topic, e.poll_option_a, e.poll_option_b, e.created_at, e.user_id,
+             u.username, u.display_name, u.avatar_url, u.has_badge,
+             (SELECT COUNT(*) FROM echo_likes el WHERE el.echo_id = e.id) AS likes_count,
+             (SELECT COUNT(*) FROM echo_replies er WHERE er.echo_id = e.id) AS replies_count,
+             EXISTS(SELECT 1 FROM echo_likes el WHERE el.echo_id = e.id AND el.user_id = ?) AS is_liked,
+             (SELECT COUNT(*) FROM echo_poll_votes pv WHERE pv.echo_id = e.id AND pv.option_key = 'a') AS votes_a,
+             (SELECT COUNT(*) FROM echo_poll_votes pv WHERE pv.echo_id = e.id AND pv.option_key = 'b') AS votes_b,
+             (SELECT pv.option_key FROM echo_poll_votes pv WHERE pv.echo_id = e.id AND pv.user_id = ? LIMIT 1) AS my_vote
+      FROM echoes e
+      JOIN users u ON u.id = e.user_id
+      WHERE u.is_banned = 0
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b
+          WHERE (b.blocker_id = ? AND b.blocked_id = e.user_id)
+             OR (b.blocker_id = e.user_id AND b.blocked_id = ?)
+        )
+      ORDER BY e.created_at DESC
+      LIMIT 60
+      `
+    )
+    .all(viewerId, viewerId, viewerId, viewerId) as Array<{
+    id: number;
+    body: string;
+    topic: string;
+    poll_option_a: string;
+    poll_option_b: string;
+    created_at: number;
+    user_id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    likes_count: number;
+    replies_count: number;
+    is_liked: number;
+    votes_a: number;
+    votes_b: number;
+    my_vote: 'a' | 'b' | null;
+  }>;
+
+  res.json({
+    echoes: rows.map((r) => ({
+      id: r.id,
+      body: r.body,
+      topic: r.topic,
+      likesCount: r.likes_count,
+      repliesCount: r.replies_count,
+      isLiked: r.is_liked === 1,
+      canDelete: r.user_id === viewerId || req.user!.role === 'admin',
+      poll:
+        r.poll_option_a && r.poll_option_b
+          ? {
+              optionA: r.poll_option_a,
+              optionB: r.poll_option_b,
+              votesA: r.votes_a || 0,
+              votesB: r.votes_b || 0,
+              myVote: r.my_vote || null,
+            }
+          : null,
+      createdAt: r.created_at,
+      author: {
+        id: r.user_id,
+        username: r.username,
+        displayName: r.display_name,
+        avatarUrl: r.avatar_url,
+        hasBadge: r.has_badge === 1,
+      },
+    })),
+  });
+});
+
+// POST /api/echoes
+router.post('/echoes', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = echoCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Echo.' });
+    return;
+  }
+  const optA = parsed.data.pollOptionA.trim();
+  const optB = parsed.data.pollOptionB.trim();
+  if ((optA && !optB) || (!optA && optB)) {
+    res.status(400).json({ error: 'Fill in both poll options or leave them empty.' });
+    return;
+  }
+  const hasPoll = Boolean(optA && optB);
+  const db = getDb();
+  const now = Date.now();
+  const info = db
+    .prepare('INSERT INTO echoes (user_id, body, topic, poll_option_a, poll_option_b, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(req.user!.id, parsed.data.body, parsed.data.topic, hasPoll ? optA : '', hasPoll ? optB : '', now);
+
+  res.status(201).json({
+    echo: {
+      id: Number(info.lastInsertRowid),
+      body: parsed.data.body,
+      topic: parsed.data.topic,
+      likesCount: 0,
+      repliesCount: 0,
+      isLiked: false,
+      canDelete: true,
+      poll: hasPoll
+        ? {
+            optionA: optA,
+            optionB: optB,
+            votesA: 0,
+            votesB: 0,
+            myVote: null,
+          }
+        : null,
+      createdAt: now,
+      author: {
+        id: req.user!.id,
+        username: req.user!.username,
+        displayName: req.user!.display_name,
+        avatarUrl: req.user!.avatar_url,
+        hasBadge: req.user!.has_badge === 1,
+      },
+    },
+  });
+});
+
+// POST /api/echoes/:id/vote — cast or switch vote on an Echo poll
+router.post('/echoes/:id/vote', requireAuth, (req: AuthedRequest, res) => {
+  const echoId = Number(req.params.id);
+  const parsed = echoVoteSchema.safeParse(req.body);
+  if (!Number.isInteger(echoId) || echoId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Invalid poll vote.' });
+    return;
+  }
+  const db = getDb();
+  const echo = db
+    .prepare('SELECT id, poll_option_a, poll_option_b FROM echoes WHERE id = ?')
+    .get(echoId) as { id: number; poll_option_a: string; poll_option_b: string } | undefined;
+  if (!echo || !echo.poll_option_a || !echo.poll_option_b) {
+    res.status(404).json({ error: 'Poll not found on this Echo.' });
+    return;
+  }
+  db.prepare(`
+    INSERT INTO echo_poll_votes (echo_id, user_id, option_key, created_at) VALUES (?, ?, ?, ?)
+    ON CONFLICT(echo_id, user_id) DO UPDATE SET option_key = excluded.option_key, created_at = excluded.created_at
+  `).run(echoId, req.user!.id, parsed.data.option, Date.now());
+
+  const votesA = (
+    db.prepare("SELECT COUNT(*) AS cnt FROM echo_poll_votes WHERE echo_id = ? AND option_key = 'a'").get(echoId) as {
+      cnt: number;
+    }
+  ).cnt;
+  const votesB = (
+    db.prepare("SELECT COUNT(*) AS cnt FROM echo_poll_votes WHERE echo_id = ? AND option_key = 'b'").get(echoId) as {
+      cnt: number;
+    }
+  ).cnt;
+
+  res.json({
+    poll: {
+      optionA: echo.poll_option_a,
+      optionB: echo.poll_option_b,
+      votesA,
+      votesB,
+      myVote: parsed.data.option,
+    },
+  });
+});
+
+// GET /api/echoes/:id/replies — list replies for an Echo
+router.get('/echoes/:id/replies', requireAuth, (req: AuthedRequest, res) => {
+  const echoId = Number(req.params.id);
+  if (!Number.isInteger(echoId) || echoId <= 0) {
+    res.status(400).json({ error: 'Invalid Echo ID.' });
+    return;
+  }
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const rows = db
+    .prepare(
+      `
+      SELECT er.id, er.echo_id, er.body, er.created_at, er.user_id,
+             u.username, u.display_name, u.avatar_url, u.has_badge
+      FROM echo_replies er
+      JOIN users u ON u.id = er.user_id
+      WHERE er.echo_id = ? AND u.is_banned = 0
+      ORDER BY er.created_at ASC
+      LIMIT 100
+      `
+    )
+    .all(echoId) as Array<{
+    id: number;
+    echo_id: number;
+    body: string;
+    created_at: number;
+    user_id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+  }>;
+
+  res.json({
+    replies: rows.map((r) => ({
+      id: r.id,
+      echoId: r.echo_id,
+      body: r.body,
+      canDelete: r.user_id === viewerId || req.user!.role === 'admin',
+      createdAt: r.created_at,
+      author: {
+        id: r.user_id,
+        username: r.username,
+        displayName: r.display_name,
+        avatarUrl: r.avatar_url,
+        hasBadge: r.has_badge === 1,
+      },
+    })),
+  });
+});
+
+// POST /api/echoes/:id/replies — add a quick reply to an Echo
+router.post('/echoes/:id/replies', requireAuth, (req: AuthedRequest, res) => {
+  const echoId = Number(req.params.id);
+  const parsed = echoReplyCreateSchema.safeParse(req.body);
+  if (!Number.isInteger(echoId) || echoId <= 0 || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Invalid Echo ID.' : parsed.error.issues[0]?.message || 'Invalid reply.' });
+    return;
+  }
+  const db = getDb();
+  const echo = db
+    .prepare('SELECT id, user_id FROM echoes WHERE id = ?')
+    .get(echoId) as { id: number; user_id: number } | undefined;
+  if (!echo) {
+    res.status(404).json({ error: 'Echo not found.' });
+    return;
+  }
+  const now = Date.now();
+  const info = db
+    .prepare('INSERT INTO echo_replies (echo_id, user_id, body, created_at) VALUES (?, ?, ?, ?)')
+    .run(echoId, req.user!.id, parsed.data.body, now);
+
+  if (echo.user_id !== req.user!.id) {
+    createAndPushNotification({
+      recipientId: echo.user_id,
+      actorId: req.user!.id,
+      type: 'comment',
+      title: `${req.user!.display_name} replied to your Echo`,
+      body: parsed.data.body.slice(0, 90),
+      targetUrl: '/echoes',
+      postId: null,
+    });
+  }
+
+  const repliesCount = (
+    db.prepare('SELECT COUNT(*) AS cnt FROM echo_replies WHERE echo_id = ?').get(echoId) as { cnt: number }
+  ).cnt;
+
+  res.status(201).json({
+    repliesCount,
+    reply: {
+      id: Number(info.lastInsertRowid),
+      echoId,
+      body: parsed.data.body,
+      canDelete: true,
+      createdAt: now,
+      author: {
+        id: req.user!.id,
+        username: req.user!.username,
+        displayName: req.user!.display_name,
+        avatarUrl: req.user!.avatar_url,
+        hasBadge: req.user!.has_badge === 1,
+      },
+    },
+  });
+});
+
+// DELETE /api/echoes/:id/replies/:replyId — delete own reply
+router.delete('/echoes/:id/replies/:replyId', requireAuth, (req: AuthedRequest, res) => {
+  const echoId = Number(req.params.id);
+  const replyId = Number(req.params.replyId);
+  if (!Number.isInteger(echoId) || echoId <= 0 || !Number.isInteger(replyId) || replyId <= 0) {
+    res.status(400).json({ error: 'Invalid ID.' });
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, user_id FROM echo_replies WHERE id = ? AND echo_id = ?')
+    .get(replyId, echoId) as { id: number; user_id: number } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Reply not found.' });
+    return;
+  }
+  if (row.user_id !== req.user!.id && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'You cannot delete this reply.' });
+    return;
+  }
+  db.prepare('DELETE FROM echo_replies WHERE id = ?').run(replyId);
+  const repliesCount = (
+    db.prepare('SELECT COUNT(*) AS cnt FROM echo_replies WHERE echo_id = ?').get(echoId) as { cnt: number }
+  ).cnt;
+  res.json({ ok: true, repliesCount });
+});
+
+// POST /api/echoes/:id/like
+router.post('/echoes/:id/like', requireAuth, (req: AuthedRequest, res) => {
+  const echoId = Number(req.params.id);
+  if (!Number.isInteger(echoId) || echoId <= 0) {
+    res.status(400).json({ error: 'Invalid Echo ID.' });
+    return;
+  }
+  const db = getDb();
+  const exists = db.prepare('SELECT id FROM echoes WHERE id = ?').get(echoId);
+  if (!exists) {
+    res.status(404).json({ error: 'Echo not found.' });
+    return;
+  }
+  const viewerId = req.user!.id;
+  const liked = db
+    .prepare('SELECT 1 FROM echo_likes WHERE user_id = ? AND echo_id = ?')
+    .get(viewerId, echoId);
+  let isLiked = false;
+  if (liked) {
+    db.prepare('DELETE FROM echo_likes WHERE user_id = ? AND echo_id = ?').run(viewerId, echoId);
+  } else {
+    db.prepare('INSERT INTO echo_likes (user_id, echo_id, created_at) VALUES (?, ?, ?)').run(
+      viewerId,
+      echoId,
+      Date.now()
+    );
+    isLiked = true;
+  }
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM echo_likes WHERE echo_id = ?')
+    .get(echoId) as { cnt: number };
+  res.json({ isLiked, likesCount: countRow.cnt });
+});
+
+// DELETE /api/echoes/:id
+router.delete('/echoes/:id', requireAuth, (req: AuthedRequest, res) => {
+  const echoId = Number(req.params.id);
+  if (!Number.isInteger(echoId) || echoId <= 0) {
+    res.status(400).json({ error: 'Invalid Echo ID.' });
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, user_id FROM echoes WHERE id = ?')
+    .get(echoId) as { id: number; user_id: number } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Echo not found.' });
+    return;
+  }
+  if (row.user_id !== req.user!.id && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'You cannot delete this Echo.' });
+    return;
+  }
+  db.prepare('DELETE FROM echoes WHERE id = ?').run(echoId);
+  res.json({ ok: true });
+});
+
+export default router;

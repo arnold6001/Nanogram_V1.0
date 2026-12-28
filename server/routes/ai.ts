@@ -3,9 +3,17 @@ import { z } from 'zod';
 import { getDb } from '../db.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import {
+  clearPersonalMemoriesForUser,
+  deleteMemoryEntry,
+  extractGeminiErrorDetails,
+  formatGeminiErrorForChat,
   generateCaptionWithNanoAi,
   generateNoteIdeaWithNanoAi,
+  getNanoAiEngineStatus,
   getNanoBotUser,
+  getSelfAwarenessReport,
+  listMemoriesForUser,
+  saveMemoryEntry,
 } from '../nanoAi.ts';
 
 const router = Router();
@@ -20,24 +28,99 @@ const noteIdeaSchema = z.object({
   mood: z.string().trim().max(80).optional().default(''),
 });
 
-// GET /api/ai/info — returns @nanobot user card details for quick-open buttons
-router.get('/info', requireAuth, (_req: AuthedRequest, res) => {
+const memoryCreateSchema = z.object({
+  value: z.string().trim().min(2, 'Write something for Nano AI to learn.').max(280),
+  category: z.enum(['fact', 'preference', 'correction', 'note']).optional().default('note'),
+  scope: z.enum(['user', 'global']).optional().default('user'),
+});
+
+// GET /api/ai/info — returns @nano_ai user card details, engine mode & learned count
+router.get('/info', requireAuth, (req: AuthedRequest, res) => {
   const bot = getNanoBotUser();
   if (!bot) {
     res.status(404).json({ error: 'Nano AI account is initializing.' });
     return;
   }
+  const memories = listMemoriesForUser(req.user!.id);
   res.json({
     bot,
+    engine: getNanoAiEngineStatus(),
+    totalLearned: memories.totalLearned,
     ownerUsername: 'arnold_chirchir',
     ownerDisplayName: 'Arnold Chirchir',
     starterPrompts: [
-      'Who is your owner?',
-      'Live Nanogram stats',
-      'Give me 5 post ideas',
+      'Who is the owner?',
+      'Who are you?',
+      'Daily briefing',
+      'Top creators',
+      'My stats',
+      'What do you remember about me?',
+      'Flip a coin',
       'Write me a cool bio',
     ],
   });
+});
+
+// GET /api/ai/awareness — live self-awareness snapshot (identity, owner, viewer, memory, platform)
+router.get('/awareness', requireAuth, (req: AuthedRequest, res) => {
+  res.json(getSelfAwarenessReport(req.user!.id));
+});
+
+// GET /api/ai/memories — list learned user memories and global knowledge
+router.get('/memories', requireAuth, (req: AuthedRequest, res) => {
+  const memories = listMemoriesForUser(req.user!.id);
+  res.json({
+    ...memories,
+    engine: getNanoAiEngineStatus(),
+    canTeachGlobal:
+      req.user!.role === 'admin' || req.user!.username.toLowerCase() === 'arnold_chirchir',
+  });
+});
+
+// POST /api/ai/memories — manually teach Nano AI a personal or global fact
+router.post('/memories', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = memoryCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid memory.' });
+    return;
+  }
+  const isOwner =
+    req.user!.role === 'admin' || req.user!.username.toLowerCase() === 'arnold_chirchir';
+  const scope: 'user' | 'global' = parsed.data.scope === 'global' && isOwner ? 'global' : 'user';
+  const slug = parsed.data.value.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 42);
+  const memory = saveMemoryEntry({
+    userId: scope === 'global' ? null : req.user!.id,
+    scope,
+    category: parsed.data.category,
+    key: `${scope}:${slug || 'note'}`,
+    value: parsed.data.value,
+    sourceText: 'Added manually in Nano AI Memory',
+    confidence: 0.99,
+  });
+  res.status(201).json({ memory });
+});
+
+// DELETE /api/ai/memories/:id — forget a specific learned memory
+router.delete('/memories/:id', requireAuth, (req: AuthedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid memory ID.' });
+    return;
+  }
+  const isAdmin =
+    req.user!.role === 'admin' || req.user!.username.toLowerCase() === 'arnold_chirchir';
+  const deleted = deleteMemoryEntry(id, req.user!.id, isAdmin);
+  if (!deleted) {
+    res.status(404).json({ error: 'Memory not found or not allowed to remove.' });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+// DELETE /api/ai/memories — clear all personal memories for the caller
+router.delete('/memories', requireAuth, (req: AuthedRequest, res) => {
+  const deletedCount = clearPersonalMemoriesForUser(req.user!.id);
+  res.json({ ok: true, deletedCount });
 });
 
 // POST /api/ai/caption — one-tap Magic Caption generator powered by Nano AI
@@ -54,10 +137,11 @@ router.post('/caption', requireAuth, async (req: AuthedRequest, res) => {
       tone: parsed.data.tone,
       username: req.user!.username,
     });
-    res.json({ caption });
+    res.json({ caption, engine: getNanoAiEngineStatus().mode });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Nano AI could not generate a caption right now.',
+    const details = extractGeminiErrorDetails(err);
+    res.status(details.isRateLimited ? 429 : details.isInvalidKey ? 401 : 502).json({
+      error: formatGeminiErrorForChat(err),
     });
   }
 });
@@ -71,15 +155,16 @@ router.post('/note-idea', requireAuth, async (req: AuthedRequest, res) => {
   }
   try {
     const text = await generateNoteIdeaWithNanoAi(parsed.data.mood);
-    res.json({ text });
+    res.json({ text, engine: getNanoAiEngineStatus().mode });
   } catch (err) {
-    res.status(502).json({
-      error: err instanceof Error ? err.message : 'Nano AI could not suggest a note right now.',
+    const details = extractGeminiErrorDetails(err);
+    res.status(details.isRateLimited ? 429 : details.isInvalidKey ? 401 : 502).json({
+      error: formatGeminiErrorForChat(err),
     });
   }
 });
 
-// POST /api/ai/reset — clear caller's DM conversation history with @nanobot
+// POST /api/ai/reset — clear caller's DM conversation history with @nano_ai
 router.post('/reset', requireAuth, (req: AuthedRequest, res) => {
   const bot = getNanoBotUser();
   if (!bot) {

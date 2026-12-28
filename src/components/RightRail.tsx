@@ -63,7 +63,7 @@ export function RightRail({ onNavigate }: RightRailProps) {
         </button>
       </div>
 
-      {/* Nano AI (@nanobot) Quick Access */}
+      {/* Nano AI (@nano_ai) Quick Access */}
       <button
         type="button"
         onClick={() => onNavigate('/ai')}
@@ -79,7 +79,7 @@ export function RightRail({ onNavigate }: RightRailProps) {
             <span>Nano AI</span>
             <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--ng-brand-blue)' }} />
           </div>
-          <div className="text-[11px] ng-muted truncate">Text @nanobot anything</div>
+          <div className="text-[11px] ng-muted truncate">Text @nano_ai anything</div>
         </div>
         <span
           className="text-[11px] font-semibold shrink-0"

@@ -969,4 +969,343 @@ router.post('/logout', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+const linkedLoginSchema = z.object({
+  identifier: z.string().trim().min(2, 'Enter your username, email, or phone number.').max(120),
+  password: z.string().min(1, 'Enter your password.').max(128),
+  switchNow: z.boolean().optional().default(true),
+});
+
+const linkedCreateSchema = z.object({
+  displayName: z.string().trim().min(1, 'Enter a display name.').max(60),
+  username: z.string().trim().min(3, 'Username must be at least 3 characters.').max(30),
+  email: z.string().trim().email('Enter a valid email address.').max(120),
+  phoneNumber: z.string().trim().max(24).optional().default(''),
+  password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  switchNow: z.boolean().optional().default(true),
+});
+
+const linkedSwitchSchema = z.object({
+  targetUserId: z.number().int().positive(),
+});
+
+function getClusterUserIds(userId: number): number[] {
+  const db = getDb();
+  const rows = db
+    .prepare('SELECT linked_user_id FROM linked_accounts WHERE owner_user_id = ?')
+    .all(userId) as Array<{ linked_user_id: number }>;
+  const ids = new Set<number>([userId]);
+  for (const r of rows) ids.add(r.linked_user_id);
+  return Array.from(ids);
+}
+
+function linkAccountCluster(userA: number, userB: number): void {
+  if (userA === userB) return;
+  const db = getDb();
+  const cluster = Array.from(new Set([...getClusterUserIds(userA), ...getClusterUserIds(userB)])).slice(0, 8);
+  const now = Date.now();
+  const stmt = db.prepare(
+    'INSERT OR IGNORE INTO linked_accounts (owner_user_id, linked_user_id, created_at) VALUES (?, ?, ?)'
+  );
+  const tx = db.transaction(() => {
+    for (const a of cluster) {
+      for (const b of cluster) {
+        if (a !== b) stmt.run(a, b, now);
+      }
+    }
+  });
+  tx();
+}
+
+function listLinkedAccountsForUser(currentUserId: number) {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `
+      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, u.is_private,
+             (SELECT COUNT(*) FROM notifications n WHERE n.recipient_id = u.id AND n.read_at IS NULL) +
+             (SELECT COUNT(*) FROM messages m WHERE m.receiver_id = u.id AND m.read_at IS NULL AND m.unsent_at IS NULL) AS unread_count
+      FROM users u
+      WHERE u.is_banned = 0
+        AND (
+          u.id = ?
+          OR u.id IN (SELECT linked_user_id FROM linked_accounts WHERE owner_user_id = ?)
+        )
+      ORDER BY CASE WHEN u.id = ? THEN 0 ELSE 1 END, LOWER(u.username) ASC
+      `
+    )
+    .all(currentUserId, currentUserId, currentUserId) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    is_private: number;
+    unread_count: number;
+  }>;
+
+  return rows.map((r) => ({
+    id: r.id,
+    username: r.username,
+    displayName: r.display_name,
+    avatarUrl: r.avatar_url,
+    hasBadge: r.has_badge === 1,
+    isPrivate: r.is_private === 1,
+    unreadCount: r.unread_count || 0,
+    isCurrent: r.id === currentUserId,
+  }));
+}
+
+// GET /api/auth/linked-accounts
+router.get('/linked-accounts', requireAuth, (req: AuthedRequest, res) => {
+  res.json({ accounts: listLinkedAccountsForUser(req.user!.id) });
+});
+
+// POST /api/auth/linked-accounts/login — add an existing Nanogram profile & optionally switch
+router.post('/linked-accounts/login', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = linkedLoginSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Enter your login details.' });
+    return;
+  }
+
+  const db = getDb();
+  const rawId = parsed.data.identifier.trim();
+  const lowered = rawId.replace(/^@/, '').toLowerCase();
+  const normalizedPhone = rawId.replace(/[\s()-]/g, '');
+
+  const target = db
+    .prepare(
+      `SELECT id, username, email, phone_number, display_name, password_hash, bio, avatar_url,
+              role, is_verified, has_badge, is_banned, is_private, show_activity, theme_preference, created_at
+       FROM users
+       WHERE LOWER(email) = ? OR LOWER(username) = ? OR (phone_number != '' AND phone_number = ?)
+       LIMIT 1`
+    )
+    .get(lowered, lowered, normalizedPhone) as
+    | {
+        id: number;
+        username: string;
+        email: string;
+        phone_number: string;
+        display_name: string;
+        password_hash: string;
+        bio: string;
+        avatar_url: string;
+        role: 'user' | 'admin';
+        is_verified: number;
+        has_badge: number;
+        is_banned: number;
+        is_private: number;
+        show_activity: number;
+        theme_preference: string;
+        created_at: number;
+      }
+    | undefined;
+
+  if (!target || target.password_hash.startsWith('locked:')) {
+    res.status(401).json({ error: 'Account not found or incorrect password.' });
+    return;
+  }
+  if (target.is_banned === 1) {
+    res.status(403).json({ error: 'That account has been restricted by an administrator.' });
+    return;
+  }
+  if (!verifyPassword(parsed.data.password, target.password_hash)) {
+    res.status(401).json({ error: 'Incorrect password for that account.' });
+    return;
+  }
+
+  linkAccountCluster(req.user!.id, target.id);
+
+  recordActivityLog({
+    level: 'info',
+    category: 'auth',
+    action: 'account_linked',
+    actorUsername: req.user!.username,
+    targetLabel: `@${target.username}`,
+    details: 'Linked existing Nanogram profile.',
+    ipAddress: getClientIp(req),
+  });
+
+  if (parsed.data.switchNow && target.id !== req.user!.id) {
+    const { token } = createSession(target.id, 'user');
+    setPersistentSessionCookie(req, res, token);
+    res.json({
+      switched: true,
+      token,
+      user: formatPublicUser(target),
+      accounts: listLinkedAccountsForUser(target.id),
+    });
+    return;
+  }
+
+  res.json({
+    switched: false,
+    accounts: listLinkedAccountsForUser(req.user!.id),
+  });
+});
+
+// POST /api/auth/linked-accounts/create — create a brand-new linked Nanogram profile
+router.post('/linked-accounts/create', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = linkedCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Check your new profile details.' });
+    return;
+  }
+
+  const currentCluster = getClusterUserIds(req.user!.id);
+  if (currentCluster.length >= 6) {
+    res.status(400).json({ error: 'You can link up to 6 Nanogram profiles per device group.' });
+    return;
+  }
+
+  const username = sanitizeUsername(parsed.data.username);
+  if (username.length < 3) {
+    res.status(400).json({ error: 'Username must contain at least 3 letters, numbers, dots, or underscores.' });
+    return;
+  }
+  if (username === 'nano_ai' || username === 'nanobot') {
+    res.status(409).json({ error: 'That username is reserved for Nano AI.' });
+    return;
+  }
+
+  const email = parsed.data.email.trim().toLowerCase();
+  const phone = (parsed.data.phoneNumber || '').replace(/[\s()-]/g, '');
+  const db = getDb();
+
+  const existingUser = db
+    .prepare('SELECT id, username, email FROM users WHERE LOWER(username) = ? OR LOWER(email) = ? LIMIT 1')
+    .get(username, email) as { id: number; username: string; email: string } | undefined;
+
+  if (existingUser) {
+    const conflictMsg =
+      existingUser.username.toLowerCase() === username
+        ? 'That username is already taken. Try another one.'
+        : 'That email address is already registered. Use "Log into existing" to link it!';
+    res.status(409).json({ error: conflictMsg });
+    return;
+  }
+
+  const now = Date.now();
+  const pwHash = hashPassword(parsed.data.password);
+  const info = db
+    .prepare(
+      `INSERT INTO users (username, email, phone_number, display_name, password_hash, bio, avatar_url, role, is_verified, has_badge, is_banned, theme_preference, created_at)
+       VALUES (?, ?, ?, ?, ?, '', '', 'user', 1, 0, 0, ?, ?)`
+    )
+    .run(username, email, phone, parsed.data.displayName.trim(), pwHash, req.user!.theme_preference || 'dark', now);
+
+  const newUserId = Number(info.lastInsertRowid);
+  linkAccountCluster(req.user!.id, newUserId);
+
+  createAndPushNotification({
+    recipientId: newUserId,
+    actorId: null,
+    type: 'system',
+    title: 'Welcome to Nanogram',
+    body: `Your new profile @${username} is linked and ready to switch anytime.`,
+    targetUrl: `/profile/${username}`,
+    postId: null,
+  });
+
+  recordActivityLog({
+    level: 'info',
+    category: 'auth',
+    action: 'linked_profile_created',
+    actorUsername: req.user!.username,
+    targetLabel: `@${username}`,
+    details: 'Created and linked a new Nanogram profile.',
+    ipAddress: getClientIp(req),
+  });
+
+  const newUserRow = db
+    .prepare(
+      `SELECT id, username, email, phone_number, display_name, bio, avatar_url,
+              role, is_verified, has_badge, is_private, show_activity, theme_preference, created_at
+       FROM users WHERE id = ?`
+    )
+    .get(newUserId) as Parameters<typeof formatPublicUser>[0];
+
+  if (parsed.data.switchNow) {
+    const { token } = createSession(newUserId, 'user');
+    setPersistentSessionCookie(req, res, token);
+    res.status(201).json({
+      switched: true,
+      token,
+      user: formatPublicUser(newUserRow),
+      accounts: listLinkedAccountsForUser(newUserId),
+    });
+    return;
+  }
+
+  res.status(201).json({
+    switched: false,
+    user: formatPublicUser(newUserRow),
+    accounts: listLinkedAccountsForUser(req.user!.id),
+  });
+});
+
+// POST /api/auth/linked-accounts/switch — instant switch to a linked profile
+router.post('/linked-accounts/switch', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = linkedSwitchSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid profile selection.' });
+    return;
+  }
+
+  const targetId = parsed.data.targetUserId;
+  const db = getDb();
+
+  if (targetId !== req.user!.id) {
+    const link = db
+      .prepare('SELECT 1 FROM linked_accounts WHERE owner_user_id = ? AND linked_user_id = ?')
+      .get(req.user!.id, targetId);
+    if (!link) {
+      res.status(403).json({ error: 'This profile is not linked to your account yet.' });
+      return;
+    }
+  }
+
+  const target = db
+    .prepare(
+      `SELECT id, username, email, phone_number, display_name, bio, avatar_url,
+              role, is_verified, has_badge, is_banned, is_private, show_activity, theme_preference, created_at
+       FROM users WHERE id = ?`
+    )
+    .get(targetId) as (Parameters<typeof formatPublicUser>[0] & { is_banned: number }) | undefined;
+
+  if (!target || target.is_banned === 1) {
+    res.status(404).json({ error: 'That profile is unavailable.' });
+    return;
+  }
+
+  if (req.sessionTokenHash && target.id !== req.user!.id) {
+    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(req.sessionTokenHash);
+  }
+
+  const { token } = createSession(target.id, 'user');
+  setPersistentSessionCookie(req, res, token);
+
+  res.json({
+    token,
+    user: formatPublicUser(target),
+    accounts: listLinkedAccountsForUser(target.id),
+  });
+});
+
+// DELETE /api/auth/linked-accounts/:targetUserId — unlink a profile from switcher
+router.delete('/linked-accounts/:targetUserId', requireAuth, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.targetUserId);
+  if (!Number.isInteger(targetId) || targetId <= 0 || targetId === req.user!.id) {
+    res.status(400).json({ error: 'Cannot unlink the currently active profile.' });
+    return;
+  }
+  const db = getDb();
+  db.prepare(
+    'DELETE FROM linked_accounts WHERE (owner_user_id = ? AND linked_user_id = ?) OR (owner_user_id = ? AND linked_user_id = ?)'
+  ).run(req.user!.id, targetId, targetId, req.user!.id);
+
+  res.json({ ok: true, accounts: listLinkedAccountsForUser(req.user!.id) });
+});
+
 export default router;

@@ -145,12 +145,15 @@ export function formatGoogleAuthError(err: unknown): string {
   ) {
     return 'Your browser blocked sign-in storage for the popup (common in private windows, strict tracking protection, or embedded previews). Open Nanogram in a normal Chrome/Safari tab with popups allowed, or sign in with email, username, or phone below.';
   }
+  if (code === 'auth/network-request-failed' || msg.includes('auth/network-request-failed')) {
+    return 'Google sign-in could not connect from this browser window (often blocked by ad blockers, strict privacy settings, or embedded preview frames). Please sign in directly using your email, username, or phone number below.';
+  }
   if (
     msg.includes('the client is offline') ||
     msg.includes('does not exist') ||
     msg.includes('NOT_FOUND')
   ) {
-    return `Cloud Firestore database (${FIRESTORE_DATABASE_ID}) is not reachable right now. Verify the project is online and try again.`;
+    return `Cloud Firestore database (${FIRESTORE_DATABASE_ID}) is not reachable right now. Your data is safely stored on Nanogram's database.`;
   }
   return msg;
 }

@@ -22,6 +22,7 @@ import {
   Paintbrush,
   RotateCcw,
   RotateCw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Star,
@@ -29,6 +30,8 @@ import {
   Trash2,
   Type,
   Undo2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -37,6 +40,7 @@ import type {
   ChronicleStickerOverlay,
   ChronicleTextOverlay,
 } from '../types';
+import { ChronicleShareSheet } from './ChronicleShareSheets';
 import { MentionDropdown, type SearchableUser } from './RichText';
 
 export interface ChronicleEditorResult {
@@ -44,6 +48,7 @@ export interface ChronicleEditorResult {
   caption: string;
   editorMeta: ChronicleEditorMeta;
   audience: 'public' | 'close_friends';
+  crosspostEcho?: boolean;
   poll: Pick<ChroniclePoll, 'question' | 'optionA' | 'optionB'> | null;
   music: {
     trackTitle: string;
@@ -59,6 +64,7 @@ interface ChronicleEditorProps {
   submitting: boolean;
   error: string;
   onCancel: () => void;
+  onTrimVideo?: () => void;
   onPublish: (result: ChronicleEditorResult) => void;
 }
 
@@ -130,6 +136,7 @@ export function ChronicleEditor({
   submitting,
   error,
   onCancel,
+  onTrimVideo,
   onPublish,
 }: ChronicleEditorProps) {
   const isVideo = file.type.startsWith('video/');
@@ -140,6 +147,9 @@ export function ChronicleEditor({
   const [tool, setTool] = useState<EditorTool>('filters');
   const [caption, setCaption] = useState(initialCaption);
   const [audience, setAudience] = useState<'public' | 'close_friends'>('public');
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
+  const [crosspostEcho, setCrosspostEcho] = useState(false);
+  const [previewMuted, setPreviewMuted] = useState(false);
 
   // Filter & adjustments
   const [presetIndex, setPresetIndex] = useState(0);
@@ -539,6 +549,7 @@ export function ChronicleEditor({
       audience,
       poll: pollPayload,
       music: selectedMusic,
+      crosspostEcho,
     });
   };
 
@@ -562,7 +573,7 @@ export function ChronicleEditor({
                 src={previewUrl}
                 autoPlay
                 loop
-                muted
+                muted={previewMuted}
                 playsInline
                 className={`w-full h-full ${fitMode === 'contain' ? 'object-contain' : 'object-cover'}`}
                 style={{
@@ -635,19 +646,49 @@ export function ChronicleEditor({
               <span>{audience === 'close_friends' ? 'Close Friends' : 'Everyone'}</span>
             </button>
 
-            {selectedLayerId && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  deleteSelectedLayer();
-                }}
-                aria-label="Remove selected item"
-                className="pointer-events-auto w-9 h-9 rounded-full bg-rose-600/85 text-white flex items-center justify-center hover:bg-rose-500"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              {isVideo && onTrimVideo && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTrimVideo();
+                  }}
+                  aria-label="Trim video"
+                  title="Trim video (up to 60s)"
+                  className="px-2.5 h-9 rounded-full bg-black/55 backdrop-blur border border-white/25 text-white text-[11px] font-semibold inline-flex items-center gap-1 hover:bg-black/75"
+                >
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Trim</span>
+                </button>
+              )}
+              {isVideo && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPreviewMuted((m) => !m);
+                  }}
+                  aria-label={previewMuted ? 'Unmute video' : 'Mute video'}
+                  className="w-9 h-9 rounded-full bg-black/55 backdrop-blur border border-white/25 text-white flex items-center justify-center hover:bg-black/75"
+                >
+                  {previewMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+              )}
+              {selectedLayerId && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    deleteSelectedLayer();
+                  }}
+                  aria-label="Remove selected item"
+                  className="w-9 h-9 rounded-full bg-rose-600/85 text-white flex items-center justify-center hover:bg-rose-500"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Draggable Text Overlays */}
@@ -1359,7 +1400,7 @@ export function ChronicleEditor({
             <button
               type="button"
               disabled={submitting}
-              onClick={() => void handlePublish()}
+              onClick={() => setShareSheetOpen(true)}
               className={`flex-1 py-2.5 rounded-xl text-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 min-h-[44px] ${
                 audience === 'close_friends'
                   ? 'bg-emerald-500 hover:bg-emerald-400 text-white'
@@ -1371,13 +1412,33 @@ export function ChronicleEditor({
                 {submitting
                   ? 'Sharing Chronicle...'
                   : audience === 'close_friends'
-                    ? 'Share to Close Friends'
-                    : 'Share Chronicle'}
+                    ? 'Next · Inner Circle'
+                    : 'Next · Share'}
               </span>
             </button>
           </div>
         </div>
       </div>
+
+      <ChronicleShareSheet
+        open={shareSheetOpen}
+        previewUrl={previewUrl}
+        isVideo={isVideo}
+        audience={audience}
+        crosspostEcho={crosspostEcho}
+        submitting={submitting}
+        onChangeAudience={setAudience}
+        onToggleCrosspostEcho={setCrosspostEcho}
+        onOpenHighlightPicker={() => {
+          setShareSheetOpen(false);
+          void handlePublish();
+        }}
+        onClose={() => setShareSheetOpen(false)}
+        onShare={() => {
+          setShareSheetOpen(false);
+          void handlePublish();
+        }}
+      />
     </div>
   );
 }

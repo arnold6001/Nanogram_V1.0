@@ -323,3 +323,10 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+[data-ng-reduced-motion="true"] *,
+[data-ng-reduced-motion="true"] *::before,
+[data-ng-reduced-motion="true"] *::after {
+  animation-duration: 0.01ms !important;
+  transition-duration: 0.01ms !important;
+}

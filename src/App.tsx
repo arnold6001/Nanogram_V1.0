@@ -5,11 +5,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navigation } from './components/Navigation';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { FirebaseProvider, useFirebase } from './context/FirebaseContext';
+import { PreferencesProvider } from './context/PreferencesContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { apiRequest } from './lib/api';
 import { AdminPage } from './pages/AdminPage';
 import { AuthPages } from './pages/AuthPages';
+import { EchoesPage } from './pages/EchoesPage';
 import { FeedPage } from './pages/FeedPage';
 import { InsightsPage } from './pages/InsightsPage';
 import { MessagesPage } from './pages/MessagesPage';
@@ -22,7 +23,6 @@ import { SettingsPage } from './pages/SettingsPage';
 
 function NanogramRouter() {
   const { user, authLoading } = useAuth();
-  const { firebaseUser, syncNow } = useFirebase();
   const [pathname, setPathname] = useState(() => window.location.pathname || '/');
   const [createMode, setCreateMode] = useState<CreateMode | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -35,7 +35,7 @@ function NanogramRouter() {
     const params = new URLSearchParams(window.location.search);
     const uname = params.get('username')?.trim();
     if (uname) return uname;
-    if (window.location.pathname === '/ai') return 'nanobot';
+    if (window.location.pathname === '/ai') return 'nano_ai';
     return null;
   });
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
@@ -49,8 +49,8 @@ function NanogramRouter() {
     if (normalizedPath === '/ai') {
       normalizedPath = '/messages';
       setMessagePeerId(null);
-      setMessagePeerUsername('nanobot');
-      window.history.pushState({}, '', '/messages?username=nanobot');
+      setMessagePeerUsername('nano_ai');
+      window.history.pushState({}, '', '/messages?username=nano_ai');
       setPathname('/messages');
       window.scrollTo({ top: 0 });
       return;
@@ -86,7 +86,7 @@ function NanogramRouter() {
       const uname = params.get('username')?.trim();
       if (currentPath === '/ai') {
         setMessagePeerId(null);
-        setMessagePeerUsername('nanobot');
+        setMessagePeerUsername('nano_ai');
       } else if (currentPath.startsWith('/messages')) {
         if (Number.isInteger(peer) && peer > 0) {
           setMessagePeerId(peer);
@@ -253,14 +253,17 @@ function NanogramRouter() {
         }}
       />
     );
+  } else if (pathname.startsWith('/echoes')) {
+    content = <EchoesPage onNavigate={navigate} />;
   } else if (pathname.startsWith('/settings')) {
-    content = <SettingsPage onNavigate={navigate} />;
+    content = <SettingsPage onNavigate={navigate} onOpenCreate={(mode) => setCreateMode(mode)} />;
   } else if (profileMatch) {
     content = (
       <ProfilePage
         username={decodeURIComponent(profileMatch[1])}
         onNavigate={navigate}
         onStartMessage={handleStartMessage}
+        onOpenCreate={(mode) => setCreateMode(mode)}
       />
     );
   } else if (postMatch) {
@@ -322,9 +325,6 @@ function NanogramRouter() {
           onClose={() => setCreateMode(null)}
           onCreated={(createdMode) => {
             setRefreshKey((k) => k + 1);
-            if (firebaseUser?.emailVerified) {
-              void syncNow();
-            }
             if (createdMode === 'insight') {
               navigate('/insights');
             } else {
@@ -342,9 +342,9 @@ export default function App() {
     <ErrorBoundary>
       <ThemeProvider>
         <AuthProvider>
-          <FirebaseProvider>
+          <PreferencesProvider>
             <NanogramRouter />
-          </FirebaseProvider>
+          </PreferencesProvider>
         </AuthProvider>
       </ThemeProvider>
     </ErrorBoundary>

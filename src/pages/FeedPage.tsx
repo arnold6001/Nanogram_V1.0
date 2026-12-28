@@ -5,6 +5,7 @@ import { ChronicleViewer } from '../components/ChronicleViewer';
 import { NotesBar } from '../components/NotesBar';
 import { PostCard } from '../components/PostCard';
 import { RightRail } from '../components/RightRail';
+import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import {
   isDataSaverEnabled,
@@ -21,6 +22,7 @@ interface FeedPageProps {
 }
 
 export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: FeedPageProps) {
+  const { preferences, matchesHiddenWords } = usePreferences();
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
   const [loading, setLoading] = useState(true);
@@ -117,9 +119,11 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      className="flex justify-center gap-8 px-4 py-5 lg:py-8 max-w-[1040px] mx-auto"
+      className={`flex justify-center gap-8 px-4 py-5 lg:py-8 mx-auto ${
+        preferences.wideLayout ? 'max-w-[1200px]' : 'max-w-[1040px]'
+      }`}
     >
-      <div className="w-full max-w-[620px] space-y-5">
+      <div className={`w-full space-y-5 ${preferences.wideLayout ? 'max-w-[740px]' : 'max-w-[620px]'}`}>
         {(pullDistance > 8 || refreshing) && (
           <div
             className="flex items-center justify-center gap-2 text-xs font-medium ng-muted overflow-hidden transition-all"
@@ -184,7 +188,7 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
 
         <NotesBar
           onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
-          onReplyInMessages={(username) => onNavigate(`/profile/${username}`)}
+          onReplyInMessages={(username) => onNavigate(`/messages?username=${encodeURIComponent(username)}`)}
         />
 
         <ChronicleBar
@@ -274,6 +278,7 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
         ) : (() => {
           const visiblePosts = posts
             .filter((p) => {
+              if (matchesHiddenWords(p.caption)) return false;
               if (mediaFilter === 'image') return p.mediaKind === 'image';
               if (mediaFilter === 'video') return p.mediaKind === 'video';
               if (mediaFilter === 'saved') return p.isSaved;

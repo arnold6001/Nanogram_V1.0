@@ -10,6 +10,8 @@ import {
   Send,
   Star,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
@@ -67,6 +69,7 @@ export function ChronicleViewer({
   const [manualPaused, setManualPaused] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
 
   const [comments, setComments] = useState<ChronicleCommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -174,12 +177,20 @@ export function ChronicleViewer({
   // Progress timer that pauses cleanly while typing, viewing comments, or manually paused
   useEffect(() => {
     if (isPaused) return;
+    const meta = currentItem?.editorMeta;
+    const trimmedMs =
+      currentItem?.mediaKind === 'video' &&
+      typeof meta?.trimStartSec === 'number' &&
+      typeof meta?.trimEndSec === 'number' &&
+      meta.trimEndSec > meta.trimStartSec
+        ? Math.min(60000, Math.max(2000, (meta.trimEndSec - meta.trimStartSec) * 1000))
+        : SLIDE_DURATION_MS;
     lastTickRef.current = Date.now();
     const timer = window.setInterval(() => {
       const now = Date.now();
       elapsedRef.current += now - lastTickRef.current;
       lastTickRef.current = now;
-      const pct = Math.min(100, (elapsedRef.current / SLIDE_DURATION_MS) * 100);
+      const pct = Math.min(100, (elapsedRef.current / trimmedMs) * 100);
       setProgress(pct);
       if (pct >= 100) {
         window.clearInterval(timer);
@@ -188,7 +199,7 @@ export function ChronicleViewer({
     }, 60);
 
     return () => window.clearInterval(timer);
-  }, [groupIndex, itemIndex, isPaused, goNext]);
+  }, [groupIndex, itemIndex, isPaused, goNext, currentItem]);
 
   // Keyboard shortcuts (ignore arrow keys while typing)
   useEffect(() => {
@@ -411,6 +422,23 @@ export function ChronicleViewer({
                   Close
                 </span>
               )}
+              {(currentItem.mediaKind === 'video' || Boolean(currentItem.audioUrl)) && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsMuted((m) => {
+                      const next = !m;
+                      if (audioRef.current) audioRef.current.muted = next;
+                      return next;
+                    });
+                  }}
+                  aria-label={isMuted ? 'Unmute Chronicle' : 'Mute Chronicle'}
+                  className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25 shrink-0"
+                >
+                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -458,7 +486,7 @@ export function ChronicleViewer({
                 applyLiveVisuals && meta?.fitMode === 'contain' ? 'object-contain' : 'object-cover'
               }`}
               autoPlay
-              muted={false}
+              muted={isMuted}
               controls={false}
             />
           </div>

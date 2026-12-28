@@ -123,9 +123,10 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
   res.json({ conversations });
 });
 
-// GET /api/messages/resolve/:username — resolve a username (e.g. nanobot) to peerId for DM deep links
+// GET /api/messages/resolve/:username — resolve a username (e.g. nano_ai, legacy alias nanobot) to peerId for DM deep links
 router.get('/resolve/:username', requireAuth, (req: AuthedRequest, res) => {
-  const username = String(req.params.username || '').trim().toLowerCase();
+  const rawUsername = String(req.params.username || '').trim().toLowerCase();
+  const username = rawUsername === 'nanobot' ? 'nano_ai' : rawUsername;
   if (!username) {
     res.status(400).json({ error: 'Username required.' });
     return;

@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, Search, Send, X } from 'lucide-react';
+import {
+  AtSign,
+  Check,
+  Download,
+  Link2,
+  PlusCircle,
+  Repeat2,
+  Search,
+  Share2,
+  Sparkles,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { PostItem, UserSummary } from '../types';
 import { Avatar } from './Avatar';
@@ -8,34 +20,54 @@ interface ShareModalProps {
   post: PostItem;
   onClose: () => void;
   onShared: (newCount: number) => void;
+  onAddToChronicle?: (post: PostItem) => void;
+  onReposted?: (isReposted: boolean, repostsCount: number) => void;
 }
 
-export function ShareModal({ post, onClose, onShared }: ShareModalProps) {
+export function ShareModal({
+  post,
+  onClose,
+  onShared,
+  onAddToChronicle,
+  onReposted,
+}: ShareModalProps) {
   const [query, setQuery] = useState('');
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [sentIds, setSentIds] = useState<number[]>([]);
   const [copied, setCopied] = useState(false);
+  const [echoed, setEchoed] = useState(false);
+  const [repostedLocal, setRepostedLocal] = useState(Boolean(post.isReposted));
   const [sendingId, setSendingId] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const [statusNotice, setStatusNotice] = useState('');
 
   useEffect(() => {
     const timer = setTimeout(() => {
       apiRequest<{ users: UserSummary[] }>(`/api/users/search?q=${encodeURIComponent(query)}`)
         .then((res) => setUsers(res.users.filter((u) => !u.isSelf)))
         .catch(() => {});
-    }, 180);
+    }, 160);
     return () => clearTimeout(timer);
   }, [query]);
+
+  const recordShare = async () => {
+    try {
+      const res = await apiRequest<{ sharesCount: number }>(`/api/posts/${post.id}/share`, {
+        method: 'POST',
+      });
+      onShared(res.sharesCount);
+    } catch {
+      onShared(post.sharesCount + 1);
+    }
+  };
 
   const handleCopyLink = async () => {
     const url = `${window.location.origin}/post/${post.id}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
-      const res = await apiRequest<{ sharesCount: number }>(`/api/posts/${post.id}/share`, {
-        method: 'POST',
-      });
-      onShared(res.sharesCount);
+      setStatusNotice('Link copied to clipboard');
+      void recordShare();
       setTimeout(() => setCopied(false), 2000);
     } catch {
       setError('Could not copy link automatically.');
@@ -43,6 +75,7 @@ export function ShareModal({ post, onClose, onShared }: ShareModalProps) {
   };
 
   const handleSendDm = async (recipient: UserSummary) => {
+    if (sendingId || sentIds.includes(recipient.id)) return;
     setSendingId(recipient.id);
     setError('');
     try {
@@ -55,6 +88,7 @@ export function ShareModal({ post, onClose, onShared }: ShareModalProps) {
         },
       });
       setSentIds((prev) => [...prev, recipient.id]);
+      setStatusNotice(`Sent to @${recipient.username}`);
       onShared(post.sharesCount + 1);
     } catch (err) {
       setError((err as Error).message);
@@ -63,100 +97,255 @@ export function ShareModal({ post, onClose, onShared }: ShareModalProps) {
     }
   };
 
+  const handleDownload = () => {
+    if (!post.mediaUrl) return;
+    const link = document.createElement('a');
+    link.href = post.mediaUrl;
+    link.download = `nanogram-${post.id}.${post.mediaKind === 'video' ? 'mp4' : 'jpg'}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setStatusNotice('Download started');
+  };
+
+  const handleRepost = async () => {
+    try {
+      const res = await apiRequest<{ isReposted: boolean; repostsCount: number }>(
+        `/api/posts/${post.id}/repost`,
+        { method: 'POST' }
+      );
+      setRepostedLocal(res.isReposted);
+      setStatusNotice(res.isReposted ? 'Reposted to your profile' : 'Repost removed');
+      onReposted?.(res.isReposted, res.repostsCount);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleShareToEcho = async () => {
+    if (echoed) return;
+    try {
+      await apiRequest('/api/echoes', {
+        method: 'POST',
+        body: {
+          body: `${post.caption ? post.caption.slice(0, 180) : `Check out @${post.author.username}'s ${post.postType}`} — /post/${post.id}`,
+          topic: 'General',
+        },
+      });
+      setEchoed(true);
+      setStatusNotice('Shared as an Echo!');
+      void recordShare();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
+  const handleSystemShare = async () => {
+    const url = `${window.location.origin}/post/${post.id}`;
+    if (typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Nanogram · @${post.author.username}`,
+          text: post.caption || 'Check this out on Nanogram',
+          url,
+        });
+        void recordShare();
+      } catch {
+        // user cancelled share sheet
+      }
+    } else {
+      await handleCopyLink();
+    }
+  };
+
+  const handleSendToNanoAi = async () => {
+    try {
+      const res = await apiRequest<{ peer: { id: number } }>('/api/messages/resolve/nano_ai');
+      await apiRequest('/api/messages', {
+        method: 'POST',
+        body: {
+          receiverId: res.peer.id,
+          body: 'Write me a fresh remix caption for this!',
+          sharedPostId: post.id,
+        },
+      });
+      setStatusNotice('Sent to Nano AI (@nano_ai)!');
+      onShared(post.sharesCount + 1);
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-md ng-surface border rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[85vh] flex flex-col"
+        className="w-full sm:max-w-md bg-zinc-900 text-white border border-white/10 rounded-t-[28px] sm:rounded-[28px] pt-3 pb-4 space-y-4 max-h-[84vh] flex flex-col shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg font-bold">
-            Share {post.postType === 'insight' ? 'Insight' : 'Post'}
-          </h2>
+        <div className="w-10 h-1 rounded-full bg-white/25 mx-auto shrink-0" />
+
+        {/* Search row */}
+        <div className="px-4 flex items-center gap-2 shrink-0">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-white/50 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search"
+              className="w-full pl-10 pr-4 py-2.5 rounded-2xl bg-white/10 text-sm outline-none placeholder:text-white/45"
+            />
+          </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close share dialog"
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ng-muted hover:opacity-80"
+            aria-label="Close share sheet"
+            className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center shrink-0 hover:bg-white/20"
           >
-            <X className="w-5 h-5" />
+            {query ? <UserPlus className="w-4 h-4" /> : <X className="w-4 h-4" />}
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={handleCopyLink}
-          className="w-full flex items-center justify-between px-4 py-3 rounded-xl border ng-border ng-surface-alt text-sm font-medium min-h-[48px]"
-        >
-          <span className="truncate">/post/{post.id}</span>
-          <span className="flex items-center gap-1.5 text-xs font-semibold shrink-0 ml-2">
-            {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-            {copied ? 'Copied' : 'Copy link'}
-          </span>
-        </button>
-
-        <div className="relative">
-          <Search className="w-4 h-4 ng-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Send directly to a user..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
-            style={{ color: 'var(--ng-text)' }}
-          />
-        </div>
-
-        {error && (
-          <p className="text-xs px-3 py-2 rounded-lg" style={{ color: 'var(--ng-danger)', backgroundColor: 'var(--ng-danger-bg)' }}>
-            {error}
-          </p>
+        {(error || statusNotice) && (
+          <div className="px-4 shrink-0">
+            <p
+              className={`text-xs px-3 py-2 rounded-xl font-medium ${
+                error ? 'bg-rose-500/20 text-rose-200' : 'bg-emerald-500/20 text-emerald-200'
+              }`}
+            >
+              {error || statusNotice}
+            </p>
+          </div>
         )}
 
-        <div className="overflow-y-auto space-y-2 flex-1 min-h-[120px] pr-1">
+        {/* 3-column circular member avatar grid */}
+        <div className="flex-1 overflow-y-auto px-4 min-h-[180px]">
           {users.length === 0 ? (
-            <p className="text-xs ng-muted text-center py-6">No matching users found.</p>
+            <p className="text-xs text-white/55 text-center py-8">No matching members found.</p>
           ) : (
-            users.map((person) => {
-              const sent = sentIds.includes(person.id);
-              return (
-                <div key={person.id} className="flex items-center justify-between gap-3 py-1.5">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Avatar src={person.avatarUrl} name={person.displayName} size="sm" />
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold truncate">{person.displayName}</div>
-                      <div className="text-xs ng-muted truncate">@{person.username}</div>
-                    </div>
-                  </div>
+            <div className="grid grid-cols-3 gap-x-3 gap-y-5 py-1">
+              {users.slice(0, 12).map((person) => {
+                const sent = sentIds.includes(person.id);
+                const busy = sendingId === person.id;
+                return (
                   <button
+                    key={person.id}
                     type="button"
-                    disabled={sent || sendingId === person.id}
-                    onClick={() => handleSendDm(person)}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 min-h-[36px] ${
-                      sent ? 'border ng-border ng-muted' : 'ng-btn-primary'
-                    }`}
+                    disabled={sent || busy}
+                    onClick={() => void handleSendDm(person)}
+                    className="flex flex-col items-center gap-1.5 group disabled:opacity-90"
                   >
-                    {sent ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Sent
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-3.5 h-3.5" />
-                        {sendingId === person.id ? 'Sending' : 'Send'}
-                      </>
-                    )}
+                    <div className="relative">
+                      <Avatar src={person.avatarUrl} name={person.displayName} size="lg" />
+                      {sent ? (
+                        <span className="absolute -bottom-0.5 -right-0.5 w-6 h-6 rounded-full bg-[#4f6df5] border-2 border-zinc-900 flex items-center justify-center">
+                          <Check className="w-3.5 h-3.5 text-white" strokeWidth={3} />
+                        </span>
+                      ) : busy ? (
+                        <span className="absolute inset-0 rounded-full bg-black/45 flex items-center justify-center text-[10px] font-bold">
+                          ...
+                        </span>
+                      ) : (
+                        <span className="absolute bottom-0.5 right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-zinc-900" />
+                      )}
+                    </div>
+                    <span className="text-xs font-medium truncate w-full text-center text-white/90">
+                      {sent ? 'Sent' : person.displayName}
+                    </span>
                   </button>
-                </div>
-              );
-            })
+                );
+              })}
+            </div>
           )}
+        </div>
+
+        {/* Bottom horizontal quick actions bar (100% Nanogram original actions) */}
+        <div className="border-t border-white/10 pt-3.5 px-3 overflow-x-auto no-scrollbar shrink-0">
+          <div className="flex items-start gap-3 min-w-max">
+            {onAddToChronicle && (
+              <ShareActionIcon
+                icon={PlusCircle}
+                label="Add to Chronicle"
+                onClick={() => {
+                  onAddToChronicle(post);
+                  onClose();
+                }}
+              />
+            )}
+            <ShareActionIcon
+              icon={copied ? Check : Link2}
+              label={copied ? 'Copied!' : 'Copy link'}
+              onClick={() => void handleCopyLink()}
+            />
+            <ShareActionIcon
+              icon={Download}
+              label="Download"
+              onClick={handleDownload}
+            />
+            <ShareActionIcon
+              icon={Repeat2}
+              label={repostedLocal ? 'Reposted' : 'Repost'}
+              active={repostedLocal}
+              onClick={() => void handleRepost()}
+            />
+            <ShareActionIcon
+              icon={AtSign}
+              label={echoed ? 'Echoed!' : 'Echo'}
+              active={echoed}
+              onClick={() => void handleShareToEcho()}
+            />
+            <ShareActionIcon
+              icon={Sparkles}
+              label="Nano AI"
+              accent
+              onClick={() => void handleSendToNanoAi()}
+            />
+            <ShareActionIcon
+              icon={Share2}
+              label="More"
+              onClick={() => void handleSystemShare()}
+            />
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+function ShareActionIcon({
+  icon: Icon,
+  label,
+  onClick,
+  active = false,
+  accent = false,
+}: {
+  icon: typeof Link2;
+  label: string;
+  onClick: () => void;
+  active?: boolean;
+  accent?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex flex-col items-center gap-1.5 w-[70px] shrink-0 text-center group"
+    >
+      <span
+        className={`w-12 h-12 rounded-full flex items-center justify-center transition-transform group-active:scale-95 ${
+          accent
+            ? 'bg-gradient-to-tr from-[#4f6df5] to-[#22d3ee] text-white'
+            : active
+              ? 'bg-emerald-500 text-white'
+              : 'bg-white/10 text-white hover:bg-white/20'
+        }`}
+      >
+        <Icon className="w-5 h-5" />
+      </span>
+      <span className="text-[11px] leading-tight text-white/85">{label}</span>
+    </button>
   );
 }

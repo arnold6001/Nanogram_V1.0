@@ -23,18 +23,50 @@ import {
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import {
+  findBubbleSwatch,
+  NANO_REACTION_CLIPS,
+  NanoBubbleEditor,
+} from './NanoBubbleEditor';
 import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { useAuth } from '../context/AuthContext';
-import { useFirebase } from '../context/FirebaseContext';
-import {
-  deleteMyStatusNote,
-  listenToStatusNotes,
-  saveMyStatusNote,
-  type CloudStatusNote,
-  type NoteAudience,
-  type NoteStyle,
-  type NoteTheme,
-} from '../lib/firebase';
+import { apiRequest } from '../lib/api';
+
+type NoteAudience = 'friends' | 'close_friends' | 'inner_circle';
+type NoteStyle = 'bubble' | 'glow' | 'minimal' | 'neon';
+type NoteTheme =
+  | 'obsidian'
+  | 'sunset'
+  | 'ocean'
+  | 'forest'
+  | 'rose'
+  | 'midnight'
+  | 'aurora'
+  | 'gold'
+  | 'magenta'
+  | 'emerald';
+
+interface CloudStatusNote {
+  id: string;
+  ownerUid: string;
+  userId: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  mood: string;
+  text: string;
+  songTitle: string;
+  songArtist: string;
+  songUrl: string;
+  songCoverUrl: string;
+  songLyrics: string;
+  noteTheme: NoteTheme;
+  location: string;
+  stickerId: string;
+  audience: NoteAudience;
+  noteStyle: NoteStyle;
+  updatedAtMs: number;
+}
 
 const MOOD_PRESETS = ['✨', '🎵', '☕', '🔥', '💭', '🌙', '📍', '💪', '🎉', '😌'];
 
@@ -101,7 +133,34 @@ const QUICK_REACTIONS = ['🔥', '❤️', '😂', '👏', '🎵', '😮'];
 
 function findSticker(id: string | undefined): AnimatedSticker | undefined {
   if (!id) return undefined;
-  return ANIMATED_STICKERS.find((s) => s.id === id);
+  const base = ANIMATED_STICKERS.find((s) => s.id === id);
+  if (base) return base;
+  const clip = NANO_REACTION_CLIPS.find((c) => c.id === id);
+  if (clip) return { id: clip.id, emoji: clip.emoji, label: clip.title, bg: clip.bg };
+  return undefined;
+}
+
+const BUBBLE_COLOR_STORAGE_KEY = 'ng_note_bubble_color';
+function loadSavedBubbleColor(userId?: number): string {
+  if (!userId) return '';
+  try {
+    const raw = localStorage.getItem(BUBBLE_COLOR_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    return map[String(userId)] || '';
+  } catch {
+    return '';
+  }
+}
+function persistSavedBubbleColor(userId: number, color: string): void {
+  try {
+    const raw = localStorage.getItem(BUBBLE_COLOR_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    if (color) map[String(userId)] = color;
+    else delete map[String(userId)];
+    localStorage.setItem(BUBBLE_COLOR_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
 }
 
 
@@ -196,7 +255,6 @@ interface NotesBarProps {
 
 export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed' }: NotesBarProps) {
   const { user } = useAuth();
-  const { firebaseUser, connectGoogle } = useFirebase();
   const [notes, setNotes] = useState<CloudStatusNote[]>([]);
   const [composerOpen, setComposerOpen] = useState(false);
   const [songPickerOpen, setSongPickerOpen] = useState(false);
@@ -217,6 +275,8 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const [locating, setLocating] = useState(false);
   const [locationNotice, setLocationNotice] = useState('');
   const [gifFilter, setGifFilter] = useState('');
+  const [bubbleEditorOpen, setBubbleEditorOpen] = useState(false);
+  const [customBubbleColor, setCustomBubbleColor] = useState('');
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -234,7 +294,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const [audioError, setAudioError] = useState('');
   const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
 
-  const isCloudReady = Boolean(firebaseUser?.emailVerified);
+  const isCloudReady = Boolean(user);
   const isInbox = variant === 'inbox';
 
   const stopAudio = () => {
@@ -333,29 +393,71 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     };
   }, [composerOpen]);
 
-  useEffect(() => {
-    if (!isCloudReady) {
+  const loadNotes = async () => {
+    if (!user) {
       setNotes([]);
       return;
     }
-    const unsubscribe = listenToStatusNotes(
-      (nextNotes) => setNotes(nextNotes),
-      () => {
-        // Keep UI calm when offline or before rules deploy finishes
-      }
-    );
-    return unsubscribe;
-  }, [isCloudReady]);
+    try {
+      const res = await apiRequest<{
+        notes: Array<{
+          userId: number;
+          text: string;
+          moodEmoji: string;
+          bubbleColor: string;
+          musicTitle: string;
+          musicArtist: string;
+          audience: 'public' | 'inner_circle';
+          updatedAt: number;
+          username: string;
+          displayName: string;
+          avatarUrl: string;
+        }>;
+      }>('/api/notes');
+      setNotes(
+        res.notes.map((r) => ({
+          id: String(r.userId),
+          ownerUid: String(r.userId),
+          userId: r.userId,
+          username: r.username,
+          displayName: r.displayName,
+          avatarUrl: r.avatarUrl,
+          mood: r.moodEmoji || '',
+          text: r.text || '',
+          songTitle: r.musicTitle || '',
+          songArtist: r.musicArtist || '',
+          songUrl: '',
+          songCoverUrl: '',
+          songLyrics: '',
+          noteTheme: (r.bubbleColor as NoteTheme) || 'obsidian',
+          location: '',
+          stickerId: '',
+          audience: r.audience === 'inner_circle' ? 'inner_circle' : 'friends',
+          noteStyle: 'bubble',
+          updatedAtMs: r.updatedAt || Date.now(),
+        }))
+      );
+    } catch {
+      // ignore if offline
+    }
+  };
+
+  useEffect(() => {
+    void loadNotes();
+    const timer = window.setInterval(() => void loadNotes(), 20000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   const myNote = useMemo(() => {
-    if (!firebaseUser) return null;
-    return notes.find((n) => n.ownerUid === firebaseUser.uid) ?? null;
-  }, [notes, firebaseUser]);
+    if (!user) return null;
+    return notes.find((n) => n.userId === user.id) ?? null;
+  }, [notes, user]);
 
   const otherNotes = useMemo(() => {
-    if (!firebaseUser) return notes;
-    return notes.filter((n) => n.ownerUid !== firebaseUser.uid);
-  }, [notes, firebaseUser]);
+    if (!user) return notes;
+    return notes.filter((n) => n.userId !== user.id);
+  }, [notes, user]);
 
   const filteredStickers = useMemo(() => {
     const q = gifFilter.trim().toLowerCase();
@@ -473,20 +575,18 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     setSaving(true);
     setError('');
     try {
-      await saveMyStatusNote(user, {
-        mood,
-        text: text.trim() || selectedSong?.title || (findSticker(stickerId)?.label ?? ''),
-        songTitle: selectedSong?.title || '',
-        songArtist: selectedSong?.artist || '',
-        songUrl: selectedSong?.previewUrl || '',
-        songCoverUrl: selectedSong?.coverUrl || '',
-        songLyrics: songLyrics.trim(),
-        noteTheme,
-        location: location.trim(),
-        stickerId,
-        audience,
-        noteStyle,
+      await apiRequest('/api/notes', {
+        method: 'PUT',
+        body: {
+          text: text.trim() || selectedSong?.title || (findSticker(stickerId)?.label ?? ''),
+          moodEmoji: mood,
+          bubbleColor: customBubbleColor || noteTheme,
+          musicTitle: selectedSong?.title || '',
+          musicArtist: selectedSong?.artist || '',
+          audience: audience === 'inner_circle' || audience === 'close_friends' ? 'inner_circle' : 'public',
+        },
       });
+      await loadNotes();
       closeComposer();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not share your note.');
@@ -499,7 +599,8 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     setSaving(true);
     setError('');
     try {
-      await deleteMyStatusNote();
+      await apiRequest('/api/notes', { method: 'DELETE' });
+      await loadNotes();
       setText('');
       setMood('');
       setSelectedSong(null);
@@ -616,12 +717,16 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                     ? `${resolveNoteTheme(myNote).className} ${resolveNoteStyleClass(myNote.noteStyle)}`
                     : 'ng-note-bubble'
                 }`}
+                style={(() => {
+                  const sw = findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id));
+                  return myNote && sw ? { background: sw.bg, color: sw.textColor } : undefined;
+                })()}
                 title={
                   myNote
                     ? myNote.songTitle
                       ? `${myNote.songTitle} · ${myNote.songArtist}`
                       : `${myNote.mood} ${myNote.text}`
-                    : 'Share a note, song, location, or GIF'
+                    : 'Share a note, song, location, or Nano Clip'
                 }
               >
                 {myNote ? (
@@ -636,14 +741,24 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   aria-hidden="true"
                   className="absolute -bottom-1 left-4 w-2.5 h-2.5 rounded-full"
                   style={{
-                    backgroundColor: myNote ? resolveNoteTheme(myNote).dotColor : '#252b32',
+                    backgroundColor:
+                      myNote && findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))
+                        ? findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))!.dotColor
+                        : myNote
+                          ? resolveNoteTheme(myNote).dotColor
+                          : '#252b32',
                   }}
                 />
                 <span
                   aria-hidden="true"
                   className="absolute -bottom-2.5 left-5 w-1.5 h-1.5 rounded-full"
                   style={{
-                    backgroundColor: myNote ? resolveNoteTheme(myNote).dotColor : '#252b32',
+                    backgroundColor:
+                      myNote && findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))
+                        ? findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))!.dotColor
+                        : myNote
+                          ? resolveNoteTheme(myNote).dotColor
+                          : '#252b32',
                   }}
                 />
               </button>
@@ -815,14 +930,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           })}
 
           {!isCloudReady && (
-            <button
-              type="button"
-              onClick={() => void connectGoogle()}
-              className="mb-5 flex items-center gap-2 px-3.5 py-2 rounded-full ng-surface-alt border ng-border text-xs font-medium ng-muted hover:opacity-90 min-h-[40px] whitespace-nowrap"
-            >
+            <span className="mb-5 flex items-center gap-2 px-3.5 py-2 rounded-full ng-surface-alt border ng-border text-xs font-medium ng-muted whitespace-nowrap">
               <Cloud className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
-              <span>Connect Google for live Notes &amp; Songs</span>
-            </button>
+              <span>Log in to share live Notes</span>
+            </span>
           )}
         </div>
       </section>
@@ -868,22 +979,11 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                 <Cloud className="w-8 h-8 text-[#5b9bff]" />
               </div>
               <div className="space-y-1.5 max-w-xs">
-                <h2 className="font-display text-xl font-bold">Connect Google for Notes</h2>
+                <h2 className="font-display text-xl font-bold">Sign in for Notes</h2>
                 <p className="text-sm text-white/65 leading-relaxed">
-                  Share live 24-hour thoughts, streaming songs, synced lyrics, location tags, and animated stickers via Cloud Firestore.
+                  Share live 24-hour thoughts, mood bubbles, and song titles stored permanently on Nanogram Cloud SQL.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  void connectGoogle().then((ok) => {
-                    if (ok) setError('');
-                  });
-                }}
-                className="px-6 py-3 rounded-full bg-[#5b9bff] text-white text-sm font-semibold hover:bg-[#75acff] transition-colors"
-              >
-                Connect Google
-              </button>
             </div>
           ) : (
             <>
@@ -1009,11 +1109,13 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
 
                     <button
                       type="button"
-                      onClick={() => toggleTray('palette')}
-                      aria-label="Customize note theme, mood, and style"
-                      className={`absolute bottom-1 right-1 w-9 h-9 rounded-full flex items-center justify-center border-[3px] border-[#090b0f] shadow-lg transition-transform hover:scale-105 ${
-                        activeTray === 'palette' ? 'bg-white text-pink-600' : 'bg-[#1c2128] text-pink-400'
-                      }`}
+                      onClick={() => {
+                        setActiveTray('none');
+                        setBubbleEditorOpen(true);
+                      }}
+                      aria-label="Open Bubble Editor"
+                      title="Open Bubble Editor & Nano Clips"
+                      className="absolute bottom-1 right-1 w-9 h-9 rounded-full flex items-center justify-center border-[3px] border-[#090b0f] shadow-lg transition-transform hover:scale-105 bg-[#1c2128] text-pink-400"
                     >
                       <Palette className="w-4 h-4" />
                     </button>
@@ -1376,6 +1478,24 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
         }}
       />
 
+      {/* Full-Screen Bubble Editor (30 Color Swatches + Nano Clips Picker) */}
+      {composerOpen && bubbleEditorOpen && (
+        <NanoBubbleEditor
+          avatarUrl={user?.avatarUrl || null}
+          displayName={user?.displayName || 'You'}
+          noteText={text}
+          initialColor={customBubbleColor || loadSavedBubbleColor(user?.id)}
+          initialClipId={stickerId}
+          onClose={() => setBubbleEditorOpen(false)}
+          onApply={(color, clipId) => {
+            setCustomBubbleColor(color);
+            if (user?.id) persistSavedBubbleColor(user.id, color);
+            setStickerId(clipId);
+            setBubbleEditorOpen(false);
+          }}
+        />
+      )}
+
       {/* Now-Playing Note & Synced Lyrics Viewer Modal */}
       {selectedNote && (
         <div
@@ -1604,7 +1724,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              {selectedNote.ownerUid !== firebaseUser?.uid && onReplyInMessages ? (
+              {selectedNote.userId !== user?.id && onReplyInMessages ? (
                 <button
                   type="button"
                   onClick={() => {

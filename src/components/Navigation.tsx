@@ -1,4 +1,5 @@
 import {
+  AtSign,
   Clapperboard,
   Bookmark,
   Heart,
@@ -36,14 +37,17 @@ export function Navigation({
   const isSearch = currentPath.startsWith('/search');
   const isSaved = currentPath.startsWith('/saved');
   const isInsights = currentPath.startsWith('/insights');
+  const isEchoes = currentPath.startsWith('/echoes');
   const isMessages = currentPath.startsWith('/messages');
   const isNotifications = currentPath.startsWith('/notifications');
   const isProfile = currentPath.startsWith(`/profile/${user.username}`);
+  const isAnyProfile = currentPath.startsWith('/profile/');
   const isSettings = currentPath.startsWith('/settings');
 
   const navItems = [
     { id: 'home', label: 'Home', path: '/', icon: Home, active: isHome, badge: 0 },
     { id: 'search', label: 'Search', path: '/search', icon: Search, active: isSearch, badge: 0 },
+    { id: 'echoes', label: 'Echoes', path: '/echoes', icon: AtSign, active: isEchoes, badge: 0 },
     { id: 'saved', label: 'Saved', path: '/saved', icon: Bookmark, active: isSaved, badge: 0 },
     { id: 'insights', label: 'Insights', path: '/insights', icon: Clapperboard, active: isInsights, badge: 0 },
     { id: 'messages', label: 'Messages', path: '/messages', icon: MessageCircle, active: isMessages, badge: unreadMessagesCount },
@@ -142,15 +146,25 @@ export function Navigation({
         </div>
       </aside>
 
-      {/* Mobile Top Bar (hidden on /messages where the inbox provides its own centered header + quick menu) */}
-      {!isMessages && (
+      {/* Mobile Top Bar (hidden on pages that provide their own dedicated mobile header) */}
+      {!isMessages && !isSettings && !isNotifications && !isAnyProfile && (
         <header
-          className="lg:hidden sticky top-0 z-30 h-[52px] px-4 border-b flex items-center justify-between backdrop-blur-md"
+          className="lg:hidden sticky top-0 z-30 h-[52px] px-3 border-b flex items-center justify-between backdrop-blur-md"
           style={{
             backgroundColor: 'var(--ng-bg)',
             borderColor: 'var(--ng-border)',
           }}
         >
+          <button
+            type="button"
+            onClick={onOpenCreate}
+            aria-label="Create post"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl shrink-0"
+            style={{ color: 'var(--ng-text)' }}
+          >
+            <PlusSquare className="w-6 h-6" strokeWidth={1.9} />
+          </button>
+
           <button
             type="button"
             onClick={() => onNavigate('/')}
@@ -163,43 +177,25 @@ export function Navigation({
             <span className="font-display text-xl font-bold tracking-tight">Nanogram</span>
           </button>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center shrink-0">
             <button
               type="button"
               onClick={() => onNavigate('/ai')}
               aria-label="Chat with Nano AI"
-              title="Nano AI (@nanobot)"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              title="Nano AI"
+              className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-xl"
               style={{ color: 'var(--ng-brand-blue)' }}
             >
               <Sparkles className="w-5 h-5" />
             </button>
             <button
               type="button"
-              onClick={onOpenCreate}
-              aria-label="Create post"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-              style={{ color: 'var(--ng-text)' }}
-            >
-              <PlusSquare className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/saved')}
-              aria-label="Saved posts"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-              style={{ color: isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-            >
-              <Bookmark className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
               onClick={() => onNavigate('/notifications')}
               aria-label="Notifications"
-              className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
+              className="relative min-w-[42px] min-h-[44px] flex items-center justify-center rounded-xl"
               style={{ color: isNotifications ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
             >
-              <Heart className="w-5 h-5" strokeWidth={isNotifications ? 2.4 : 1.9} />
+              <Heart className="w-6 h-6" strokeWidth={isNotifications ? 2.4 : 1.9} />
               {unreadNotificationsCount > 0 && (
                 <span
                   className="absolute top-1.5 right-1 min-w-[16px] h-[16px] px-1 rounded-full text-[9px] font-bold text-white flex items-center justify-center font-mono-num"
@@ -208,15 +204,6 @@ export function Navigation({
                   {unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount}
                 </span>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={() => onNavigate('/settings')}
-              aria-label="Settings"
-              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl"
-              style={{ color: isSettings ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-            >
-              <Settings className="w-5 h-5" />
             </button>
           </div>
         </header>

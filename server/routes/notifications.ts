@@ -126,6 +126,11 @@ router.get('/', requireAuth, (req: AuthedRequest, res) => {
     .prepare('SELECT snoozed_until FROM notification_prefs WHERE user_id = ?')
     .get(userId) as { snoozed_until: number } | undefined;
 
+  const viewerFollowingRows = db
+    .prepare('SELECT following_id FROM nantags WHERE follower_id = ?')
+    .all(userId) as Array<{ following_id: number }>;
+  const viewerFollowingSet = new Set(viewerFollowingRows.map((r) => r.following_id));
+
   res.json({
     unreadCount: unreadNotif.cnt,
     unreadMessagesCount: unreadMessages.cnt,
@@ -147,6 +152,7 @@ router.get('/', requireAuth, (req: AuthedRequest, res) => {
             displayName: r.actor_display_name || r.actor_username || 'User',
             avatarUrl: r.actor_avatar_url || '',
             hasBadge: r.actor_has_badge === 1,
+            isNantagged: viewerFollowingSet.has(r.actor_id),
           }
         : null,
       postPreview:
@@ -159,6 +165,118 @@ router.get('/', requireAuth, (req: AuthedRequest, res) => {
             }
           : null,
     })),
+  });
+});
+
+// GET /api/notifications/suggestions — "People you don't nantag back" & "Nantag suggestions" with mutuals
+router.get('/suggestions', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const userId = req.user!.id;
+
+  const getMutuals = (targetId: number) => {
+    const rows = db
+      .prepare(`
+        SELECT u.avatar_url, u.display_name
+        FROM nantags mine
+        JOIN nantags theirs ON theirs.follower_id = mine.following_id
+        JOIN users u ON u.id = mine.following_id
+        WHERE mine.follower_id = ? AND theirs.following_id = ? AND u.id != ? AND u.is_banned = 0
+        LIMIT 3
+      `)
+      .all(userId, targetId, targetId) as Array<{ avatar_url: string; display_name: string }>;
+    const countRow = db
+      .prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM nantags mine
+        JOIN nantags theirs ON theirs.follower_id = mine.following_id
+        WHERE mine.follower_id = ? AND theirs.following_id = ? AND mine.following_id != ?
+      `)
+      .get(userId, targetId, targetId) as { cnt: number };
+    return {
+      mutualsCount: countRow.cnt,
+      mutualAvatars: rows.map((r) => ({ avatarUrl: r.avatar_url, displayName: r.display_name })),
+    };
+  };
+
+  // Users who nantag the viewer but the viewer doesn't nantag back yet
+  const notBackRows = db
+    .prepare(`
+      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge
+      FROM nantags n
+      JOIN users u ON u.id = n.follower_id
+      WHERE n.following_id = ?
+        AND u.is_banned = 0
+        AND u.id != ?
+        AND NOT EXISTS (
+          SELECT 1 FROM nantags back WHERE back.follower_id = ? AND back.following_id = u.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?)
+        )
+      ORDER BY n.created_at DESC
+      LIMIT 15
+    `)
+    .all(userId, userId, userId, userId, userId) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+  }>;
+
+  const notBackIds = new Set(notBackRows.map((r) => r.id));
+
+  // General suggestions (users viewer doesn't nantag yet)
+  const suggestedRows = db
+    .prepare(`
+      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge
+      FROM users u
+      WHERE u.is_banned = 0
+        AND u.id != ?
+        AND LOWER(u.username) NOT IN ('nano_ai', 'nanobot')
+        AND NOT EXISTS (
+          SELECT 1 FROM nantags f WHERE f.follower_id = ? AND f.following_id = u.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM user_blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?)
+        )
+      ORDER BY u.created_at DESC
+      LIMIT 16
+    `)
+    .all(userId, userId, userId, userId) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+  }>;
+
+  res.json({
+    notFollowingBack: notBackRows.map((u) => {
+      const m = getMutuals(u.id);
+      return {
+        id: u.id,
+        username: u.username,
+        displayName: u.display_name,
+        avatarUrl: u.avatar_url,
+        hasBadge: u.has_badge === 1,
+        ...m,
+      };
+    }),
+    suggestions: suggestedRows
+      .filter((u) => !notBackIds.has(u.id))
+      .slice(0, 8)
+      .map((u) => {
+        const m = getMutuals(u.id);
+        return {
+          id: u.id,
+          username: u.username,
+          displayName: u.display_name,
+          avatarUrl: u.avatar_url,
+          hasBadge: u.has_badge === 1,
+          ...m,
+        };
+      }),
   });
 });
 

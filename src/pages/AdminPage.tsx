@@ -26,13 +26,7 @@ import {
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
-import { useFirebase } from '../context/FirebaseContext';
 import { apiRequest, getAdminToken, setAdminToken } from '../lib/api';
-import {
-  listAdminSnapshotsFromFirestore,
-  saveAdminSnapshotToFirestore,
-  type CloudSnapshotRecord,
-} from '../lib/firebase';
 import { formatExactTimestamp } from '../lib/format';
 import type { AdminLogRow, AdminUserRow } from '../types';
 
@@ -143,11 +137,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [copiedTempPassword, setCopiedTempPassword] = useState(false);
 
   // Backup / Restore state
-  const { firebaseUser, connectGoogle } = useFirebase();
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
   const [backupNotice, setBackupNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
-  const [cloudSnapshots, setCloudSnapshots] = useState<CloudSnapshotRecord[]>([]);
   const [cloudBusy, setCloudBusy] = useState(false);
   const [cloudNotice, setCloudNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
@@ -486,46 +478,32 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     }
   };
 
-  const loadCloudSnapshots = useCallback(async () => {
-    if (!firebaseUser?.emailVerified) return;
-    try {
-      const list = await listAdminSnapshotsFromFirestore();
-      setCloudSnapshots(list);
-    } catch {
-      // owner may not be signed into the verified owner Google account
-    }
-  }, [firebaseUser?.emailVerified]);
-
   useEffect(() => {
     if (tab === 'backup') {
       void loadMegaStatus();
       void loadCloudBackupStatus();
-      if (firebaseUser?.emailVerified) {
-        void loadCloudSnapshots();
-      }
     }
-  }, [tab, firebaseUser?.emailVerified, loadCloudSnapshots, loadMegaStatus, loadCloudBackupStatus]);
+  }, [tab, loadMegaStatus, loadCloudBackupStatus]);
 
   const handleSaveCloudSnapshot = async () => {
-    if (!stats) return;
     setCloudBusy(true);
     setCloudNotice(null);
     try {
-      await saveAdminSnapshotToFirestore({
-        label: `Snapshot ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`,
-        usersCount: stats.totalUsers,
-        postsCount: stats.totalPosts + stats.totalInsights,
-        chroniclesCount: stats.activeChronicles,
-        messagesCount: stats.totalMessages,
+      const res = await apiRequest<{ ok: boolean; engine: string; syncedAt: string }>(
+        '/api/cloud/sync',
+        { method: 'POST' }
+      );
+      setCloudNotice({
+        type: 'ok',
+        text: res.ok
+          ? `Permanent snapshot synced to ${res.engine} at ${formatExactTimestamp(new Date(res.syncedAt).getTime())}.`
+          : 'Saved locally — queued for permanent Cloud SQL backup.',
       });
-      setCloudNotice({ type: 'ok', text: 'Cloud snapshot saved to Firebase Firestore.' });
-      await loadCloudSnapshots();
+      void loadCloudBackupStatus();
     } catch (err) {
       setCloudNotice({
         type: 'error',
-        text: err instanceof Error && err.message.startsWith('{')
-          ? 'Sign in with your verified owner Google account (arnoldkipruto193@gmail.com) to save cloud snapshots.'
-          : (err as Error).message,
+        text: err instanceof Error ? err.message : 'Cloud SQL sync failed.',
       });
     } finally {
       setCloudBusy(false);
@@ -1716,31 +1694,21 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 <div className="space-y-0.5">
                   <div className="flex items-center gap-2 font-semibold">
                     <Cloud className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
-                    Firebase Cloud Snapshots
+                    Cloud SQL PostgreSQL Snapshots
                   </div>
                   <p className="text-xs ng-muted">
-                    Save timestamped platform summary snapshots directly to Cloud Firestore (restricted to your verified owner Google account).
+                    Trigger an immediate permanent backup snapshot of all Nanogram tables to Cloud SQL for PostgreSQL.
                   </p>
                 </div>
 
-                {firebaseUser ? (
-                  <button
-                    type="button"
-                    disabled={cloudBusy || !stats}
-                    onClick={() => void handleSaveCloudSnapshot()}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[40px]"
-                  >
-                    {cloudBusy ? 'Saving...' : 'Save Cloud Snapshot'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void connectGoogle()}
-                    className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]"
-                  >
-                    Connect Owner Google
-                  </button>
-                )}
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={() => void handleSaveCloudSnapshot()}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[40px]"
+                >
+                  {cloudBusy ? 'Syncing...' : 'Sync Cloud SQL Now'}
+                </button>
               </div>
 
               {cloudNotice && (
@@ -1752,22 +1720,6 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   }}
                 >
                   {cloudNotice.text}
-                </div>
-              )}
-
-              {firebaseUser && cloudSnapshots.length > 0 && (
-                <div className="border-t ng-border pt-3 divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
-                  {cloudSnapshots.map((snap) => (
-                    <div key={snap.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="font-semibold">{snap.label}</div>
-                        <div className="ng-muted font-mono-num">
-                          {snap.usersCount} users · {snap.postsCount} posts · {snap.chroniclesCount} chronicles · {snap.messagesCount} messages
-                        </div>
-                      </div>
-                      <span className="ng-muted font-mono-num">{formatExactTimestamp(snap.createdAtMs)}</span>
-                    </div>
-                  ))}
                 </div>
               )}
             </div>

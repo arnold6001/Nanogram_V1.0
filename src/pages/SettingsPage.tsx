@@ -1,37 +1,69 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
+  Accessibility,
+  Activity,
+  Archive,
   ArrowLeft,
+  AtSign,
+  Ban,
+  BarChart3,
   Bell,
+  Bookmark,
   Camera,
   Check,
+  ChevronRight,
+  Clock,
   Cloud,
   Code2,
+  Compass,
   Download,
+  EyeOff,
+  Film,
+  Gem,
+  Globe,
   GraduationCap,
+  HeartOff,
+  HelpCircle,
+  Home,
   Info,
   KeyRound,
+  Layers,
+  LifeBuoy,
   Lock,
   LogOut,
+  MessageCircle,
   Moon,
-  RefreshCw,
+  Package,
+  Radio,
+  Repeat2,
+  Search,
+  Send,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Signal,
   Smartphone,
   Sparkles,
+  Star,
   Sun,
+  Tablet,
+  Type,
   User,
+  UserCheck,
+  UserCog,
+  UserPlus,
+  Users,
+  VolumeX,
 } from 'lucide-react';
+import { AddAccountModal } from '../components/AddAccountModal';
 import { Avatar } from '../components/Avatar';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useAuth } from '../context/AuthContext';
-import { useFirebase } from '../context/FirebaseContext';
+import { CloudVaultPanel } from '../components/CloudVaultPanel';
+import { usePreferences } from '../context/PreferencesContext';
 import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
-import {
-  checkFirestoreHealth,
-  exportCloudBackupFromFirestore,
-  FIREBASE_PROJECT_ID,
-  FIRESTORE_DATABASE_ID,
-} from '../lib/firebase';
+import { formatCount } from '../lib/format';
 import { isDataSaverEnabled, setDataSaverEnabled } from '../lib/offlineCache';
 import {
   disablePushNotifications,
@@ -40,93 +72,281 @@ import {
   triggerTestPushNotification,
   type PushClientStatus,
 } from '../lib/push';
+import type { ActivitySummary, UserListType } from '../types';
 
-type SettingsSection =
-  | 'appearance'
-  | 'notifications'
-  | 'cloud'
+type SettingsPanel =
+  | 'menu'
+  | 'account-center'
   | 'profile'
   | 'account'
   | 'security'
+  | 'activity'
+  | 'dashboard'
+  | 'notifications'
+  | 'time'
+  | 'appearance'
+  | 'plus'
+  | 'nano-one'
   | 'privacy'
-  | 'about';
+  | 'list-inner_circle'
+  | 'list-restricted'
+  | 'list-favorite'
+  | 'list-muted'
+  | 'blocked'
+  | 'crossposting'
+  | 'chronicle-settings'
+  | 'messages-replies'
+  | 'tags-mentions'
+  | 'comments'
+  | 'sharing-reuse'
+  | 'limit-interactions'
+  | 'hidden-words'
+  | 'content-prefs'
+  | 'counts'
+  | 'device-perms'
+  | 'archiving'
+  | 'accessibility'
+  | 'language'
+  | 'data-usage'
+  | 'cloud'
+  | 'supervision'
+  | 'profile-type'
+  | 'orders'
+  | 'help'
+  | 'privacy-center'
+  | 'profile-status'
+  | 'about'
+  | 'more-nanogram';
 
 interface SettingsPageProps {
   onNavigate: (path: string) => void;
+  onOpenCreate?: (mode: 'post' | 'chronicle' | 'insight') => void;
 }
 
-export function SettingsPage({ onNavigate }: SettingsPageProps) {
-  const { user, updateUser, signOut } = useAuth();
-  const {
-    firebaseUser,
-    authReady,
-    syncing,
-    syncSummary,
-    syncError,
-    autoSync,
-    setAutoSync,
-    connectGoogle,
-    disconnectGoogle,
-    syncNow,
-  } = useFirebase();
-  const { theme, setTheme } = useTheme();
-  const [section, setSection] = useState<SettingsSection>('appearance');
-  const [checkingHealth, setCheckingHealth] = useState(false);
-  const [dataSaver, setDataSaver] = useState(() => isDataSaverEnabled());
-  const [exportingBackup, setExportingBackup] = useState(false);
-  const [healthResult, setHealthResult] = useState<{
-    ok: boolean;
-    latencyMs: number;
-    message: string;
-  } | null>(null);
+interface ListMember {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge?: boolean;
+}
 
-  // Edit Profile state
+function ToggleSwitch({
+  checked,
+  onToggle,
+  label,
+}: {
+  checked: boolean;
+  onToggle: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      onClick={onToggle}
+      className="w-12 h-7 rounded-full p-0.5 transition-colors shrink-0"
+      style={{
+        backgroundColor: checked ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+      }}
+    >
+      <span
+        className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${
+          checked ? 'translate-x-5' : 'translate-x-0'
+        }`}
+      />
+    </button>
+  );
+}
+
+function SettingsRow({
+  icon: Icon,
+  label,
+  subtitle,
+  value,
+  onClick,
+}: {
+  icon: typeof Sun;
+  label: string;
+  subtitle?: string;
+  value?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="w-full flex items-center justify-between gap-3 px-4 py-3.5 min-h-[54px] text-left transition-colors hover:bg-black/5 dark:hover:bg-white/5"
+    >
+      <div className="flex items-center gap-3.5 min-w-0">
+        <Icon className="w-[21px] h-[21px] shrink-0" strokeWidth={1.8} />
+        <div className="min-w-0">
+          <div className="text-[15px] font-medium truncate">{label}</div>
+          {subtitle && <div className="text-xs ng-muted leading-snug mt-0.5">{subtitle}</div>}
+        </div>
+      </div>
+      <div className="flex items-center gap-2 shrink-0">
+        {value && <span className="text-xs ng-muted whitespace-nowrap">{value}</span>}
+        <ChevronRight className="w-4 h-4 ng-muted" />
+      </div>
+    </button>
+  );
+}
+
+function SectionHeading({ children }: { children: string }) {
+  return (
+    <h2 className="px-4 pt-5 pb-1.5 text-[13px] font-semibold ng-muted">{children}</h2>
+  );
+}
+
+const LIST_META: Record<UserListType, { title: string; subtitle: string; empty: string }> = {
+  inner_circle: {
+    title: 'Inner Circle',
+    subtitle: 'Share private Chronicles and updates only with trusted members.',
+    empty: 'No one is in your Inner Circle yet.',
+  },
+  restricted: {
+    title: 'Restricted',
+    subtitle: 'Limit unwanted interactions without blocking or removing someone.',
+    empty: 'You have not restricted anyone.',
+  },
+  favorite: {
+    title: 'Favorites',
+    subtitle: 'Keep your favorite Nanogram creators easy to spot and prioritize.',
+    empty: 'No favorites added yet.',
+  },
+  muted: {
+    title: 'Muted',
+    subtitle: 'Keep members you Nantagged quiet in your feed without unfollowing.',
+    empty: 'No muted accounts yet.',
+  },
+};
+
+export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
+  const { user, updateUser, signOut } = useAuth();
+  const [addAccountOpen, setAddAccountOpen] = useState(false);
+  const { theme, setTheme } = useTheme();
+  const { preferences, updatePreferences, minutesToday } = usePreferences();
+
+  const [panel, setPanel] = useState<SettingsPanel>('menu');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [summary, setSummary] = useState<ActivitySummary | null>(null);
+  const [dataSaver, setDataSaver] = useState(() => isDataSaverEnabled());
+
+  // Edit Profile / Account / Password state
   const [displayName, setDisplayName] = useState(user?.displayName || '');
   const [bio, setBio] = useState(user?.bio || '');
   const [avatarBusy, setAvatarBusy] = useState(false);
-
-  // Account Details state
   const [email, setEmail] = useState(user?.email || '');
   const [phoneNumber, setPhoneNumber] = useState(user?.phoneNumber || '');
-
-  // Security state
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  // Privacy state
+  // Privacy & Lists state
   const [isPrivate, setIsPrivate] = useState(Boolean(user?.isPrivate));
   const [showActivity, setShowActivity] = useState(user?.showActivity !== false);
-  const [blockedUsers, setBlockedUsers] = useState<Array<{ id: number; username: string; displayName: string; avatarUrl: string }>>([]);
+  const [blockedUsers, setBlockedUsers] = useState<ListMember[]>([]);
+  const [listMembers, setListMembers] = useState<ListMember[]>([]);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [memberResults, setMemberResults] = useState<ListMember[]>([]);
 
-  // Push notifications state
+  // Hidden words draft
+  const [hiddenWordsDraft, setHiddenWordsDraft] = useState(preferences.hiddenWords);
+
+  // Push notifications
   const [pushStatus, setPushStatus] = useState<PushClientStatus>({
     supported: true,
     permission: 'default',
     subscribed: false,
   });
 
-  // Shared feedback
+  // Feedback
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setHiddenWordsDraft(preferences.hiddenWords);
+  }, [preferences.hiddenWords]);
+
+  useEffect(() => {
+    if (!user) return;
+    apiRequest<ActivitySummary>('/api/settings/activity-summary')
+      .then(setSummary)
+      .catch(() => {});
+  }, [user, panel]);
 
   useEffect(() => {
     void getPushStatus().then(setPushStatus);
   }, []);
 
   useEffect(() => {
-    if (section !== 'privacy') return;
-    apiRequest<{ users: typeof blockedUsers }>('/api/users/blocked')
-      .then((res) => setBlockedUsers(res.users))
-      .catch((err) => setError((err as Error).message));
-  }, [section]);
+    if (panel === 'blocked' || panel === 'privacy') {
+      apiRequest<{ users: ListMember[] }>('/api/users/blocked')
+        .then((res) => setBlockedUsers(res.users))
+        .catch(() => {});
+    }
+    if (panel.startsWith('list-')) {
+      const listType = panel.replace('list-', '') as UserListType;
+      apiRequest<{ users: ListMember[] }>(`/api/lists/${listType}`)
+        .then((res) => setListMembers(res.users))
+        .catch(() => {});
+      setMemberSearch('');
+      setMemberResults([]);
+    }
+  }, [panel]);
+
+  useEffect(() => {
+    if (!panel.startsWith('list-') || memberSearch.trim().length < 2) {
+      setMemberResults([]);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{ users: ListMember[] }>(`/api/users/search?q=${encodeURIComponent(memberSearch.trim())}`)
+      .then((res) => {
+        if (!cancelled) setMemberResults(res.users.filter((u) => u.id !== user?.id));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [memberSearch, panel, user?.id]);
 
   if (!user) return null;
 
   const clearFeedback = () => {
     setNotice('');
     setError('');
+  };
+
+  const openPanel = (next: SettingsPanel) => {
+    clearFeedback();
+    setPanel(next);
+    window.scrollTo({ top: 0 });
+  };
+
+  const handleBack = () => {
+    clearFeedback();
+    if (panel === 'menu') {
+      onNavigate('/');
+    } else if (panel === 'profile' || panel === 'account' || panel === 'security') {
+      setPanel('account-center');
+    } else {
+      setPanel('menu');
+    }
+  };
+
+  const savePref = async (patch: Parameters<typeof updatePreferences>[0], successMsg = 'Preference saved.') => {
+    clearFeedback();
+    try {
+      await updatePreferences(patch);
+      setNotice(successMsg);
+    } catch (err) {
+      setError((err as Error).message);
+    }
   };
 
   const handleAvatarUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -160,7 +380,7 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
         body: { displayName: displayName.trim(), bio: bio.trim() },
       });
       updateUser({ displayName: res.displayName, bio: res.bio });
-      setNotice('Profile details saved.');
+      setNotice('Profile updated.');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -178,8 +398,6 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
         body: { email: email.trim(), phoneNumber: phoneNumber.trim() },
       });
       updateUser({ email: res.email, phoneNumber: res.phoneNumber });
-      setEmail(res.email);
-      setPhoneNumber(res.phoneNumber);
       setNotice('Email and phone number updated.');
     } catch (err) {
       setError((err as Error).message);
@@ -212,86 +430,77 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
     }
   };
 
-  const handleLogoutAllOthers = async () => {
-    setBusy(true);
-    clearFeedback();
-    try {
-      const res = await apiRequest<{ revokedCount: number }>('/api/auth/logout-all', {
-        method: 'POST',
-      });
-      setNotice(
-        res.revokedCount > 0
-          ? `Signed out of ${res.revokedCount} other device(s).`
-          : 'No other active sessions found.'
-      );
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleTogglePrivacy = async (nextPrivate: boolean, nextShowActivity: boolean) => {
     setIsPrivate(nextPrivate);
     setShowActivity(nextShowActivity);
     clearFeedback();
     try {
-      const res = await apiRequest<{ isPrivate: boolean; showActivity: boolean }>(
-        '/api/auth/privacy',
-        {
-          method: 'PATCH',
-          body: { isPrivate: nextPrivate, showActivity: nextShowActivity },
-        }
-      );
+      const res = await apiRequest<{ isPrivate: boolean; showActivity: boolean }>('/api/auth/privacy', {
+        method: 'PATCH',
+        body: { isPrivate: nextPrivate, showActivity: nextShowActivity },
+      });
       updateUser({ isPrivate: res.isPrivate, showActivity: res.showActivity });
-      setNotice('Privacy preferences saved.');
+      setNotice('Privacy settings updated.');
     } catch (err) {
       setError((err as Error).message);
     }
   };
 
-  const unblockUser = async (targetId: number) => {
+  const handleInviteFriends = async () => {
+    const shareUrl = `${window.location.origin}/register`;
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: 'Join me on Nanogram',
+          text: `Check out Nanogram — follow me @${user.username}`,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // cancelled or unsupported
+      }
+    }
     try {
-      await apiRequest(`/api/users/${targetId}/block`, { method: 'DELETE' });
-      setBlockedUsers((prev) => prev.filter((blocked) => blocked.id !== targetId));
-      setNotice('Account unblocked.');
-    } catch (err) {
-      setError((err as Error).message);
+      await navigator.clipboard.writeText(shareUrl);
+      setNotice('Invite link copied to clipboard.');
+    } catch {
+      setError('Could not copy invite link.');
     }
   };
 
-  const handleEnablePush = async () => {
-    setBusy(true);
-    clearFeedback();
-    const res = await enablePushNotifications();
-    setPushStatus(await getPushStatus());
-    if (res.ok) {
-      setNotice('Push notifications enabled for this device.');
-    } else {
-      setError(res.error);
-    }
-    setBusy(false);
-  };
-
-  const handleDisablePush = async () => {
-    setBusy(true);
-    clearFeedback();
-    await disablePushNotifications();
-    setPushStatus(await getPushStatus());
-    setNotice('Push notifications turned off on this device.');
-    setBusy(false);
-  };
-
-  const handleSendTestPush = async () => {
+  const handleDownloadBackup = async () => {
     setBusy(true);
     clearFeedback();
     try {
-      const res = await triggerTestPushNotification();
-      setNotice(
-        res.sent > 0
-          ? `Test notification sent to ${res.sent} device${res.sent === 1 ? '' : 's'} and added to your Notifications panel.`
-          : 'Added a test alert to your Notifications panel. Enable device push above to also receive OS banners.'
-      );
+      const [profileData, savedData] = await Promise.all([
+        apiRequest<{ posts: unknown[]; insights: unknown[] }>(`/api/users/${encodeURIComponent(user.username)}`).catch(() => ({ posts: [], insights: [] })),
+        apiRequest<{ posts: unknown[] }>('/api/saved-posts').catch(() => ({ posts: [] })),
+      ]);
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        account: {
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          email: user.email,
+          phoneNumber: user.phoneNumber,
+          bio: user.bio,
+        },
+        preferences,
+        posts: profileData.posts || [],
+        insights: profileData.insights || [],
+        savedPosts: savedData.posts || [],
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nanogram-backup-${user.username}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setNotice('Personal Nanogram backup downloaded.');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -299,856 +508,780 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
     }
   };
 
-  const tabs: Array<{ id: SettingsSection; label: string; icon: typeof Sun }> = [
-    { id: 'appearance', label: 'Appearance', icon: theme === 'dark' ? Moon : Sun },
-    { id: 'notifications', label: 'Notifications', icon: Bell },
-    { id: 'cloud', label: 'Cloud sync', icon: Cloud },
-    { id: 'profile', label: 'Edit profile', icon: User },
-    { id: 'account', label: 'Account info', icon: Shield },
-    { id: 'security', label: 'Password', icon: KeyRound },
-    { id: 'privacy', label: 'Privacy', icon: Lock },
-    { id: 'about', label: 'App info', icon: Info },
-  ];
+  const activeListType = panel.startsWith('list-') ? (panel.replace('list-', '') as UserListType) : null;
+
+  const panelTitles: Record<SettingsPanel, string> = {
+    menu: 'Settings and activity',
+    'account-center': 'Nano Account',
+    profile: 'Edit profile',
+    account: 'Personal details',
+    security: 'Password and security',
+    activity: 'Your activity',
+    dashboard: 'Your dashboard',
+    notifications: 'Notifications',
+    time: 'Time management',
+    appearance: 'Appearance & tablet layout',
+    plus: 'Nanogram Plus',
+    'nano-one': 'Nano One',
+    privacy: 'Profile privacy',
+    'list-inner_circle': 'Inner Circle',
+    'list-restricted': 'Restricted',
+    'list-favorite': 'Favorites',
+    'list-muted': 'Muted',
+    blocked: 'Blocked',
+    crossposting: 'Crossposting',
+    'chronicle-settings': 'Chronicles, live and location',
+    'messages-replies': 'Messages and Chronicle replies',
+    'tags-mentions': 'Tags and mentions',
+    comments: 'Comments',
+    'sharing-reuse': 'Sharing and reuse',
+    'limit-interactions': 'Limit interactions',
+    'hidden-words': 'Hidden Words',
+    'content-prefs': 'Content preferences',
+    counts: 'Like and share counts',
+    'device-perms': 'Device permissions',
+    archiving: 'Archiving and downloading',
+    accessibility: 'Accessibility',
+    language: 'Language and translations',
+    'data-usage': 'Data usage and media quality',
+    cloud: 'App website & cloud sync',
+    supervision: 'Supervision for Teen Accounts',
+    'profile-type': 'Profile type and tools',
+    orders: 'Orders and payments',
+    help: 'Help',
+    'privacy-center': 'Privacy Center',
+    'profile-status': 'Profile status',
+    about: 'About Nanogram',
+    'more-nanogram': 'More from Nanogram',
+  };
+
+  const q = searchQuery.trim().toLowerCase();
+  const matches = (text: string) => !q || text.toLowerCase().includes(q);
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-6 lg:py-10 space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => onNavigate('/')}
-            aria-label="Back to feed"
-            className="min-w-[38px] min-h-[38px] rounded-xl ng-surface border ng-border flex items-center justify-center ng-muted hover:opacity-80"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <div>
-            <h1 className="font-display text-2xl font-bold tracking-tight">Settings</h1>
-            <p className="text-xs sm:text-sm ng-muted">
-              Manage appearance, notifications, profile, privacy, and app info.
-            </p>
-          </div>
+    <div className="max-w-2xl mx-auto pb-8">
+      {/* Sticky top bar matching mobile Settings pattern */}
+      <header
+        className="sticky top-0 lg:top-0 z-20 h-[56px] px-3 flex items-center gap-3 border-b ng-border backdrop-blur-md"
+        style={{ backgroundColor: 'var(--ng-bg)' }}
+      >
+        <button
+          type="button"
+          onClick={handleBack}
+          aria-label="Go back"
+          className="min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </button>
+        <h1 className="font-display text-lg font-bold tracking-tight truncate">{panelTitles[panel]}</h1>
+      </header>
+
+      {notice && (
+        <div
+          className="mx-4 mt-3 text-xs px-4 py-2.5 rounded-xl"
+          style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}
+        >
+          {notice}
         </div>
-      </div>
+      )}
+      {error && (
+        <div
+          className="mx-4 mt-3 text-xs px-4 py-2.5 rounded-xl"
+          style={{ backgroundColor: 'var(--ng-danger-bg)', color: 'var(--ng-danger)' }}
+        >
+          {error}
+        </div>
+      )}
 
-      <div className="ng-surface border rounded-3xl overflow-hidden grid grid-cols-1 md:grid-cols-12 min-h-[460px]">
-        {/* Category Rail */}
-        <aside className="md:col-span-4 border-b md:border-b-0 md:border-r ng-border p-3 md:p-4 flex md:flex-col gap-1 overflow-x-auto no-scrollbar">
-          {tabs.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setSection(item.id);
-                  clearFeedback();
-                }}
-                className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm transition-colors whitespace-nowrap shrink-0 text-left"
-                style={{
-                  backgroundColor: active ? 'var(--ng-accent-soft)' : 'transparent',
-                  color: 'var(--ng-text)',
-                  fontWeight: active ? 700 : 500,
-                }}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+      {/* MAIN SETTINGS & ACTIVITY MENU */}
+      {panel === 'menu' && (
+        <div className="divide-y" style={{ borderColor: 'var(--ng-border)' }}>
+          {/* Quick Search */}
+          <div className="px-4 py-3">
+            <div className="flex items-center gap-2.5 px-3.5 h-10 rounded-xl ng-surface-alt border ng-border">
+              <Search className="w-4 h-4 ng-muted shrink-0" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search settings..."
+                className="flex-1 bg-transparent text-sm outline-none"
+                style={{ color: 'var(--ng-text)' }}
+              />
+            </div>
+          </div>
 
-          <div className="hidden md:block mt-auto pt-4 border-t ng-border">
+          {/* Your account */}
+          {matches('nano account password security personal details cross-profile') && (
+            <section className="pb-2">
+              <SectionHeading>Your account</SectionHeading>
+              <SettingsRow
+                icon={Layers}
+                label="Nano Account"
+                subtitle="Password, security, personal details, linked Nanogram experiences"
+                onClick={() => openPanel('account-center')}
+              />
+            </section>
+          )}
+
+          {/* How you use Nanogram */}
+          <section className="pb-2">
+            <SectionHeading>How you use Nanogram</SectionHeading>
+            {matches('saved bookmarks') && (
+              <SettingsRow icon={Bookmark} label="Saved" onClick={() => onNavigate('/saved')} />
+            )}
+            {matches('archive chronicles') && (
+              <SettingsRow icon={Archive} label="Archive" onClick={() => onNavigate(`/profile/${encodeURIComponent(user.username)}`)} />
+            )}
+            {matches('your activity stats') && (
+              <SettingsRow icon={Activity} label="Your activity" onClick={() => openPanel('activity')} />
+            )}
+            {matches('notifications push alerts') && (
+              <SettingsRow icon={Bell} label="Notifications" onClick={() => openPanel('notifications')} />
+            )}
+            {matches('time management daily limit break') && (
+              <SettingsRow
+                icon={Clock}
+                label="Time management"
+                value={minutesToday > 0 ? `${minutesToday}m today` : undefined}
+                onClick={() => openPanel('time')}
+              />
+            )}
+            {matches('nanogram for tablets appearance dark light theme') && (
+              <SettingsRow
+                icon={Tablet}
+                label="Nanogram for tablets & theme"
+                value={theme === 'dark' ? 'Dark' : 'White'}
+                onClick={() => openPanel('appearance')}
+              />
+            )}
+          </section>
+
+          {/* Subscriptions */}
+          {(matches('nanogram plus') || matches('nano one')) && (
+            <section className="pb-2">
+              <SectionHeading>Subscriptions</SectionHeading>
+              {matches('nanogram plus') && (
+                <SettingsRow icon={Gem} label="Nanogram Plus" value="Free plan" onClick={() => openPanel('plus')} />
+              )}
+              {matches('nano one') && (
+                <SettingsRow icon={ShieldCheck} label="Nano One" value="Preview" onClick={() => openPanel('nano-one')} />
+              )}
+            </section>
+          )}
+
+          {/* Who can see your content */}
+          <section className="pb-2">
+            <SectionHeading>Who can see your content</SectionHeading>
+            {matches('profile privacy public private') && (
+              <SettingsRow
+                icon={Lock}
+                label="Profile privacy"
+                value={isPrivate ? 'Private' : 'Public'}
+                onClick={() => openPanel('privacy')}
+              />
+            )}
+            {matches('inner circle close friends') && (
+              <SettingsRow
+                icon={Star}
+                label="Inner Circle"
+                value={String(summary?.lists.inner_circle ?? 0)}
+                onClick={() => openPanel('list-inner_circle')}
+              />
+            )}
+            {matches('crossposting echoes notes') && (
+              <SettingsRow icon={Repeat2} label="Crossposting" onClick={() => openPanel('crossposting')} />
+            )}
+            {matches('blocked') && (
+              <SettingsRow
+                icon={Ban}
+                label="Blocked"
+                value={String(summary?.lists.blocked ?? blockedUsers.length)}
+                onClick={() => openPanel('blocked')}
+              />
+            )}
+            {matches('chronicle live location') && (
+              <SettingsRow icon={Radio} label="Chronicles, live and location" onClick={() => openPanel('chronicle-settings')} />
+            )}
+            {matches('activity friends feed online status') && (
+              <SettingsRow
+                icon={Users}
+                label="Activity in Friends feed"
+                value={showActivity ? 'On' : 'Off'}
+                onClick={() => openPanel('privacy')}
+              />
+            )}
+          </section>
+
+          {/* How others can interact with you */}
+          <section className="pb-2">
+            <SectionHeading>How others can interact with you</SectionHeading>
+            {matches('messages chronicle replies') && (
+              <SettingsRow icon={Send} label="Messages and Chronicle replies" value={preferences.messageReplies} onClick={() => openPanel('messages-replies')} />
+            )}
+            {matches('tags mentions') && (
+              <SettingsRow icon={AtSign} label="Tags and mentions" value={preferences.tagsMode} onClick={() => openPanel('tags-mentions')} />
+            )}
+            {matches('comments') && (
+              <SettingsRow icon={MessageCircle} label="Comments" value={preferences.commentsMode} onClick={() => openPanel('comments')} />
+            )}
+            {matches('sharing reuse') && (
+              <SettingsRow icon={Repeat2} label="Sharing and reuse" value={preferences.allowReuse ? 'On' : 'Off'} onClick={() => openPanel('sharing-reuse')} />
+            )}
+            {matches('restricted') && (
+              <SettingsRow icon={ShieldAlert} label="Restricted" value={String(summary?.lists.restricted ?? 0)} onClick={() => openPanel('list-restricted')} />
+            )}
+            {matches('limit interactions') && (
+              <SettingsRow icon={Shield} label="Limit interactions" value={preferences.limitInteractions ? 'On' : 'Off'} onClick={() => openPanel('limit-interactions')} />
+            )}
+            {matches('hidden words filter') && (
+              <SettingsRow icon={Type} label="Hidden Words" onClick={() => openPanel('hidden-words')} />
+            )}
+            {matches('follow invite friends nantag') && (
+              <SettingsRow icon={UserPlus} label="Nantag and invite friends" onClick={() => void handleInviteFriends()} />
+            )}
+          </section>
+
+          {/* What you see */}
+          <section className="pb-2">
+            <SectionHeading>What you see</SectionHeading>
+            {matches('favorites') && (
+              <SettingsRow icon={Star} label="Favorites" value={String(summary?.lists.favorite ?? 0)} onClick={() => openPanel('list-favorite')} />
+            )}
+            {matches('muted') && (
+              <SettingsRow icon={VolumeX} label="Muted" value={String(summary?.lists.muted ?? 0)} onClick={() => openPanel('list-muted')} />
+            )}
+            {matches('content preferences') && (
+              <SettingsRow icon={Compass} label="Content preferences" onClick={() => openPanel('content-prefs')} />
+            )}
+            {matches('like share counts hide') && (
+              <SettingsRow
+                icon={HeartOff}
+                label="Like and share counts"
+                value={preferences.hideLikeCounts ? 'Hidden' : 'Shown'}
+                onClick={() => openPanel('counts')}
+              />
+            )}
+          </section>
+
+          {/* Your app and media */}
+          <section className="pb-2">
+            <SectionHeading>Your app and media</SectionHeading>
+            {matches('device permissions') && (
+              <SettingsRow icon={Smartphone} label="Device permissions" onClick={() => openPanel('device-perms')} />
+            )}
+            {matches('archiving downloading backup') && (
+              <SettingsRow icon={Download} label="Archiving and downloading" onClick={() => openPanel('archiving')} />
+            )}
+            {matches('accessibility captions motion') && (
+              <SettingsRow icon={Accessibility} label="Accessibility" onClick={() => openPanel('accessibility')} />
+            )}
+            {matches('language translations') && (
+              <SettingsRow icon={Globe} label="Language and translations" value={preferences.language} onClick={() => openPanel('language')} />
+            )}
+            {matches('data usage media quality saver') && (
+              <SettingsRow icon={Signal} label="Data usage and media quality" value={dataSaver ? 'Data saver' : 'Standard'} onClick={() => openPanel('data-usage')} />
+            )}
+            {matches('app website permissions cloud sync pwa') && (
+              <SettingsRow icon={Cloud} label="App website & cloud permissions" onClick={() => openPanel('cloud')} />
+            )}
+          </section>
+
+          {/* Family Center */}
+          {matches('family center supervision teen accounts') && (
+            <section className="pb-2">
+              <SectionHeading>Family Center</SectionHeading>
+              <SettingsRow
+                icon={Home}
+                label="Supervision for Teen Accounts"
+                value={preferences.teenSupervision ? 'Active' : 'Off'}
+                onClick={() => openPanel('supervision')}
+              />
+            </section>
+          )}
+
+          {/* Your insights and tools */}
+          <section className="pb-2">
+            <SectionHeading>Your insights and tools</SectionHeading>
+            {matches('your dashboard analytics insights') && (
+              <SettingsRow icon={BarChart3} label="Your dashboard" onClick={() => openPanel('dashboard')} />
+            )}
+            {matches('profile type creator business tools') && (
+              <SettingsRow
+                icon={UserCog}
+                label="Profile type and tools"
+                value={preferences.profileType}
+                onClick={() => openPanel('profile-type')}
+              />
+            )}
+          </section>
+
+          {/* Orders */}
+          {matches('orders payments fundraisers') && (
+            <section className="pb-2">
+              <SectionHeading>Your orders and fundraisers</SectionHeading>
+              <SettingsRow icon={Package} label="Orders and payments" onClick={() => openPanel('orders')} />
+            </section>
+          )}
+
+          {/* More info and support */}
+          <section className="pb-2">
+            <SectionHeading>More info and support</SectionHeading>
+            {matches('help support') && (
+              <SettingsRow icon={LifeBuoy} label="Help" onClick={() => openPanel('help')} />
+            )}
+            {matches('nano ai support assistant nanobot') && (
+              <SettingsRow
+                icon={Sparkles}
+                label="Nano AI support assistant"
+                subtitle="Chat directly with @nano_ai"
+                onClick={() => onNavigate('/ai')}
+              />
+            )}
+            {matches('privacy center') && (
+              <SettingsRow icon={ShieldCheck} label="Privacy Center" onClick={() => openPanel('privacy-center')} />
+            )}
+            {matches('profile status standing') && (
+              <SettingsRow
+                icon={UserCheck}
+                label="Profile status"
+                value={summary?.standing.status || 'Active'}
+                onClick={() => openPanel('profile-status')}
+              />
+            )}
+            {matches('about nanogram arnold') && (
+              <SettingsRow icon={Info} label="About" onClick={() => openPanel('about')} />
+            )}
+          </section>
+
+          {/* Also from Nanogram (100% original Nanogram ecosystem!) */}
+          <section className="pb-2">
+            <SectionHeading>Also from Nanogram</SectionHeading>
+            {matches('echoes ideas conversations') && (
+              <SettingsRow
+                icon={AtSign}
+                label="Echoes"
+                subtitle="Share ideas and join quick conversations"
+                onClick={() => onNavigate('/echoes')}
+              />
+            )}
+            {matches('nano cut edits video tools') && (
+              <SettingsRow
+                icon={Film}
+                label="Nano Cut"
+                subtitle="Create short videos with Chronicle & Insight tools"
+                onClick={() => (onOpenCreate ? onOpenCreate('chronicle') : onNavigate('/insights'))}
+              />
+            )}
+            {matches('more from nanogram') && (
+              <SettingsRow icon={Layers} label="More from Nanogram" onClick={() => openPanel('more-nanogram')} />
+            )}
+          </section>
+
+          {/* Login actions */}
+          <section className="pb-4">
+            <SectionHeading>Login</SectionHeading>
+            <button
+              type="button"
+              onClick={() => setAddAccountOpen(true)}
+              className="w-full px-4 py-3.5 text-left text-[15px] font-semibold min-h-[48px] hover:bg-black/5 dark:hover:bg-white/5"
+              style={{ color: 'var(--ng-brand-blue)' }}
+            >
+              Add profile
+            </button>
             <button
               type="button"
               onClick={() => signOut().then(() => onNavigate('/login'))}
-              className="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-semibold hover:opacity-80"
+              className="w-full px-4 py-3.5 text-left text-[15px] font-semibold min-h-[48px] hover:bg-black/5 dark:hover:bg-white/5"
               style={{ color: 'var(--ng-danger)' }}
             >
-              <LogOut className="w-4 h-4" />
-              <span>Log out</span>
+              Log out
             </button>
-          </div>
-        </aside>
+          </section>
+        </div>
+      )}
 
-        {/* Settings Body */}
-        <div className="md:col-span-8 p-5 sm:p-7 space-y-6">
-          {notice && (
-            <div
-              className="text-xs px-4 py-2.5 rounded-xl"
-              style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}
-            >
-              {notice}
-            </div>
-          )}
-
-          {error && (
-            <div
-              className="text-xs px-4 py-2.5 rounded-xl"
-              style={{ backgroundColor: 'var(--ng-danger-bg)', color: 'var(--ng-danger)' }}
-            >
-              {error}
-            </div>
-          )}
-
-          {/* APPEARANCE: WHITE & DARK ONLY */}
-          {section === 'appearance' && (
-            <div className="space-y-5">
-              <div>
-                <h2 className="font-display text-lg font-bold">Appearance</h2>
-                <p className="text-xs ng-muted mt-0.5">
-                  Choose strictly between White and Dark mode for Nanogram.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" role="radiogroup" aria-label="App theme">
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={theme === 'light'}
-                  onClick={() => {
-                    setTheme('light');
-                    setNotice('Switched to White theme.');
-                  }}
-                  className="text-left rounded-2xl border p-4 transition-all space-y-3"
-                  style={{
-                    borderColor: theme === 'light' ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
-                    backgroundColor: theme === 'light' ? 'var(--ng-surface-alt)' : 'transparent',
-                  }}
-                >
-                  <div className="h-24 rounded-xl border border-zinc-200 bg-white p-3 flex flex-col justify-between overflow-hidden">
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-zinc-200" />
-                      <span className="h-2 w-16 rounded-full bg-zinc-200" />
-                    </div>
-                    <div className="space-y-1.5">
-                      <span className="block h-2 w-full rounded-full bg-zinc-100" />
-                      <span className="block h-2 w-2/3 rounded-full bg-zinc-200" />
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Sun className="w-4 h-4" />
-                      <div>
-                        <div className="text-sm font-semibold">White</div>
-                        <div className="text-[11px] ng-muted">Bright clean look</div>
-                      </div>
-                    </div>
-                    {theme === 'light' && (
-                      <span
-                        className="w-6 h-6 rounded-full flex items-center justify-center text-white"
-                        style={{ backgroundColor: 'var(--ng-brand-blue)' }}
-                      >
-                        <Check className="w-3.5 h-3.5" strokeWidth={3} />
-                      </span>
-                    )}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={theme === 'dark'}
-                  onClick={() => {
-                    setTheme('dark');
-                    setNotice('Switched to Dark theme.');
-                  }}
-                  className="text-left rounded-2xl border p-4 transition-all space-y-3"
-                  style={{
-                    borderColor: theme === 'dark' ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
-                    backgroundColor: theme === 'dark' ? 'var(--ng-surface-alt)' : 'transparent',
-                  }}
-                >
-                  <div className="h-24 rounded-xl border border-zinc-800 bg-black p-3 flex flex-col justify-between overflow-hidden">
-                    <div className="flex items-center gap-2">
-                      <span className="w-5 h-5 rounded-full bg-zinc-800" />
-                      <span className="h-2 w-16 rounded-full bg-zinc-800" />
-                    </div>
-                    <div className="space-y-1.5">
-                      <span className="block h-2 w-full rounded-full bg-zinc-900" />
-                      <span className="block h-2 w-2/3 rounded-full bg-zinc-800" />
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <Moon className="w-4 h-4" />
-                      <div>
-                        <div className="text-sm font-semibold">Dark</div>
-                        <div className="text-[11px] ng-muted">Pure dark mode</div>
-                      </div>
-                    </div>
-                    {theme === 'dark' && (
-                      <span
-                        className="w-6 h-6 rounded-full flex items-center justify-center text-white"
-                        style={{ backgroundColor: 'var(--ng-brand-blue)' }}
-                      >
-                        <Check className="w-3.5 h-3.5" strokeWidth={3} />
-                      </span>
-                    )}
-                  </div>
-                </button>
-              </div>
-
-              <div className="p-4 rounded-2xl border ng-border ng-surface-alt flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-sm font-semibold">Data-Saver & Offline Mode</div>
-                  <p className="text-xs ng-muted mt-0.5">
-                    Caches your feed, posts, and drafts locally so Nanogram opens even without Safaricom or Airtel mobile data.
-                  </p>
+      {/* SUB-PANELS */}
+      {panel !== 'menu' && (
+        <div className="p-4 sm:p-6 space-y-5">
+          {panel === 'account-center' && (
+            <div className="space-y-4">
+              <div className="ng-surface border ng-border rounded-2xl p-4 flex items-center gap-3.5">
+                <Avatar src={user.avatarUrl} name={user.displayName} size="lg" ring />
+                <div className="min-w-0">
+                  <div className="font-display text-base font-bold truncate">{user.displayName}</div>
+                  <div className="text-xs ng-muted truncate">@{user.username} · {user.email}</div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={dataSaver}
-                  onClick={() => {
-                    const next = !dataSaver;
-                    setDataSaver(next);
-                    setDataSaverEnabled(next);
-                    setNotice(
-                      next
-                        ? 'Data-Saver mode enabled for low-bundle browsing.'
-                        : 'Data-Saver mode disabled.'
-                    );
-                  }}
-                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border transition-colors shrink-0 min-h-[38px]"
-                  style={{
-                    backgroundColor: dataSaver ? 'var(--ng-brand-blue)' : 'var(--ng-surface)',
-                    color: dataSaver ? '#ffffff' : 'var(--ng-text)',
-                    borderColor: dataSaver ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
-                  }}
-                >
-                  {dataSaver ? 'On' : 'Off'}
-                </button>
+              </div>
+              <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+                <SettingsRow icon={User} label="Edit profile" subtitle="Photo, display name, and bio" onClick={() => openPanel('profile')} />
+                <SettingsRow icon={UserPlus} label="Add Nanogram profile" subtitle="Create a new profile or link an existing one" onClick={() => setAddAccountOpen(true)} />
+                <SettingsRow icon={Shield} label="Personal details" subtitle="Email address and phone number" onClick={() => openPanel('account')} />
+                <SettingsRow icon={KeyRound} label="Password and security" subtitle="Change password and manage sessions" onClick={() => openPanel('security')} />
+                <SettingsRow icon={Cloud} label="Permanent storage & backup" subtitle="Cloud sync and personal JSON export" onClick={() => openPanel('cloud')} />
               </div>
             </div>
           )}
 
-          {/* NOTIFICATIONS & INSTALLABLE APP */}
-          {section === 'notifications' && (
-            <div className="space-y-6">
-              <div>
-                <h2 className="font-display text-lg font-bold">Push Notifications & App</h2>
-                <p className="text-xs ng-muted mt-0.5">
-                  Receive instant alerts for messages, likes, comments, Nantags, and badges even when Nanogram is in the background.
-                </p>
-              </div>
-
-              <div className="p-4 rounded-2xl border ng-border ng-surface-alt space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold">Device push notifications</div>
-                    <div className="text-xs ng-muted">
-                      {!pushStatus.supported
-                        ? 'Not supported in this browser. Install Nanogram on a modern mobile or desktop browser.'
-                        : pushStatus.permission === 'denied'
-                          ? 'Blocked in browser settings. Allow notifications for this site to turn them on.'
-                          : pushStatus.subscribed
-                            ? 'Active on this device'
-                            : 'Off on this device'}
-                    </div>
-                  </div>
-                  {pushStatus.supported && pushStatus.permission !== 'denied' && (
-                    pushStatus.subscribed ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleDisablePush}
-                        className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px] disabled:opacity-50"
-                      >
-                        Turn off
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleEnablePush}
-                        className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px] disabled:opacity-50"
-                      >
-                        {busy ? 'Enabling...' : 'Enable push'}
-                      </button>
-                    )
-                  )}
-                </div>
-
-                <div className="pt-3 border-t ng-border flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-xs ng-muted">
-                    Send a live test alert to confirm notifications reach your panel and device.
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={handleSendTestPush}
-                      className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[38px] disabled:opacity-50"
-                    >
-                      Send test alert
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('/notifications')}
-                      className="px-3.5 py-2 rounded-xl text-xs font-semibold ng-muted hover:underline"
-                    >
-                      Open panel
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-4 rounded-2xl border ng-border space-y-3">
-                <div className="flex items-center gap-2.5">
-                  <Smartphone className="w-4 h-4 ng-muted" />
-                  <div className="text-sm font-semibold">Install Nanogram as an app</div>
-                </div>
-                <p className="text-xs ng-muted leading-relaxed">
-                  Install Nanogram directly to your home screen for full-screen navigation and reliable push notifications on Android, desktop, and iOS 16.4+.
-                </p>
-                <PWAInstallButton />
-              </div>
-            </div>
-          )}
-
-          {/* CLOUD SYNC (FIREBASE FIRESTORE) */}
-          {section === 'cloud' && (
-            <div className="space-y-5">
-              <div>
-                <h2 className="font-display text-lg font-bold">Cloud Sync (Firebase)</h2>
-                <p className="text-xs ng-muted mt-0.5">
-                  Connected directly to Cloud Firestore for your profile, posts, Insights, Chronicles, 24h Status Notes, Cloud Drafts, and Bookmarks.
-                </p>
-              </div>
-
-              {/* Connected Database Info & Health Check */}
-              <div className="p-4 rounded-2xl border ng-border ng-surface-alt space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold">Firestore Database</div>
-                    <div className="text-[11px] ng-muted font-mono truncate mt-0.5">
-                      {FIREBASE_PROJECT_ID} · {FIRESTORE_DATABASE_ID}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={checkingHealth}
-                    onClick={() => {
-                      setCheckingHealth(true);
-                      void checkFirestoreHealth()
-                        .then((res) => setHealthResult(res))
-                        .finally(() => setCheckingHealth(false));
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border ng-border ng-surface text-xs font-semibold min-h-[36px] disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${checkingHealth ? 'animate-spin' : ''}`} />
-                    <span>{checkingHealth ? 'Checking...' : 'Check connection'}</span>
-                  </button>
-                </div>
-
-                {healthResult && (
-                  <div
-                    className="text-xs px-3 py-2 rounded-xl border ng-border ng-surface"
-                    style={{
-                      color: healthResult.ok ? 'var(--ng-brand-blue)' : 'var(--ng-danger)',
-                    }}
-                  >
-                    {healthResult.message} ({healthResult.latencyMs}ms)
-                  </div>
-                )}
-              </div>
-
-              <div className="p-5 rounded-2xl border ng-border ng-surface-alt space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-xl ng-surface border ng-border flex items-center justify-center shrink-0">
-                      <Cloud className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-semibold truncate">
-                        {!authReady
-                          ? 'Checking connection...'
-                          : firebaseUser
-                            ? firebaseUser.displayName || firebaseUser.email || 'Connected to Firebase'
-                            : 'Not connected'}
-                      </div>
-                      <div className="text-xs ng-muted truncate">
-                        {firebaseUser
-                          ? `${firebaseUser.email || 'Google account linked'} · Syncs securely to your private cloud space`
-                          : 'Sign in with Google to enable cloud sync with Firestore.'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {firebaseUser ? (
-                    <button
-                      type="button"
-                      onClick={() => void disconnectGoogle()}
-                      className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[38px]"
-                    >
-                      Disconnect
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={!authReady || syncing}
-                      onClick={() => {
-                        clearFeedback();
-                        void connectGoogle().then((ok) => {
-                          if (ok) setNotice('Connected to Firebase Cloud Firestore and synced your data.');
-                        });
-                      }}
-                      className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px] disabled:opacity-50"
-                    >
-                      {syncing ? 'Connecting...' : 'Connect Google'}
-                    </button>
-                  )}
-                </div>
-
-                {syncError && (
-                  <div
-                    className="text-xs px-3 py-2 rounded-xl"
-                    style={{ backgroundColor: 'var(--ng-danger-bg)', color: 'var(--ng-danger)' }}
-                  >
-                    {syncError}
-                  </div>
-                )}
-
-                {firebaseUser && (
-                  <div className="pt-4 border-t ng-border space-y-3">
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-                      <div className="ng-surface border ng-border rounded-xl p-3">
-                        <div className="ng-muted">Posts & insights</div>
-                        <div className="text-lg font-bold font-mono-num mt-0.5">
-                          {syncSummary ? syncSummary.postsCount : 0}
-                        </div>
-                      </div>
-                      <div className="ng-surface border ng-border rounded-xl p-3">
-                        <div className="ng-muted">Chronicles</div>
-                        <div className="text-lg font-bold font-mono-num mt-0.5">
-                          {syncSummary ? syncSummary.chroniclesCount : 0}
-                        </div>
-                      </div>
-                      <div className="ng-surface border ng-border rounded-xl p-3">
-                        <div className="ng-muted">Cloud drafts</div>
-                        <div className="text-lg font-bold font-mono-num mt-0.5">
-                          {syncSummary ? syncSummary.draftsCount : 0}
-                        </div>
-                      </div>
-                      <div className="ng-surface border ng-border rounded-xl p-3">
-                        <div className="ng-muted">Bookmarks</div>
-                        <div className="text-lg font-bold font-mono-num mt-0.5">
-                          {syncSummary ? syncSummary.bookmarksCount : 0}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t ng-border">
-                      <label className="flex items-center gap-2 text-xs cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          checked={autoSync}
-                          onChange={(e) => setAutoSync(e.target.checked)}
-                          className="w-4 h-4 accent-[#0095f6]"
-                        />
-                        <span>Auto-sync changes to Cloud Firestore</span>
-                      </label>
-                      <button
-                        type="button"
-                        disabled={exportingBackup}
-                        onClick={() => {
-                          if (!firebaseUser) return;
-                          setExportingBackup(true);
-                          clearFeedback();
-                          void exportCloudBackupFromFirestore(firebaseUser.uid)
-                            .then((payload) => {
-                              const blob = new Blob([JSON.stringify(payload, null, 2)], {
-                                type: 'application/json',
-                              });
-                              const url = URL.createObjectURL(blob);
-                              const link = document.createElement('a');
-                              link.href = url;
-                              link.download = `nanogram-firestore-backup-${new Date().toISOString().slice(0, 10)}.json`;
-                              document.body.appendChild(link);
-                              link.click();
-                              link.remove();
-                              URL.revokeObjectURL(url);
-                              setNotice('Downloaded your Cloud Firestore backup (JSON).');
-                            })
-                            .catch((err) => {
-                              setError(err instanceof Error ? err.message : 'Could not export backup.');
-                            })
-                            .finally(() => setExportingBackup(false));
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border ng-border ng-surface text-xs font-semibold min-h-[36px] disabled:opacity-50"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>{exportingBackup ? 'Exporting...' : 'Download JSON backup'}</span>
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-[11px] ng-muted">
-                        {syncSummary?.syncedAt
-                          ? `Last synced ${new Date(syncSummary.syncedAt).toLocaleTimeString()}`
-                          : 'Ready to sync'}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={syncing}
-                        onClick={() => {
-                          clearFeedback();
-                          void syncNow().then((ok) => {
-                            if (ok) setNotice('Synced to Cloud Firestore.');
-                          });
-                        }}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[38px] disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                        <span>{syncing ? 'Syncing...' : 'Sync now'}</span>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              <p className="text-xs ng-muted leading-relaxed">
-                No external PostgreSQL database or JWT keys are required. Nanogram runs automatically on built-in storage and syncs your profile, posts, Chronicles, 24h Status Notes, Drafts, and Bookmarks directly to Cloud Firestore when connected. Your contact email and phone number stay isolated in a private document readable only by you and the platform owner.
-              </p>
-            </div>
-          )}
-
-          {/* EDIT PROFILE */}
-          {section === 'profile' && (
-            <form onSubmit={handleSaveProfile} className="space-y-5">
-              <div>
-                <h2 className="font-display text-lg font-bold">Edit Profile</h2>
-                <p className="text-xs ng-muted mt-0.5">
-                  Update your profile photo, display name, and bio.
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl ng-surface-alt border ng-border">
-                <div className="flex items-center gap-3.5 min-w-0">
+          {panel === 'profile' && (
+            <form onSubmit={handleSaveProfile} className="space-y-4">
+              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl ng-surface border ng-border">
+                <div className="flex items-center gap-3 min-w-0">
                   <Avatar src={user.avatarUrl} name={user.displayName} size="lg" />
                   <div className="min-w-0">
-                    <div className="text-sm font-semibold truncate">{user.username}</div>
+                    <div className="text-sm font-semibold truncate">@{user.username}</div>
                     <div className="text-xs ng-muted truncate">{user.displayName}</div>
                   </div>
                 </div>
-                <label className="px-3.5 py-2 rounded-xl text-xs font-semibold ng-btn-primary cursor-pointer flex items-center gap-1.5 shrink-0">
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/gif"
-                    onChange={handleAvatarUpload}
-                    className="sr-only"
-                  />
+                <label className="px-3.5 py-2 rounded-xl text-xs font-semibold ng-btn-primary cursor-pointer flex items-center gap-1.5 min-h-[40px] shrink-0">
+                  <input type="file" accept="image/*" onChange={handleAvatarUpload} className="sr-only" />
                   <Camera className="w-3.5 h-3.5" />
                   {avatarBusy ? 'Uploading...' : 'Change photo'}
                 </label>
               </div>
-
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold ng-muted">Display Name</label>
-                <input
-                  type="text"
-                  required
-                  maxLength={60}
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                  style={{ color: 'var(--ng-text)' }}
-                />
+                <label className="text-xs font-semibold ng-muted">Display name</label>
+                <input type="text" required maxLength={60} value={displayName} onChange={(e) => setDisplayName(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
               </div>
-
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold ng-muted">Bio</label>
-                <textarea
-                  rows={3}
-                  maxLength={220}
-                  value={bio}
-                  onChange={(e) => setBio(e.target.value)}
-                  placeholder="Tell people a little about yourself..."
-                  className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
-                  style={{ color: 'var(--ng-text)' }}
-                />
+                <textarea rows={3} maxLength={220} value={bio} onChange={(e) => setBio(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none" />
                 <div className="text-[11px] ng-muted text-right font-mono-num">{bio.length} / 220</div>
               </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50 min-h-[44px]"
-              >
+              <button type="submit" disabled={busy} className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary min-h-[44px] disabled:opacity-50">
                 {busy ? 'Saving...' : 'Save profile'}
               </button>
             </form>
           )}
 
-          {/* ACCOUNT INFO */}
-          {section === 'account' && (
-            <form onSubmit={handleSaveAccount} className="space-y-5">
-              <div>
-                <h2 className="font-display text-lg font-bold">Account Info</h2>
-                <p className="text-xs ng-muted mt-0.5">
-                  Update the email address and phone number used to sign in.
-                </p>
-              </div>
-
+          {panel === 'account' && (
+            <form onSubmit={handleSaveAccount} className="space-y-4">
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold ng-muted">Username</label>
-                <input
-                  type="text"
-                  disabled
-                  value={`@${user.username}`}
-                  className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm opacity-70 min-h-[44px]"
-                  style={{ color: 'var(--ng-text)' }}
-                />
+                <input type="text" disabled value={`@${user.username}`} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm opacity-70 min-h-[44px]" />
               </div>
-
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold ng-muted">Email address</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                  style={{ color: 'var(--ng-text)' }}
-                />
+                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
               </div>
-
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold ng-muted">Phone number</label>
-                <input
-                  type="tel"
-                  required
-                  value={phoneNumber}
-                  onChange={(e) => setPhoneNumber(e.target.value)}
-                  placeholder="+254 712 345 678"
-                  className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                  style={{ color: 'var(--ng-text)' }}
-                />
+                <input type="tel" required value={phoneNumber} onChange={(e) => setPhoneNumber(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
               </div>
-
-              <button
-                type="submit"
-                disabled={busy}
-                className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50 min-h-[44px]"
-              >
+              <button type="submit" disabled={busy} className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary min-h-[44px] disabled:opacity-50">
                 {busy ? 'Saving...' : 'Update contact info'}
               </button>
+            </form>
+          )}
 
-              <div className="pt-5 border-t ng-border space-y-3">
-                <div>
-                  <h3 className="text-sm font-bold">Personal Account Backup</h3>
-                  <p className="text-xs ng-muted mt-0.5">
-                    Download a permanent JSON copy of your profile, posts, Insights, and saved posts anytime.
-                  </p>
-                </div>
+          {panel === 'security' && (
+            <form onSubmit={handleChangePassword} className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold ng-muted">Current password</label>
+                <input type="password" required value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold ng-muted">New password</label>
+                <input type="password" required minLength={6} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold ng-muted">Confirm new password</label>
+                <input type="password" required minLength={6} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
+              </div>
+              <button type="submit" disabled={busy} className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary min-h-[44px] disabled:opacity-50">
+                {busy ? 'Updating...' : 'Change password'}
+              </button>
+              <div className="pt-4 border-t ng-border">
                 <button
                   type="button"
-                  disabled={exportingBackup}
-                  onClick={() => {
-                    setExportingBackup(true);
-                    void Promise.all([
-                      apiRequest<{ posts: unknown[]; insights: unknown[] }>(
-                        `/api/users/${encodeURIComponent(user.username)}`
-                      ).catch(() => ({ posts: [], insights: [] })),
-                      apiRequest<{ posts: unknown[] }>('/api/saved-posts').catch(() => ({ posts: [] })),
-                    ])
-                      .then(([profileData, savedData]) => {
-                        const payload = {
-                          exportedAt: new Date().toISOString(),
-                          account: {
-                            id: user.id,
-                            username: user.username,
-                            displayName: user.displayName,
-                            email: user.email,
-                            phoneNumber: user.phoneNumber,
-                            bio: user.bio,
-                          },
-                          posts: profileData.posts || [],
-                          insights: profileData.insights || [],
-                          savedPosts: savedData.posts || [],
-                        };
-                        const blob = new Blob([JSON.stringify(payload, null, 2)], {
-                          type: 'application/json',
-                        });
-                        const url = URL.createObjectURL(blob);
-                        const a = document.createElement('a');
-                        a.href = url;
-                        a.download = `nanogram-backup-${user.username}.json`;
-                        document.body.appendChild(a);
-                        a.click();
-                        a.remove();
-                        URL.revokeObjectURL(url);
-                        setNotice('Downloaded your personal Nanogram backup.');
-                      })
-                      .finally(() => setExportingBackup(false));
+                  disabled={busy}
+                  onClick={async () => {
+                    setBusy(true);
+                    clearFeedback();
+                    try {
+                      const res = await apiRequest<{ revokedCount: number }>('/api/auth/logout-all', { method: 'POST' });
+                      setNotice(res.revokedCount > 0 ? `Signed out of ${res.revokedCount} other device(s).` : 'No other active sessions found.');
+                    } catch (err) {
+                      setError((err as Error).message);
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold min-h-[42px] disabled:opacity-50"
+                  className="px-4 py-2.5 rounded-xl border ng-border text-xs font-semibold min-h-[42px]"
                 >
-                  <Download className="w-4 h-4" />
-                  <span>{exportingBackup ? 'Preparing backup...' : 'Download my data (.json)'}</span>
+                  Sign out other devices
                 </button>
               </div>
             </form>
           )}
 
-          {/* PASSWORD & SECURITY */}
-          {section === 'security' && (
-            <div className="space-y-6">
-              <form onSubmit={handleChangePassword} className="space-y-4">
-                <div>
-                  <h2 className="font-display text-lg font-bold">Password & Security</h2>
-                  <p className="text-xs ng-muted mt-0.5">
-                    Change your password or revoke sessions on other devices.
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold ng-muted">Current password</label>
-                  <input
-                    type="password"
-                    required
-                    value={currentPassword}
-                    onChange={(e) => setCurrentPassword(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                    style={{ color: 'var(--ng-text)' }}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold ng-muted">New password</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                    style={{ color: 'var(--ng-text)' }}
-                  />
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="text-xs font-semibold ng-muted">Confirm new password</label>
-                  <input
-                    type="password"
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                    style={{ color: 'var(--ng-text)' }}
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={busy}
-                  className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-50 min-h-[44px]"
-                >
-                  {busy ? 'Updating...' : 'Change password'}
-                </button>
-              </form>
-
-              <div className="pt-5 border-t ng-border space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-sm font-semibold">Other active sessions</div>
-                    <div className="text-xs ng-muted">
-                      Sign out of Nanogram on all other browsers and phones.
-                    </div>
+          {(panel === 'activity' || panel === 'dashboard') && (
+            <div className="space-y-4">
+              <p className="text-xs ng-muted">
+                {panel === 'dashboard'
+                  ? 'Live creator summary across your Nanogram posts, Insights, Echoes, and audience.'
+                  : 'Your real interaction totals across Nanogram.'}
+              </p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {[
+                  { label: 'Posts', value: summary?.postsCount ?? 0 },
+                  { label: 'Insights', value: summary?.insightsCount ?? 0 },
+                  { label: 'Reposts', value: summary?.repostsCount ?? 0 },
+                  { label: 'Echoes', value: summary?.echoesCount ?? 0 },
+                  { label: 'Chronicles', value: summary?.chroniclesCount ?? 0 },
+                  { label: 'Highlights', value: summary?.highlightsCount ?? 0 },
+                  { label: 'Likes received', value: summary?.likesReceivedCount ?? 0 },
+                  { label: 'Likes given', value: summary?.likesGivenCount ?? 0 },
+                  { label: 'Comments received', value: summary?.commentsReceivedCount ?? 0 },
+                  { label: 'Saved posts', value: summary?.savedCount ?? 0 },
+                  { label: 'Nantaggers', value: summary?.nantaggersCount ?? 0 },
+                  { label: 'Messages sent', value: summary?.messagesCount ?? 0 },
+                ].map((stat) => (
+                  <div key={stat.label} className="ng-surface border ng-border rounded-2xl p-4">
+                    <div className="text-xs ng-muted">{stat.label}</div>
+                    <div className="text-2xl font-bold font-mono-num mt-1">{formatCount(stat.value)}</div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={handleLogoutAllOthers}
-                    className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]"
-                  >
-                    Sign out other devices
-                  </button>
-                </div>
+                ))}
               </div>
             </div>
           )}
 
-          {/* PRIVACY */}
-          {section === 'privacy' && (
+          {panel === 'appearance' && (
             <div className="space-y-5">
-              <div>
-                <h2 className="font-display text-lg font-bold">Privacy</h2>
-                <p className="text-xs ng-muted mt-0.5">
-                  Control how your profile and online presence appear to others.
-                </p>
-              </div>
-
-              <div className="divide-y" style={{ borderColor: 'var(--ng-border)' }}>
-                <div className="py-4 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-sm font-semibold">Private account</div>
-                    <div className="text-xs ng-muted">
-                      When enabled, only approved Nantaggers can see your full profile activity.
-                    </div>
-                  </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {(['light', 'dark'] as const).map((mode) => (
                   <button
+                    key={mode}
                     type="button"
-                    role="switch"
-                    aria-checked={isPrivate}
-                    onClick={() => handleTogglePrivacy(!isPrivate, showActivity)}
-                    className="w-12 h-7 rounded-full p-0.5 transition-colors shrink-0"
+                    onClick={() => {
+                      setTheme(mode);
+                      setNotice(`Switched to ${mode === 'dark' ? 'Dark' : 'White'} mode.`);
+                    }}
+                    className="p-4 rounded-2xl border text-left space-y-2 min-h-[44px]"
                     style={{
-                      backgroundColor: isPrivate ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                      borderColor: theme === mode ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                      backgroundColor: theme === mode ? 'var(--ng-surface-alt)' : 'transparent',
                     }}
                   >
-                    <span
-                      className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${
-                        isPrivate ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
-                <div className="py-4 flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-sm font-semibold">Show activity status</div>
-                    <div className="text-xs ng-muted">
-                      Allow accounts you chat with to see when you were last active.
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-2 text-sm font-semibold">
+                        {mode === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+                        {mode === 'dark' ? 'Dark' : 'White'}
+                      </span>
+                      {theme === mode && <Check className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />}
                     </div>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={showActivity}
-                    onClick={() => handleTogglePrivacy(isPrivate, !showActivity)}
-                    className="w-12 h-7 rounded-full p-0.5 transition-colors shrink-0"
-                    style={{
-                      backgroundColor: showActivity ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
-                    }}
-                  >
-                    <span
-                      className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${
-                        showActivity ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
+                    <p className="text-xs ng-muted">{mode === 'dark' ? 'OLED-friendly dark canvas.' : 'Crisp bright surface.'}</p>
                   </button>
-                </div>
+                ))}
               </div>
-
-              <div className="space-y-3">
+              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
                 <div>
-                  <h3 className="text-sm font-semibold">Blocked accounts</h3>
-                  <p className="text-xs ng-muted">Blocked members cannot appear in your feed, search, or conversations.</p>
+                  <div className="text-sm font-semibold">Wide tablet layout</div>
+                  <div className="text-xs ng-muted">Expand feed spacing nicely on larger screens and tablets.</div>
                 </div>
-                {blockedUsers.length === 0 ? (
-                  <p className="text-xs ng-muted">You have not blocked anyone.</p>
-                ) : (
-                  blockedUsers.map((blocked) => (
-                    <div key={blocked.id} className="flex items-center justify-between gap-3 ng-surface-alt rounded-xl p-3">
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold truncate">{blocked.displayName}</div>
-                        <div className="text-xs ng-muted">@{blocked.username}</div>
+                <ToggleSwitch
+                  checked={preferences.wideLayout}
+                  label="Wide tablet layout"
+                  onToggle={() => void savePref({ wideLayout: !preferences.wideLayout })}
+                />
+              </div>
+            </div>
+          )}
+
+          {panel === 'notifications' && (
+            <div className="space-y-4">
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold">Push alerts</div>
+                    <div className="text-xs ng-muted">
+                      {!pushStatus.supported
+                        ? 'Not supported in this browser.'
+                        : pushStatus.subscribed
+                          ? 'Active on this device'
+                          : 'Off on this device'}
+                    </div>
+                  </div>
+                  {pushStatus.supported && pushStatus.permission !== 'denied' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        clearFeedback();
+                        if (pushStatus.subscribed) {
+                          await disablePushNotifications();
+                          setNotice('Push alerts turned off.');
+                        } else {
+                          const r = await enablePushNotifications();
+                          if (r.ok) setNotice('Push alerts enabled.');
+                          else setError(r.error);
+                        }
+                        setPushStatus(await getPushStatus());
+                        setBusy(false);
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px]"
+                    >
+                      {pushStatus.subscribed ? 'Turn off' : 'Enable push'}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 pt-2 border-t ng-border">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      clearFeedback();
+                      try {
+                        await triggerTestPushNotification();
+                        setNotice('Test alert added to Notifications.');
+                      } catch (err) {
+                        setError((err as Error).message);
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[38px]"
+                  >
+                    Send test alert
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/notifications')}
+                    className="px-3.5 py-2 rounded-xl text-xs font-semibold ng-muted hover:underline"
+                  >
+                    Open Notifications tray
+                  </button>
+                </div>
+              </div>
+              <PWAInstallButton />
+            </div>
+          )}
+
+          {panel === 'time' && (
+            <div className="space-y-4">
+              <div className="ng-surface border ng-border rounded-2xl p-5 space-y-1">
+                <div className="text-xs ng-muted">Active time today</div>
+                <div className="text-3xl font-bold font-mono-num">{minutesToday} min</div>
+                <p className="text-xs ng-muted">Tracked locally on this device while Nanogram is open.</p>
+              </div>
+              <div className="ng-surface border ng-border rounded-2xl p-4 space-y-3">
+                <div className="text-sm font-semibold">Daily limit</div>
+                <div className="grid grid-cols-4 gap-2">
+                  {[0, 30, 60, 120].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      onClick={() => void savePref({ dailyLimitMinutes: mins }, mins === 0 ? 'Daily limit turned off.' : `Daily limit set to ${mins} minutes.`)}
+                      className={`py-2.5 rounded-xl text-xs font-semibold border min-h-[40px] ${
+                        preferences.dailyLimitMinutes === mins ? 'ng-btn-primary border-transparent' : 'ng-surface-alt ng-border'
+                      }`}
+                    >
+                      {mins === 0 ? 'Off' : `${mins}m`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+                <div>
+                  <div className="text-sm font-semibold">Take-a-break reminders</div>
+                  <div className="text-xs ng-muted">Gentle nudge when you browse continuously.</div>
+                </div>
+                <ToggleSwitch
+                  checked={preferences.breakReminderEnabled}
+                  label="Take-a-break reminders"
+                  onToggle={() => void savePref({ breakReminderEnabled: !preferences.breakReminderEnabled })}
+                />
+              </div>
+            </div>
+          )}
+
+          {panel === 'privacy' && (
+            <div className="divide-y ng-surface border ng-border rounded-2xl overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Private profile</div>
+                  <div className="text-xs ng-muted">Only approved Nantaggers can view your posts and Chronicles.</div>
+                </div>
+                <ToggleSwitch checked={isPrivate} label="Private profile" onToggle={() => void handleTogglePrivacy(!isPrivate, showActivity)} />
+              </div>
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Show activity status</div>
+                  <div className="text-xs ng-muted">Let people you chat with see when you are active.</div>
+                </div>
+                <ToggleSwitch checked={showActivity} label="Show activity status" onToggle={() => void handleTogglePrivacy(isPrivate, !showActivity)} />
+              </div>
+            </div>
+          )}
+
+          {activeListType && (
+            <div className="space-y-4">
+              <p className="text-xs ng-muted">{LIST_META[activeListType].subtitle}</p>
+              <div className="flex items-center gap-2 px-3.5 h-11 rounded-xl border ng-border ng-surface-alt">
+                <Search className="w-4 h-4 ng-muted" />
+                <input
+                  type="search"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Search members to add..."
+                  className="flex-1 bg-transparent text-sm outline-none"
+                />
+              </div>
+              {memberResults.length > 0 && (
+                <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+                  {memberResults.map((candidate) => {
+                    const already = listMembers.some((m) => m.id === candidate.id);
+                    return (
+                      <div key={candidate.id} className="p-3 flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar src={candidate.avatarUrl} name={candidate.displayName} size="sm" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold truncate">{candidate.displayName}</div>
+                            <div className="text-xs ng-muted truncate">@{candidate.username}</div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={already}
+                          onClick={async () => {
+                            await apiRequest(`/api/lists/${activeListType}/${candidate.id}`, { method: 'POST' });
+                            setListMembers((prev) => [candidate, ...prev]);
+                            setNotice(`Added @${candidate.username} to ${LIST_META[activeListType].title}.`);
+                          }}
+                          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold ng-btn-primary disabled:opacity-50 min-h-[36px]"
+                        >
+                          {already ? 'Added' : 'Add'}
+                        </button>
                       </div>
-                      <button type="button" onClick={() => unblockUser(blocked.id)} className="px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold">
-                        Unblock
+                    );
+                  })}
+                </div>
+              )}
+              <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+                {listMembers.length === 0 ? (
+                  <p className="p-6 text-center text-xs ng-muted">{LIST_META[activeListType].empty}</p>
+                ) : (
+                  listMembers.map((member) => (
+                    <div key={member.id} className="p-3.5 flex items-center justify-between gap-3">
+                      <button type="button" onClick={() => onNavigate(`/profile/${encodeURIComponent(member.username)}`)} className="flex items-center gap-2.5 min-w-0 text-left">
+                        <Avatar src={member.avatarUrl} name={member.displayName} size="sm" />
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold truncate">{member.displayName}</div>
+                          <div className="text-xs ng-muted truncate">@{member.username}</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiRequest(`/api/lists/${activeListType}/${member.id}`, { method: 'DELETE' });
+                          setListMembers((prev) => prev.filter((m) => m.id !== member.id));
+                          setNotice(`Removed @${member.username}.`);
+                        }}
+                        className="px-3 py-1.5 rounded-xl border ng-border text-xs font-semibold min-h-[36px]"
+                      >
+                        Remove
                       </button>
                     </div>
                   ))
@@ -1157,138 +1290,447 @@ export function SettingsPage({ onNavigate }: SettingsPageProps) {
             </div>
           )}
 
-          {/* APP INFO, OWNER & VISION */}
-          {section === 'about' && (
-            <div className="space-y-6">
-              {/* App Identity Header */}
-              <div className="flex items-center gap-4">
-                <span className="w-14 h-14 rounded-2xl ng-ring-gradient flex items-center justify-center font-display text-2xl font-bold text-white shrink-0 shadow-sm">
-                  N
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-baseline gap-2.5 flex-wrap">
-                    <h2 className="font-display text-xl font-bold tracking-tight">Nanogram</h2>
-                    <span className="text-xs font-mono-num ng-muted">v1.0.0</span>
-                  </div>
-                  <p className="text-xs sm:text-sm ng-muted mt-0.5 leading-relaxed">
-                    A fast, modern social space built for sharing Chronicles, Insights, moments, and real-time conversations.
-                  </p>
-                </div>
-              </div>
-
-              {/* Owner Information */}
-              <div className="p-5 rounded-2xl border ng-border ng-surface-alt space-y-4">
-                <div className="text-xs font-semibold ng-muted">Owner & Builder</div>
-
-                <div className="flex items-center gap-3.5">
-                  <div className="w-12 h-12 rounded-full ng-ring-gradient flex items-center justify-center text-white font-display text-base font-bold shrink-0">
-                    AC
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-display text-base font-bold truncate">Arnold Chirchir</div>
-                    <div className="text-xs ng-muted">Founder & Owner of Nanogram</div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                  <div className="flex items-start gap-2.5">
-                    <GraduationCap className="w-4 h-4 ng-muted shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs font-semibold">Seretut Secondary School</div>
-                      <div className="text-[11px] ng-muted">Student</div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-start gap-2.5">
-                    <Code2 className="w-4 h-4 ng-muted shrink-0 mt-0.5" />
-                    <div>
-                      <div className="text-xs font-semibold">Software Engineer in Progress</div>
-                      <div className="text-[11px] ng-muted">Learning, building & shipping real apps</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* Vision */}
-              <div className="space-y-3">
-                <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
-                  <h3 className="font-display text-base font-bold">Our Vision</h3>
-                </div>
-                <p className="text-sm ng-muted leading-relaxed">
-                  To grow Nanogram into a welcoming, fast, and expressive social platform where friends, students, and creators connect genuinely—built step by step with clean design and reliable engineering.
-                </p>
-                <div className="divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
-                  {[
-                    {
-                      title: 'Authentic Connections',
-                      desc: 'Bring people closer through 24-hour Chronicles, short-form Insights, Nantag following, and direct messaging.',
-                    },
-                    {
-                      title: 'Built to Be Fast & Installable',
-                      desc: 'Deliver a smooth app experience on both phones and desktops with instant push notifications.',
-                    },
-                    {
-                      title: 'Crafted Through Continuous Learning',
-                      desc: 'Evolve Nanogram with new ideas, stronger security, and thoughtful improvements as a growing software engineer.',
-                    },
-                  ].map((item) => (
-                    <div key={item.title} className="py-3 space-y-0.5">
-                      <div className="font-semibold text-sm" style={{ color: 'var(--ng-text)' }}>
-                        {item.title}
+          {panel === 'blocked' && (
+            <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+              {blockedUsers.length === 0 ? (
+                <p className="p-6 text-center text-xs ng-muted">You have not blocked anyone.</p>
+              ) : (
+                blockedUsers.map((blocked) => (
+                  <div key={blocked.id} className="p-3.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Avatar src={blocked.avatarUrl} name={blocked.displayName} size="sm" />
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate">{blocked.displayName}</div>
+                        <div className="text-xs ng-muted truncate">@{blocked.username}</div>
                       </div>
-                      <p className="ng-muted leading-relaxed">{item.desc}</p>
                     </div>
-                  ))}
-                </div>
-              </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiRequest(`/api/users/${blocked.id}/block`, { method: 'DELETE' });
+                        setBlockedUsers((prev) => prev.filter((b) => b.id !== blocked.id));
+                        setNotice(`Unblocked @${blocked.username}.`);
+                      }}
+                      className="px-3 py-1.5 rounded-xl border ng-border text-xs font-semibold min-h-[36px]"
+                    >
+                      Unblock
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
 
-              {/* App Summary Metadata */}
-              <div className="pt-4 border-t ng-border divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
-                <div className="py-2.5 flex items-center justify-between gap-4">
-                  <span className="ng-muted">App name</span>
-                  <span className="font-semibold">Nanogram</span>
+          {(panel === 'messages-replies' || panel === 'tags-mentions' || panel === 'comments') && (
+            <div className="ng-surface border ng-border rounded-2xl p-4 space-y-3">
+              <p className="text-xs ng-muted">
+                {panel === 'messages-replies'
+                  ? 'Choose who can message you or reply to your Chronicles.'
+                  : panel === 'tags-mentions'
+                    ? 'Control who can tag or @mention you in posts and Echoes.'
+                    : 'Choose who can comment on your posts and Insights.'}
+              </p>
+              {(['everyone', 'nantaggers', 'off'] as const).map((opt) => {
+                const key = panel === 'messages-replies' ? 'messageReplies' : panel === 'tags-mentions' ? 'tagsMode' : 'commentsMode';
+                const current = preferences[key];
+                const label = opt === 'everyone' ? 'Everyone' : opt === 'nantaggers' ? 'People you Nantag' : 'No one';
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => void savePref({ [key]: opt })}
+                    className="w-full flex items-center justify-between p-3.5 rounded-xl border min-h-[48px]"
+                    style={{
+                      borderColor: current === opt ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                      backgroundColor: current === opt ? 'var(--ng-surface-alt)' : 'transparent',
+                    }}
+                  >
+                    <span className="text-sm font-medium">{label}</span>
+                    {current === opt && <Check className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {panel === 'crossposting' && (
+            <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+              <div>
+                <div className="text-sm font-semibold">Auto-share new posts to Echoes</div>
+                <div className="text-xs ng-muted">Keep your Echoes stream updated whenever you share moments.</div>
+              </div>
+              <ToggleSwitch checked={preferences.crosspostEchoes} label="Crosspost to Echoes" onToggle={() => void savePref({ crosspostEchoes: !preferences.crosspostEchoes })} />
+            </div>
+          )}
+
+          {panel === 'chronicle-settings' && (
+            <div className="divide-y ng-surface border ng-border rounded-2xl overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Save Chronicles to Archive</div>
+                  <div className="text-xs ng-muted">Keep expired Chronicles so you can turn them into Highlights.</div>
                 </div>
-                <div className="py-2.5 flex items-center justify-between gap-4">
-                  <span className="ng-muted">Owner</span>
-                  <span className="font-semibold">Arnold Chirchir</span>
+                <ToggleSwitch checked={preferences.saveChroniclesArchive} label="Save Chronicles to Archive" onToggle={() => void savePref({ saveChroniclesArchive: !preferences.saveChroniclesArchive })} />
+              </div>
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Allow location stickers</div>
+                  <div className="text-xs ng-muted">Show location tags when creating Chronicles or Notes.</div>
                 </div>
-                <div className="py-2.5 flex items-center justify-between gap-4">
-                  <span className="ng-muted">School</span>
-                  <span className="font-semibold">Seretut Secondary School</span>
-                </div>
-                <div className="py-2.5 flex items-center justify-between gap-4">
-                  <span className="ng-muted">Role</span>
-                  <span className="font-semibold">Software Engineer in Progress</span>
-                </div>
-                <div className="py-2.5 flex items-center justify-between gap-4">
-                  <span className="ng-muted">Version</span>
-                  <span className="font-mono-num font-semibold">1.0.0</span>
-                </div>
-                <div className="py-2.5 flex items-center justify-between gap-4">
-                  <span className="ng-muted">Core features</span>
-                  <span className="font-semibold text-right">
-                    Chronicles · Insights · Nantag · DMs · Push Alerts
-                  </span>
-                </div>
+                <ToggleSwitch checked={preferences.showLocationOnChronicles} label="Allow location stickers" onToggle={() => void savePref({ showLocationOnChronicles: !preferences.showLocationOnChronicles })} />
               </div>
             </div>
           )}
 
-          {/* Mobile Sign out footer */}
-          <div className="md:hidden pt-4 border-t ng-border">
-            <button
-              type="button"
-              onClick={() => signOut().then(() => onNavigate('/login'))}
-              className="w-full py-2.5 rounded-xl border ng-border text-sm font-semibold flex items-center justify-center gap-2"
-              style={{ color: 'var(--ng-danger)' }}
-            >
-              <LogOut className="w-4 h-4" />
-              Log out
-            </button>
-          </div>
+          {panel === 'sharing-reuse' && (
+            <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+              <div>
+                <div className="text-sm font-semibold">Allow reposts and sharing</div>
+                <div className="text-xs ng-muted">Let other members repost your public posts or send them in DMs.</div>
+              </div>
+              <ToggleSwitch checked={preferences.allowReuse} label="Allow reposts and sharing" onToggle={() => void savePref({ allowReuse: !preferences.allowReuse })} />
+            </div>
+          )}
+
+          {panel === 'limit-interactions' && (
+            <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+              <div>
+                <div className="text-sm font-semibold">Limit unwanted interactions</div>
+                <div className="text-xs ng-muted">Temporarily quiet comments and DMs from accounts that do not Nantag you.</div>
+              </div>
+              <ToggleSwitch checked={preferences.limitInteractions} label="Limit interactions" onToggle={() => void savePref({ limitInteractions: !preferences.limitInteractions })} />
+            </div>
+          )}
+
+          {panel === 'hidden-words' && (
+            <div className="space-y-4">
+              <p className="text-xs ng-muted">
+                Enter comma-separated words or phrases. Matching comments, posts, and Echoes will be automatically filtered from your view.
+              </p>
+              <textarea
+                rows={4}
+                maxLength={400}
+                value={hiddenWordsDraft}
+                onChange={(e) => setHiddenWordsDraft(e.target.value)}
+                placeholder="e.g. spam, scam, promo"
+                className="w-full p-3.5 rounded-2xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+              />
+              <button
+                type="button"
+                onClick={() => void savePref({ hiddenWords: hiddenWordsDraft }, 'Hidden Words filter updated.')}
+                className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary min-h-[44px]"
+              >
+                Save Hidden Words
+              </button>
+            </div>
+          )}
+
+          {panel === 'counts' && (
+            <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+              <div>
+                <div className="text-sm font-semibold">Hide like and share counts</div>
+                <div className="text-xs ng-muted">Focus on photos, videos, and conversations instead of numbers.</div>
+              </div>
+              <ToggleSwitch checked={preferences.hideLikeCounts} label="Hide like and share counts" onToggle={() => void savePref({ hideLikeCounts: !preferences.hideLikeCounts })} />
+            </div>
+          )}
+
+          {panel === 'content-prefs' && (
+            <div className="ng-surface border ng-border rounded-2xl p-5 space-y-3">
+              <div className="text-sm font-semibold">Feed preferences</div>
+              <p className="text-xs ng-muted">
+                Filter your Home feed by Photos, Videos, or Saved posts, and manage Hidden Words or Muted accounts anytime.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => openPanel('hidden-words')} className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]">Manage Hidden Words</button>
+                <button type="button" onClick={() => openPanel('list-muted')} className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]">Muted accounts</button>
+                <button type="button" onClick={() => openPanel('list-favorite')} className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[40px]">Favorites</button>
+              </div>
+            </div>
+          )}
+
+          {panel === 'accessibility' && (
+            <div className="divide-y ng-surface border ng-border rounded-2xl overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Reduce motion</div>
+                  <div className="text-xs ng-muted">Minimize transitions and floating animations across Nanogram.</div>
+                </div>
+                <ToggleSwitch checked={preferences.reducedMotion} label="Reduce motion" onToggle={() => void savePref({ reducedMotion: !preferences.reducedMotion })} />
+              </div>
+              <div className="p-4 flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">High-contrast captions</div>
+                  <div className="text-xs ng-muted">Increase contrast on media overlays and Chronicles text.</div>
+                </div>
+                <ToggleSwitch checked={preferences.highContrastCaptions} label="High-contrast captions" onToggle={() => void savePref({ highContrastCaptions: !preferences.highContrastCaptions })} />
+              </div>
+            </div>
+          )}
+
+          {panel === 'language' && (
+            <div className="ng-surface border ng-border rounded-2xl p-4 space-y-2">
+              {['English', 'Kiswahili', 'Français', 'Español', 'Deutsch', 'العربية'].map((lang) => (
+                <button
+                  key={lang}
+                  type="button"
+                  onClick={() => void savePref({ language: lang }, `Language preference set to ${lang}.`)}
+                  className="w-full flex items-center justify-between p-3.5 rounded-xl border min-h-[46px]"
+                  style={{
+                    borderColor: preferences.language === lang ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                    backgroundColor: preferences.language === lang ? 'var(--ng-surface-alt)' : 'transparent',
+                  }}
+                >
+                  <span className="text-sm font-medium">{lang}</span>
+                  {preferences.language === lang && <Check className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {panel === 'data-usage' && (
+            <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+              <div>
+                <div className="text-sm font-semibold">Data-Saver & offline mode</div>
+                <div className="text-xs ng-muted">Caches your feed locally so Nanogram opens even on low mobile data.</div>
+              </div>
+              <ToggleSwitch
+                checked={dataSaver}
+                label="Data-Saver mode"
+                onToggle={() => {
+                  const next = !dataSaver;
+                  setDataSaver(next);
+                  setDataSaverEnabled(next);
+                  setNotice(next ? 'Data-Saver mode enabled.' : 'Data-Saver mode turned off.');
+                }}
+              />
+            </div>
+          )}
+
+          {panel === 'archiving' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+                <div>
+                  <div className="text-sm font-semibold">Save Chronicles to Archive</div>
+                  <div className="text-xs ng-muted">Automatically archive Chronicles after 24 hours.</div>
+                </div>
+                <ToggleSwitch checked={preferences.saveChroniclesArchive} label="Save Chronicles to Archive" onToggle={() => void savePref({ saveChroniclesArchive: !preferences.saveChroniclesArchive })} />
+              </div>
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                <div className="text-sm font-semibold">Download your Nanogram data</div>
+                <p className="text-xs ng-muted">Export a permanent JSON copy of your profile, posts, Insights, saved items, and settings.</p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDownloadBackup()}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary min-h-[42px]"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{busy ? 'Preparing...' : 'Download JSON backup'}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {panel === 'device-perms' && (
+            <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+              {[
+                { label: 'Notifications', status: pushStatus.permission },
+                { label: 'Camera & Photos', status: 'Prompt on upload' },
+                { label: 'Microphone (Voice Notes)', status: 'Prompt on record' },
+                { label: 'Location (Notes stickers)', status: preferences.showLocationOnChronicles ? 'Allowed' : 'Off' },
+              ].map((perm) => (
+                <div key={perm.label} className="p-4 flex items-center justify-between gap-3">
+                  <span className="text-sm font-medium">{perm.label}</span>
+                  <span className="text-xs ng-muted capitalize">{perm.status}</span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {panel === 'cloud' && (
+            <div className="space-y-4">
+              <CloudVaultPanel />
+              <PWAInstallButton />
+            </div>
+          )}
+
+          {panel === 'supervision' && (
+            <div className="ng-surface border ng-border rounded-2xl p-4 space-y-4">
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <div className="text-sm font-semibold">Teen Account protections</div>
+                  <div className="text-xs ng-muted">Applies stricter privacy, Hidden Words, and break reminders.</div>
+                </div>
+                <ToggleSwitch
+                  checked={preferences.teenSupervision}
+                  label="Teen Account protections"
+                  onToggle={() =>
+                    void savePref({
+                      teenSupervision: !preferences.teenSupervision,
+                      breakReminderEnabled: !preferences.teenSupervision ? true : preferences.breakReminderEnabled,
+                    })
+                  }
+                />
+              </div>
+              <p className="text-xs ng-muted">
+                Pair this with a Private profile and Daily limit inside Time management for safer browsing.
+              </p>
+            </div>
+          )}
+
+          {panel === 'profile-type' && (
+            <div className="space-y-3">
+              {(
+                [
+                  { id: 'personal', title: 'Personal', desc: 'Everyday account for sharing with friends and Nantaggers.' },
+                  { id: 'creator', title: 'Creator', desc: 'Unlock dashboard summaries for Insights, posts, and Echoes.' },
+                  { id: 'business', title: 'Business', desc: 'Showcase your brand, school club, or project on Nanogram.' },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => void savePref({ profileType: item.id }, `Switched to ${item.title} profile.`)}
+                  className="w-full p-4 rounded-2xl border text-left flex items-center justify-between gap-3"
+                  style={{
+                    borderColor: preferences.profileType === item.id ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                    backgroundColor: preferences.profileType === item.id ? 'var(--ng-surface-alt)' : 'var(--ng-surface)',
+                  }}
+                >
+                  <div>
+                    <div className="text-sm font-semibold">{item.title}</div>
+                    <div className="text-xs ng-muted mt-0.5">{item.desc}</div>
+                  </div>
+                  {preferences.profileType === item.id && <Check className="w-4 h-4 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {(panel === 'plus' || panel === 'nano-one' || panel === 'orders') && (
+            <div className="ng-surface border ng-border rounded-2xl p-6 text-center space-y-2.5">
+              {panel === 'plus' ? <Gem className="w-9 h-9 mx-auto" style={{ color: 'var(--ng-brand-blue)' }} /> : panel === 'nano-one' ? <ShieldCheck className="w-9 h-9 mx-auto" style={{ color: 'var(--ng-brand-blue)' }} /> : <Package className="w-9 h-9 mx-auto ng-muted" />}
+              <h2 className="font-display text-lg font-bold">{panelTitles[panel]}</h2>
+              <p className="text-xs ng-muted max-w-sm mx-auto leading-relaxed">
+                {panel === 'plus'
+                  ? 'Every Nanogram member currently gets Chronicles, Highlights, Insights, Echoes, Nano AI, and Cloud Sync free during our early release.'
+                  : panel === 'nano-one'
+                    ? 'Nano One connects Nanogram, Echoes, and Nano Cut under a single unified Nano Account.'
+                    : 'You have no active orders, payments, or fundraisers right now.'}
+              </p>
+            </div>
+          )}
+
+          {(panel === 'help' || panel === 'privacy-center') && (
+            <div className="ng-surface border ng-border rounded-2xl p-5 space-y-3">
+              <div className="flex items-center gap-2">
+                {panel === 'help' ? <HelpCircle className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} /> : <EyeOff className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} />}
+                <h2 className="font-display text-base font-bold">{panelTitles[panel]}</h2>
+              </div>
+              <p className="text-xs ng-muted leading-relaxed">
+                {panel === 'help'
+                  ? 'Need quick help with Nanogram? Ask Nano AI (@nano_ai) anytime in direct messages or explore Privacy and Security controls in Settings.'
+                  : 'Your private email address, phone number, password hash, and blocked list remain private. You control who follows you, who can message you, and which words are hidden.'}
+              </p>
+              <button
+                type="button"
+                onClick={() => onNavigate('/ai')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px]"
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>Chat with Nano AI</span>
+              </button>
+            </div>
+          )}
+
+          {panel === 'profile-status' && (
+            <div className="ng-surface border ng-border rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-semibold">Account standing</span>
+                <span className="text-xs font-semibold" style={{ color: 'var(--ng-ok)' }}>
+                  {summary?.standing.status || 'In good standing'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="ng-muted">Role</span>
+                <span className="capitalize font-medium">{summary?.standing.role || user.role || 'user'}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs">
+                <span className="ng-muted">Verified badge</span>
+                <span className="font-medium">{summary?.standing.hasBadge || user.hasBadge ? 'Active' : 'Standard'}</span>
+              </div>
+            </div>
+          )}
+
+          {panel === 'more-nanogram' && (
+            <div className="space-y-3">
+              <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
+                <SettingsRow icon={AtSign} label="Echoes" subtitle="Short text conversations across Nanogram" onClick={() => onNavigate('/echoes')} />
+                <SettingsRow icon={Film} label="Nano Cut" subtitle="Edit Chronicles and publish Insights" onClick={() => (onOpenCreate ? onOpenCreate('chronicle') : onNavigate('/insights'))} />
+                <SettingsRow icon={Sparkles} label="Nano AI (@nano_ai)" subtitle="Self-aware assistant built right into DMs" onClick={() => onNavigate('/ai')} />
+              </div>
+            </div>
+          )}
+
+          {panel === 'about' && (
+            <div className="space-y-5">
+              <div className="flex items-center gap-4">
+                <span className="w-14 h-14 rounded-2xl ng-ring-gradient flex items-center justify-center font-display text-2xl font-bold text-white shrink-0">
+                  N
+                </span>
+                <div>
+                  <div className="flex items-baseline gap-2">
+                    <h2 className="font-display text-xl font-bold">Nanogram</h2>
+                    <span className="text-xs font-mono-num ng-muted">v1.1.0</span>
+                  </div>
+                  <p className="text-xs ng-muted mt-0.5">
+                    Chronicles, Highlights, Insights, Echoes, Reposts, Nantag, DMs, and Nano AI.
+                  </p>
+                </div>
+              </div>
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                <div className="text-xs font-semibold ng-muted">Owner & Builder</div>
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-full ng-ring-gradient flex items-center justify-center text-white font-display font-bold text-sm">
+                    AC
+                  </div>
+                  <div>
+                    <div className="font-display font-bold">Arnold Chirchir</div>
+                    <div className="text-xs ng-muted">Founder & Owner of Nanogram</div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-1">
+                  <div className="flex items-start gap-2">
+                    <GraduationCap className="w-4 h-4 ng-muted shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">Seretut Secondary School</div>
+                      <div className="ng-muted">Student</div>
+                    </div>
+                  </div>
+                  <div className="flex items-start gap-2">
+                    <Code2 className="w-4 h-4 ng-muted shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold">Software Engineer in Progress</div>
+                      <div className="ng-muted">Building Nanogram step by step</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
+      )}
+
+      <AddAccountModal
+        open={addAccountOpen}
+        onClose={() => setAddAccountOpen(false)}
+        onSuccess={(res) => {
+          if (res.switched && res.user) {
+            onNavigate(`/profile/${encodeURIComponent(res.user.username)}`);
+          }
+        }}
+      />
     </div>
   );
 }

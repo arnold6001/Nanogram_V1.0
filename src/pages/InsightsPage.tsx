@@ -1,18 +1,26 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Bookmark, Clapperboard, Heart, MessageSquare, MoreHorizontal, RefreshCw, Send, Volume2, VolumeX, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Bookmark,
+  Clapperboard,
+  Heart,
+  MessageSquare,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  Repeat2,
+  Send,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
-import { useFirebase } from '../context/FirebaseContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
-import {
-  deleteCloudBookmark,
-  deleteSyncedPostFromFirestore,
-  saveCloudBookmark,
-  updateSyncedPostInFirestore,
-} from '../lib/firebase';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { CommentItem, PostItem } from '../types';
 
@@ -24,9 +32,11 @@ interface InsightsPageProps {
 
 export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsPageProps) {
   const { user } = useAuth();
-  const { firebaseUser, autoSync, refreshCounts } = useFirebase();
-  const canMirrorToCloud = Boolean(firebaseUser?.emailVerified && user && autoSync);
+  const { preferences } = usePreferences();
   const [insights, setInsights] = useState<PostItem[]>([]);
+  const [feedTab, setFeedTab] = useState<'all' | 'friends'>('all');
+  const [sortMode, setSortMode] = useState<'latest' | 'liked' | 'discussed'>('latest');
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [sharePost, setSharePost] = useState<PostItem | null>(null);
@@ -37,6 +47,49 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [editingInsight, setEditingInsight] = useState<PostItem | null>(null);
   const [editCaptionDraft, setEditCaptionDraft] = useState('');
+
+  const friendAvatars = useMemo(() => {
+    const seen = new Set<number>();
+    const list: Array<{ id: number; avatarUrl: string; displayName: string }> = [];
+    for (const item of insights) {
+      if (item.author.isNantagged && !seen.has(item.author.id)) {
+        seen.add(item.author.id);
+        list.push({
+          id: item.author.id,
+          avatarUrl: item.author.avatarUrl,
+          displayName: item.author.displayName,
+        });
+      }
+      if (list.length >= 3) break;
+    }
+    return list;
+  }, [insights]);
+
+  const visibleInsights = useMemo(() => {
+    let list = feedTab === 'friends' ? insights.filter((i) => i.author.isNantagged || i.author.id === user?.id) : [...insights];
+    if (sortMode === 'liked') {
+      list = [...list].sort((a, b) => b.likesCount - a.likesCount);
+    } else if (sortMode === 'discussed') {
+      list = [...list].sort((a, b) => b.commentsCount - a.commentsCount);
+    }
+    return list;
+  }, [insights, feedTab, sortMode, user?.id]);
+
+  const handleRepost = async (item: PostItem) => {
+    try {
+      const res = await apiRequest<{ isReposted: boolean; repostsCount: number }>(
+        `/api/posts/${item.id}/repost`,
+        { method: 'POST' }
+      );
+      setInsights((prev) =>
+        prev.map((i) =>
+          i.id === item.id ? { ...i, isReposted: res.isReposted, repostsCount: res.repostsCount } : i
+        )
+      );
+    } catch {
+      // ignore transient error
+    }
+  };
 
   const loadInsights = useCallback(async (isManual = false) => {
     if (isManual) setRefreshing(true);
@@ -67,9 +120,6 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           i.id === item.id ? { ...i, isLiked: res.isLiked, likesCount: res.likesCount } : i
         )
       );
-      if (item.author.id === user?.id && canMirrorToCloud) {
-        void updateSyncedPostInFirestore(item.id, { likesCount: res.likesCount }).catch(() => {});
-      }
     } catch {
       // ignore
     }
@@ -101,16 +151,8 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
         body: { saved: !item.isSaved },
       });
       setInsights((prev) => prev.map((post) => post.id === item.id ? { ...post, isSaved: res.isSaved } : post));
-      if (firebaseUser?.emailVerified && user) {
-        if (res.isSaved) {
-          void saveCloudBookmark(user, item, 'Saved')
-            .then(() => refreshCounts())
-            .catch(() => {});
-        } else {
-          void deleteCloudBookmark(item.id)
-            .then(() => refreshCounts())
-            .catch(() => {});
-        }
+      if (!res.isSaved) {
+        void apiRequest(`/api/saved-collections/${item.id}`, { method: 'DELETE' }).catch(() => {});
       }
     } catch {
       return;
@@ -133,9 +175,6 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
       setInsights((prev) =>
         prev.map((post) => (post.id === editingInsight.id ? { ...post, caption: res.caption } : post))
       );
-      if (editingInsight.author.id === user?.id && canMirrorToCloud) {
-        void updateSyncedPostInFirestore(editingInsight.id, { caption: res.caption }).catch(() => {});
-      }
       setEditingInsight(null);
     } catch {
       return;
@@ -150,11 +189,6 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     setConfirmDeleteId(null);
     try {
       await apiRequest(`/api/posts/${item.id}`, { method: 'DELETE' });
-      if (item.author.id === user?.id && canMirrorToCloud) {
-        void deleteSyncedPostFromFirestore(item.id)
-          .then(() => refreshCounts())
-          .catch(() => {});
-      }
       setInsights((prev) => prev.filter((post) => post.id !== item.id));
     } catch {
       return;
@@ -222,8 +256,110 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   }
 
   return (
-    <div className="h-[calc(100vh-110px)] lg:h-screen overflow-y-auto snap-y snap-mandatory no-scrollbar flex flex-col items-center py-0 lg:py-6 gap-0 lg:gap-6">
-      {insights.map((item) => (
+    <div className="relative h-[calc(100vh-110px)] lg:h-screen flex flex-col">
+      {/* Top Overlay Navigation Bar: + Create | Insights | Friends | Filter */}
+      <div className="absolute top-0 inset-x-0 z-20 px-4 py-3 flex items-center justify-between bg-gradient-to-b from-black/75 via-black/35 to-transparent text-white pointer-events-none">
+        <button
+          type="button"
+          onClick={() => onOpenCreate('insight')}
+          aria-label="Create Insight"
+          className="pointer-events-auto w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/15 shrink-0"
+        >
+          <Plus className="w-6 h-6" strokeWidth={2.2} />
+        </button>
+
+        <div className="pointer-events-auto flex items-center gap-5">
+          <button
+            type="button"
+            onClick={() => setFeedTab('all')}
+            className={`text-lg font-display font-bold tracking-tight transition-opacity ${
+              feedTab === 'all' ? 'opacity-100' : 'opacity-55 hover:opacity-80'
+            }`}
+          >
+            Insights
+          </button>
+          <button
+            type="button"
+            onClick={() => setFeedTab('friends')}
+            className={`text-lg font-display font-bold tracking-tight inline-flex items-center gap-1.5 transition-opacity ${
+              feedTab === 'friends' ? 'opacity-100' : 'opacity-55 hover:opacity-80'
+            }`}
+          >
+            <span>Friends</span>
+            {friendAvatars.length > 0 && (
+              <span className="flex -space-x-2">
+                {friendAvatars.map((f) => (
+                  <span key={f.id} className="w-5 h-5 rounded-full ring-1 ring-black overflow-hidden inline-flex">
+                    <Avatar src={f.avatarUrl} name={f.displayName} size="xs" />
+                  </span>
+                ))}
+              </span>
+            )}
+          </button>
+        </div>
+
+        <div className="pointer-events-auto relative flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void loadInsights(true)}
+            disabled={refreshing}
+            aria-label="Refresh Insights"
+            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/15 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setSortMenuOpen((v) => !v)}
+            aria-label="Sort Insights"
+            className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-white/15"
+          >
+            <SlidersHorizontal className="w-5 h-5" />
+          </button>
+          {sortMenuOpen && (
+            <div className="absolute right-0 top-11 w-44 rounded-2xl bg-zinc-900 border border-white/15 p-1.5 shadow-2xl space-y-0.5">
+              {[
+                { id: 'latest' as const, label: 'Latest first' },
+                { id: 'liked' as const, label: 'Most liked' },
+                { id: 'discussed' as const, label: 'Most discussed' },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setSortMode(opt.id);
+                    setSortMenuOpen(false);
+                  }}
+                  className={`w-full text-left px-3 py-2 rounded-xl text-xs font-semibold ${
+                    sortMode === opt.id ? 'bg-[#4f6df5] text-white' : 'text-white/80 hover:bg-white/10'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {visibleInsights.length === 0 ? (
+        <div className="flex-1 flex items-center justify-center p-6">
+          <div className="ng-surface border ng-border rounded-3xl p-8 text-center space-y-3 max-w-xs">
+            <Clapperboard className="w-8 h-8 mx-auto ng-muted" />
+            <p className="text-sm font-semibold">No Friends Insights yet</p>
+            <p className="text-xs ng-muted">Nantag more members to see their clips here.</p>
+            <button
+              type="button"
+              onClick={() => setFeedTab('all')}
+              className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[38px]"
+            >
+              Show all Insights
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="h-full overflow-y-auto snap-y snap-mandatory no-scrollbar flex flex-col items-center py-0 lg:py-6 gap-0 lg:gap-6">
+      {visibleInsights.map((item) => (
         <section
           key={item.id}
           className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-zinc-950 border-0 lg:border ng-border"
@@ -239,25 +375,15 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
             controls={item.mediaKind === 'video'}
           />
 
-          <button
-            type="button"
-            onClick={() => void loadInsights(true)}
-            disabled={refreshing}
-            aria-label="Refresh Insights"
-            className="absolute top-4 left-4 z-10 min-w-[44px] min-h-[44px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm disabled:opacity-60"
-          >
-            <RefreshCw className={`w-5 h-5 ${refreshing ? 'animate-spin' : ''}`} />
-          </button>
-
           {item.mediaKind === 'video' && (
             <button
               type="button"
               onClick={() => setSoundEnabledId((current) => current === item.id ? null : item.id)}
               aria-label={soundEnabledId === item.id ? 'Mute Insight' : 'Unmute Insight'}
               aria-pressed={soundEnabledId === item.id}
-              className="absolute top-4 right-4 z-10 min-w-[44px] min-h-[44px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm"
+              className="absolute top-16 right-4 z-10 min-w-[40px] min-h-[40px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm"
             >
-              {soundEnabledId === item.id ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+              {soundEnabledId === item.id ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
             </button>
           )}
 
@@ -323,7 +449,9 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                 fill={item.isLiked ? '#ff453a' : 'none'}
                 stroke={item.isLiked ? '#ff453a' : 'currentColor'}
               />
-              <span className="text-xs font-mono-num">{formatCount(item.likesCount)}</span>
+              {!preferences.hideLikeCounts && (
+                <span className="text-xs font-mono-num">{formatCount(item.likesCount)}</span>
+              )}
             </button>
 
             <button
@@ -334,6 +462,17 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
             >
               <MessageSquare className="w-7 h-7 drop-shadow" />
               <span className="text-xs font-mono-num">{formatCount(item.commentsCount)}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleRepost(item)}
+              className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center"
+              aria-label={item.isReposted ? 'Undo Repost' : 'Repost Insight'}
+              style={{ color: item.isReposted ? '#22c55e' : '#ffffff' }}
+            >
+              <Repeat2 className="w-7 h-7 drop-shadow" />
+              <span className="text-xs font-mono-num">{formatCount(item.repostsCount || 0)}</span>
             </button>
 
             <button
@@ -362,6 +501,8 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           </div>
         </section>
       ))}
+        </div>
+      )}
 
       {sharePost && (
         <ShareModal
@@ -370,6 +511,11 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           onShared={(newCount) =>
             setInsights((prev) =>
               prev.map((i) => (i.id === sharePost.id ? { ...i, sharesCount: newCount } : i))
+            )
+          }
+          onReposted={(isReposted, repostsCount) =>
+            setInsights((prev) =>
+              prev.map((i) => (i.id === sharePost.id ? { ...i, isReposted, repostsCount } : i))
             )
           }
         />

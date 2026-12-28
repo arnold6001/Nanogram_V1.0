@@ -1,24 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  BadgeCheck,
+  ArrowLeft,
   Bell,
   BellOff,
   BellRing,
   Check,
   CheckCheck,
   ChevronDown,
-  ChevronUp,
   Clock,
   Heart,
   MessageCircle,
   Moon,
   Search,
-  Send,
   Settings2,
-  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
-  Trash2,
-  UserPlus,
   Volume2,
   VolumeX,
   X,
@@ -42,20 +38,16 @@ interface NotificationsPageProps {
   onUnreadChange: (count: number) => void;
 }
 
-type FilterTab = 'all' | 'unread' | 'messages' | 'activity' | 'silent';
+type FilterTab = 'all' | 'unread' | 'nantags' | 'likes' | 'messages' | 'silent';
 
-interface NotificationGroup {
-  key: string;
-  actor: NotificationItem['actor'];
-  primaryType: NotificationItem['type'];
-  title: string;
-  items: NotificationItem[];
-  unreadCount: number;
-  latestAt: number;
-  isMuted: boolean;
-  isSilent: boolean;
-  canReply: boolean;
-  canMute: boolean;
+interface SuggestedPerson {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge: boolean;
+  mutualsCount: number;
+  mutualAvatars: Array<{ avatarUrl: string; displayName: string }>;
 }
 
 interface NotificationsResponse {
@@ -67,25 +59,46 @@ interface NotificationsResponse {
   snoozedUntil?: number;
 }
 
-function getTypeMeta(type: NotificationItem['type']) {
-  switch (type) {
-    case 'message':
-      return { Icon: MessageCircle, color: '#22c55e', badgeBg: '#16a34a', label: 'Message' };
-    case 'like':
-      return { Icon: Heart, color: '#ff3040', badgeBg: '#ec4899', label: 'Like' };
-    case 'comment':
-      return { Icon: MessageCircle, color: '#a855f7', badgeBg: '#9333ea', label: 'Comment' };
-    case 'nantag':
-      return { Icon: UserPlus, color: '#3b82f6', badgeBg: '#2563eb', label: 'Nantag' };
-    case 'share':
-      return { Icon: Send, color: '#10b981', badgeBg: '#059669', label: 'Share' };
-    case 'badge':
-      return { Icon: BadgeCheck, color: '#0095f6', badgeBg: '#0284c7', label: 'Badge' };
-    case 'admin':
-      return { Icon: ShieldCheck, color: '#f59e0b', badgeBg: '#d97706', label: 'Admin' };
-    default:
-      return { Icon: Bell, color: '#ec4899', badgeBg: '#db2777', label: 'Update' };
+interface SuggestionsResponse {
+  notFollowingBack: SuggestedPerson[];
+  suggestions: SuggestedPerson[];
+}
+
+const DISMISSED_KEY = 'ng_dismissed_notif_suggestions';
+
+function loadDismissedIds(): number[] {
+  try {
+    const raw = localStorage.getItem(DISMISSED_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'number') : [];
+  } catch {
+    return [];
   }
+}
+
+function saveDismissedIds(ids: number[]): void {
+  try {
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(ids.slice(0, 100)));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getBucket(ts: number): 'today' | 'yesterday' | 'week' | 'earlier' {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
+  const sevenDaysAgo = startOfToday - 6 * 24 * 60 * 60 * 1000;
+  if (ts >= startOfToday) return 'today';
+  if (ts >= startOfYesterday) return 'yesterday';
+  if (ts >= sevenDaysAgo) return 'week';
+  return 'earlier';
+}
+
+function formatCompactTime(ts: number): string {
+  const diff = Date.now() - ts;
+  if (diff < 60_000) return 'now';
+  return formatRelativeTime(ts);
 }
 
 function formatSnoozeLabel(snoozedUntil: number): string {
@@ -98,17 +111,28 @@ function formatSnoozeLabel(snoozedUntil: number): string {
   return `${diffMin}m`;
 }
 
-function formatTimeShort(ts: number): string {
-  const diff = Date.now() - ts;
-  if (diff < 60_000) return 'now';
-  return formatRelativeTime(ts);
-}
-
-function getSystemAvatarColor(key: string, type: NotificationItem['type']): string {
-  if (type === 'admin') return '#f59e0b';
-  if (type === 'badge') return '#0095f6';
-  if (key.includes('system')) return '#ff2e93';
-  return '#ff2e93';
+function getActionCopy(item: NotificationItem): string {
+  switch (item.type) {
+    case 'nantag':
+      return item.body?.toLowerCase().includes('request')
+        ? item.body
+        : 'started nantagging you.';
+    case 'like':
+      if (item.body?.toLowerCase().includes('chronicle')) return 'liked your chronicle.';
+      return 'liked your post.';
+    case 'comment':
+      return item.body ? `commented: ${item.body}` : 'commented on your post.';
+    case 'share':
+      return item.body || 'shared a post with you.';
+    case 'message':
+      return item.body ? `sent a message: ${item.body}` : 'sent you a message.';
+    case 'badge':
+      return item.body || 'updated your verification badge.';
+    case 'admin':
+      return item.body || item.title || 'sent an update.';
+    default:
+      return item.body || item.title || 'shared an update.';
+  }
 }
 
 export function NotificationsPage({
@@ -119,23 +143,17 @@ export function NotificationsPage({
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [mutedActorIds, setMutedActorIds] = useState<number[]>([]);
   const [snoozedUntil, setSnoozedUntil] = useState(0);
+  const [notFollowingBack, setNotFollowingBack] = useState<SuggestedPerson[]>([]);
+  const [suggestions, setSuggestions] = useState<SuggestedPerson[]>([]);
+  const [dismissedIds, setDismissedIds] = useState<number[]>(() => loadDismissedIds());
+  const [followingMap, setFollowingMap] = useState<Record<number, boolean>>({});
+  const [busyFollowIds, setBusyFollowIds] = useState<Record<number, boolean>>({});
+
   const [filter, setFilter] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [showAllOlder, setShowAllOlder] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
-  const initializedExpandRef = useRef(false);
-  const [silentTrayOpen, setSilentTrayOpen] = useState(false);
-
-  const [replyOpenKey, setReplyOpenKey] = useState<string | null>(null);
-  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
-  const [replySendingKey, setReplySendingKey] = useState<string | null>(null);
-  const [replySentKey, setReplySentKey] = useState<string | null>(null);
-
-  const [snoozeMenuOpen, setSnoozeMenuOpen] = useState(false);
-  const [snoozeBusy, setSnoozeBusy] = useState(false);
-  const [testBusy, setTestBusy] = useState(false);
 
   const [pushStatus, setPushStatus] = useState<PushClientStatus>({
     supported: true,
@@ -143,6 +161,8 @@ export function NotificationsPage({
     subscribed: false,
   });
   const [pushBusy, setPushBusy] = useState(false);
+  const [snoozeBusy, setSnoozeBusy] = useState(false);
+  const [testBusy, setTestBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -151,153 +171,115 @@ export function NotificationsPage({
     setError('');
     window.setTimeout(() => {
       setNotice((curr) => (curr === msg ? '' : curr));
-    }, 3500);
+    }, 3200);
   }, []);
 
-  const loadNotifications = useCallback(
-    async (silent = false) => {
-      if (!silent) setRefreshing(true);
-      try {
-        const res = await apiRequest<NotificationsResponse>('/api/notifications');
-        setItems(res.notifications);
-        setMutedActorIds(res.mutedActorIds ?? []);
-        setSnoozedUntil(res.snoozedUntil ?? 0);
-        onUnreadChange(res.unreadCount);
-      } catch {
-        // ignore transient poll failures
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+  const loadAll = useCallback(async () => {
+    try {
+      const [notifRes, sugRes] = await Promise.all([
+        apiRequest<NotificationsResponse>('/api/notifications'),
+        apiRequest<SuggestionsResponse>('/api/notifications/suggestions').catch(() => ({
+          notFollowingBack: [],
+          suggestions: [],
+        })),
+      ]);
+      setItems(notifRes.notifications);
+      setMutedActorIds(notifRes.mutedActorIds ?? []);
+      setSnoozedUntil(notifRes.snoozedUntil ?? 0);
+      setNotFollowingBack(sugRes.notFollowingBack ?? []);
+      setSuggestions(sugRes.suggestions ?? []);
+      onUnreadChange(notifRes.unreadCount);
+
+      const initialFollows: Record<number, boolean> = {};
+      for (const n of notifRes.notifications) {
+        if (n.actor && typeof n.actor.isNantagged === 'boolean') {
+          initialFollows[n.actor.id] = n.actor.isNantagged;
+        }
       }
-    },
-    [onUnreadChange]
-  );
+      setFollowingMap((prev) => ({ ...initialFollows, ...prev }));
+    } catch {
+      // keep existing state on transient error
+    } finally {
+      setLoading(false);
+    }
+  }, [onUnreadChange]);
 
   useEffect(() => {
-    void loadNotifications();
+    void loadAll();
     void getPushStatus().then(setPushStatus);
-  }, [loadNotifications]);
-
-  // Quiet 20-second refresh, paused while typing an inline reply
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (document.hidden || replyOpenKey !== null) return;
-      void loadNotifications(true);
-    }, 20_000);
-    return () => window.clearInterval(timer);
-  }, [loadNotifications, replyOpenKey]);
+  }, [loadAll]);
 
   const mutedSet = useMemo(() => new Set(mutedActorIds), [mutedActorIds]);
-
-  const allGroups = useMemo<NotificationGroup[]>(() => {
-    const map = new Map<string, NotificationGroup>();
-
-    for (const item of items) {
-      const hasActor = Boolean(item.actor?.id);
-      const key = hasActor ? `actor:${item.actor!.id}` : `channel:${item.type}`;
-      const existing = map.get(key);
-
-      if (!existing) {
-        const isMuted = hasActor ? mutedSet.has(item.actor!.id) : false;
-        const isQuietSystem = !hasActor && item.type === 'system' && Boolean(item.readAt);
-        map.set(key, {
-          key,
-          actor: item.actor,
-          primaryType: item.type,
-          title: item.actor ? item.actor.displayName : item.title || 'Nanogram',
-          items: [item],
-          unreadCount: item.readAt ? 0 : 1,
-          latestAt: item.createdAt,
-          isMuted,
-          isSilent: isMuted || isQuietSystem,
-          canReply: hasActor,
-          canMute: hasActor,
-        });
-      } else {
-        existing.items.push(item);
-        if (!item.readAt) existing.unreadCount += 1;
-        if (item.createdAt > existing.latestAt) {
-          existing.latestAt = item.createdAt;
-          existing.primaryType = item.type;
-          if (!existing.actor) existing.title = item.title || existing.title;
-        }
-        // If any system item is unread, keep it out of Silent tray
-        if (!existing.actor && existing.primaryType === 'system' && existing.unreadCount > 0) {
-          existing.isSilent = false;
-        }
-      }
-    }
-
-    return Array.from(map.values()).sort((a, b) => b.latestAt - a.latestAt);
-  }, [items, mutedSet]);
-
-  // Expand the first active unread group (or newest active group) once on initial load
-  useEffect(() => {
-    if (initializedExpandRef.current || allGroups.length === 0) return;
-    initializedExpandRef.current = true;
-    const active = allGroups.filter((g) => !g.isSilent);
-    const first = active.find((g) => g.unreadCount > 0) || active[0] || allGroups[0];
-    if (first) {
-      setExpandedKeys({ [first.key]: true });
-    }
-  }, [allGroups]);
-
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-
-  const matchesSearch = useCallback(
-    (group: NotificationGroup) => {
-      if (!normalizedQuery) return true;
-      if (group.title.toLowerCase().includes(normalizedQuery)) return true;
-      if (group.actor?.username.toLowerCase().includes(normalizedQuery)) return true;
-      return group.items.some(
-        (n) =>
-          n.title.toLowerCase().includes(normalizedQuery) ||
-          (n.body && n.body.toLowerCase().includes(normalizedQuery))
-      );
-    },
-    [normalizedQuery]
-  );
-
-  const filteredGroups = useMemo(() => {
-    return allGroups.filter((group) => {
-      if (!matchesSearch(group)) return false;
-      switch (filter) {
-        case 'unread':
-          return group.unreadCount > 0;
-        case 'messages':
-          return group.items.some((i) => i.type === 'message' || i.type === 'share');
-        case 'activity':
-          return group.items.some((i) => i.type !== 'message');
-        case 'silent':
-          return group.isSilent;
-        default:
-          return true;
-      }
-    });
-  }, [allGroups, filter, matchesSearch]);
-
-  const activeGroups = useMemo(
-    () => (filter === 'silent' ? [] : filteredGroups.filter((g) => !g.isSilent)),
-    [filteredGroups, filter]
-  );
-
-  const silentGroups = useMemo(
-    () =>
-      filter === 'silent'
-        ? filteredGroups
-        : allGroups.filter((g) => g.isSilent && matchesSearch(g)),
-    [allGroups, filter, filteredGroups, matchesSearch]
-  );
-
   const unreadCount = useMemo(() => items.filter((i) => !i.readAt).length, [items]);
-  const silentUnreadCount = useMemo(
-    () => silentGroups.reduce((sum, g) => sum + g.unreadCount, 0),
-    [silentGroups]
-  );
   const isSnoozed = snoozedUntil > Date.now();
 
-  const toggleExpand = (key: string) => {
-    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  const filteredItems = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return items.filter((n) => {
+      const isSilent = n.actor ? mutedSet.has(n.actor.id) : false;
+      if (filter === 'silent' && !isSilent) return false;
+      if (filter !== 'silent' && filter !== 'all' && isSilent) return false;
+      if (filter === 'unread' && n.readAt) return false;
+      if (filter === 'nantags' && n.type !== 'nantag') return false;
+      if (filter === 'likes' && n.type !== 'like' && n.type !== 'comment') return false;
+      if (filter === 'messages' && n.type !== 'message' && n.type !== 'share') return false;
+      if (!q) return true;
+      return (
+        (n.actor?.username || '').toLowerCase().includes(q) ||
+        (n.actor?.displayName || '').toLowerCase().includes(q) ||
+        (n.body || '').toLowerCase().includes(q) ||
+        (n.title || '').toLowerCase().includes(q)
+      );
+    });
+  }, [items, filter, mutedSet, searchQuery]);
+
+  const grouped = useMemo(() => {
+    const buckets: Record<'today' | 'yesterday' | 'week' | 'earlier', NotificationItem[]> = {
+      today: [],
+      yesterday: [],
+      week: [],
+      earlier: [],
+    };
+    for (const n of filteredItems) {
+      buckets[getBucket(n.createdAt)].push(n);
+    }
+    return buckets;
+  }, [filteredItems]);
+
+  const visibleNotBack = useMemo(
+    () => notFollowingBack.filter((p) => !dismissedIds.includes(p.id) && !followingMap[p.id]),
+    [notFollowingBack, dismissedIds, followingMap]
+  );
+
+  const visibleSuggestions = useMemo(
+    () => suggestions.filter((p) => !dismissedIds.includes(p.id) && !followingMap[p.id]),
+    [suggestions, dismissedIds, followingMap]
+  );
+
+  const handleToggleNantag = async (targetId: number, displayName: string) => {
+    if (busyFollowIds[targetId]) return;
+    setBusyFollowIds((prev) => ({ ...prev, [targetId]: true }));
+    try {
+      const res = await apiRequest<{ isNantagged: boolean }>(`/api/nantag/${targetId}`, {
+        method: 'POST',
+      });
+      setFollowingMap((prev) => ({ ...prev, [targetId]: res.isNantagged }));
+      if (res.isNantagged) {
+        showNotice(`You nantagged ${displayName}.`);
+      }
+    } catch {
+      setError('Could not update nantag status.');
+    } finally {
+      setBusyFollowIds((prev) => ({ ...prev, [targetId]: false }));
+    }
+  };
+
+  const handleDismissSuggestion = (id: number) => {
+    setDismissedIds((prev) => {
+      const next = Array.from(new Set([id, ...prev]));
+      saveDismissedIds(next);
+      return next;
+    });
   };
 
   const handleMarkAllRead = async () => {
@@ -306,94 +288,13 @@ export function NotificationsPage({
       const now = Date.now();
       setItems((prev) => prev.map((n) => (n.readAt ? n : { ...n, readAt: now })));
       onUnreadChange(0);
-      showNotice('All notifications marked as read.');
+      showNotice('All caught up.');
     } catch {
       setError('Could not mark notifications as read.');
     }
   };
 
-  const handleMarkGroupRead = async (group: NotificationGroup) => {
-    const unreadIds = group.items.filter((i) => !i.readAt).map((i) => i.id);
-    if (unreadIds.length === 0) return;
-
-    const now = Date.now();
-    setItems((prev) =>
-      prev.map((n) => (unreadIds.includes(n.id) ? { ...n, readAt: now } : n))
-    );
-
-    try {
-      const payload = group.actor ? { actorId: group.actor.id } : { ids: unreadIds };
-      const res = await apiRequest<{ unreadCount?: number }>('/api/notifications/mark-read', {
-        method: 'POST',
-        body: payload,
-      });
-      if (typeof res.unreadCount === 'number') {
-        onUnreadChange(res.unreadCount);
-      } else {
-        onUnreadChange(Math.max(0, unreadCount - unreadIds.length));
-      }
-    } catch {
-      void loadNotifications(true);
-    }
-  };
-
-  const handleToggleMute = async (group: NotificationGroup) => {
-    if (!group.actor) return;
-    const actorId = group.actor.id;
-    const nextMuted = !group.isMuted;
-
-    setMutedActorIds((prev) =>
-      nextMuted ? Array.from(new Set([...prev, actorId])) : prev.filter((id) => id !== actorId)
-    );
-
-    try {
-      const res = await apiRequest<{ mutedActorIds: number[] }>('/api/notifications/mute', {
-        method: 'POST',
-        body: { actorId, muted: nextMuted },
-      });
-      setMutedActorIds(res.mutedActorIds);
-      showNotice(
-        nextMuted
-          ? `${group.actor.displayName} moved to Silent.`
-          : `${group.actor.displayName} unmuted.`
-      );
-      if (nextMuted) {
-        setReplyOpenKey((curr) => (curr === group.key ? null : curr));
-      }
-    } catch {
-      void loadNotifications(true);
-      setError('Could not update mute setting.');
-    }
-  };
-
-  const handleSendReply = async (group: NotificationGroup) => {
-    if (!group.actor) return;
-    const text = (replyDrafts[group.key] || '').trim();
-    if (!text) return;
-
-    setReplySendingKey(group.key);
-    setError('');
-    try {
-      await apiRequest('/api/messages', {
-        method: 'POST',
-        body: { receiverId: group.actor.id, body: text },
-      });
-      setReplyDrafts((prev) => ({ ...prev, [group.key]: '' }));
-      setReplySentKey(group.key);
-      void handleMarkGroupRead(group);
-      showNotice(`Reply sent to ${group.actor.displayName}.`);
-      window.setTimeout(() => {
-        setReplySentKey((curr) => (curr === group.key ? null : curr));
-        setReplyOpenKey((curr) => (curr === group.key ? null : curr));
-      }, 900);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send reply.');
-    } finally {
-      setReplySendingKey(null);
-    }
-  };
-
-  const handleOpenItem = async (item: NotificationItem) => {
+  const handleOpenNotification = async (item: NotificationItem) => {
     if (!item.readAt) {
       setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, readAt: Date.now() } : n)));
       void apiRequest<{ unreadCount?: number }>('/api/notifications/mark-read', {
@@ -403,61 +304,54 @@ export function NotificationsPage({
         if (typeof res.unreadCount === 'number') onUnreadChange(res.unreadCount);
       });
     }
-
     if (item.type === 'message' && item.actor) {
       onStartMessage(item.actor.id);
       return;
     }
+    if (item.postPreview) {
+      onNavigate(`/post/${item.postPreview.id}`);
+      return;
+    }
     if (item.targetUrl && item.targetUrl !== '/notifications') {
       onNavigate(item.targetUrl);
+      return;
     }
-  };
-
-  const handleDelete = async (id: number) => {
-    try {
-      await apiRequest(`/api/notifications/${id}`, { method: 'DELETE' });
-      setItems((prev) => {
-        const next = prev.filter((n) => n.id !== id);
-        onUnreadChange(next.filter((n) => !n.readAt).length);
-        return next;
-      });
-    } catch {
-      setError('Could not remove notification.');
+    if (item.actor) {
+      onNavigate(`/profile/${encodeURIComponent(item.actor.username)}`);
     }
   };
 
   const handleSnooze = async (minutes: number) => {
     setSnoozeBusy(true);
-    setSnoozeMenuOpen(false);
     try {
       const res = await apiRequest<{ snoozedUntil: number }>('/api/notifications/snooze', {
         method: 'POST',
         body: { minutes },
       });
       setSnoozedUntil(res.snoozedUntil);
-      showNotice(
-        minutes === 0
-          ? 'Do Not Disturb turned off. Alerts resumed.'
-          : `Notifications snoozed for ${minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`}.`
-      );
+      showNotice(minutes === 0 ? 'Alerts resumed.' : `Snoozed for ${minutes >= 60 ? `${minutes / 60}h` : `${minutes}m`}.`);
     } catch {
-      setError('Could not update snooze setting.');
+      setError('Could not update snooze.');
     } finally {
       setSnoozeBusy(false);
     }
   };
 
-  const handleSendTestAlert = async () => {
+  const handleEnablePush = async () => {
+    setPushBusy(true);
+    const result = await enablePushNotifications();
+    setPushStatus(await getPushStatus());
+    if (result.ok) showNotice('Device alerts enabled.');
+    else setError(result.error);
+    setPushBusy(false);
+  };
+
+  const handleTestAlert = async () => {
     setTestBusy(true);
-    setError('');
     try {
-      const res = await triggerTestPushNotification();
-      await loadNotifications(true);
-      if (res.sent > 0) {
-        showNotice(`Test alert sent to ${res.sent} device${res.sent > 1 ? 's' : ''}.`);
-      } else {
-        showNotice('Test notification added to your inbox. Enable device push for OS shade alerts.');
-      }
+      await triggerTestPushNotification();
+      await loadAll();
+      showNotice('Test notification sent.');
     } catch {
       setError('Could not send test alert.');
     } finally {
@@ -465,673 +359,555 @@ export function NotificationsPage({
     }
   };
 
-  const handleEnablePush = async () => {
-    setPushBusy(true);
-    setNotice('');
-    setError('');
-    const result = await enablePushNotifications();
-    if (result.ok) {
-      setPushStatus(await getPushStatus());
-      showNotice('Device push enabled. Grouped alerts with Reply & Mute are live.');
-      try {
-        await triggerTestPushNotification();
-        await loadNotifications(true);
-      } catch {
-        // ignore test push failure
-      }
-    } else {
-      setError(result.error);
-      setPushStatus(await getPushStatus());
-    }
-    setPushBusy(false);
-  };
-
-  const renderGroupCard = (group: NotificationGroup) => {
-    const expanded = Boolean(expandedKeys[group.key]);
-    const latest = group.items[0];
-    const { Icon: TypeIcon, badgeBg } = getTypeMeta(group.primaryType);
-    const hasUnread = group.unreadCount > 0;
-    const isReplying = replyOpenKey === group.key;
-    const isSending = replySendingKey === group.key;
-    const isSent = replySentKey === group.key;
-    const visibleLines = group.items.slice(0, 6);
-    const extraCount = Math.max(0, group.items.length - visibleLines.length);
-    const systemColor = getSystemAvatarColor(group.key, group.primaryType);
-
+  const renderMutualStack = (person: SuggestedPerson) => {
+    if (person.mutualsCount <= 0) return null;
     return (
-      <article
-        key={group.key}
-        className="rounded-[22px] border transition-all duration-200 overflow-hidden bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06] shadow-[0_2px_10px_rgba(0,0,0,0.04)] dark:shadow-[0_6px_22px_rgba(0,0,0,0.42)]"
-      >
-        {/* Card Header (Always Visible — matches Android/WhatsApp grouped shade) */}
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={() => toggleExpand(group.key)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              toggleExpand(group.key);
-            }
-          }}
-          className="flex items-center gap-3.5 px-4 py-3.5 select-none hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
-        >
-          {/* Avatar / Channel Icon + Tiny Overlapping App Badge */}
-          <div className="relative shrink-0">
-            {group.actor ? (
-              <Avatar
-                src={group.actor.avatarUrl}
-                name={group.actor.displayName}
-                size="md"
-              />
-            ) : (
-              <span
-                className="w-10 h-10 rounded-full flex items-center justify-center text-white shadow-sm"
-                style={{ backgroundColor: systemColor }}
+      <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
+        {person.mutualAvatars.length > 0 && (
+          <div className="flex items-center -space-x-1.5 shrink-0">
+            {person.mutualAvatars.slice(0, 3).map((m, idx) => (
+              <div
+                key={`${person.id}-mut-${idx}`}
+                className="w-4 h-4 rounded-full overflow-hidden border border-[#0b1014] bg-zinc-700 shrink-0"
               >
-                <TypeIcon className="w-5 h-5" strokeWidth={2.2} />
-              </span>
-            )}
-            <span
-              className="absolute -bottom-0.5 -right-0.5 w-[18px] h-[18px] rounded-full flex items-center justify-center text-white border-2 border-white dark:border-[#1b2024]"
-              style={{ backgroundColor: badgeBg }}
-            >
-              <TypeIcon className="w-2.5 h-2.5" strokeWidth={2.6} />
-            </span>
-          </div>
-
-          {/* Header Copy */}
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className={`text-[14.5px] truncate ${
-                  hasUnread ? 'font-bold text-zinc-950 dark:text-white' : 'font-semibold text-zinc-800 dark:text-zinc-100'
-                }`}
-              >
-                {group.title}
-              </span>
-              {group.actor?.hasBadge && <VerifiedBadge size="xs" />}
-
-              {expanded ? (
-                <>
-                  <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400 shrink-0 hidden sm:inline">
-                    • Nanogram
-                  </span>
-                  <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                    • {formatTimeShort(group.latestAt)}
-                  </span>
-                </>
-              ) : (
-                <span className="text-[11.5px] text-zinc-500 dark:text-zinc-400 shrink-0">
-                  • {formatTimeShort(group.latestAt)}
-                </span>
-              )}
-
-              {group.isMuted ? (
-                <BellOff className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              ) : hasUnread ? (
-                <Bell className="w-3.5 h-3.5 text-zinc-700 dark:text-zinc-200 fill-current shrink-0" />
-              ) : null}
-
-              {group.unreadCount > 1 && (
-                <span className="ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#0095f6]/15 text-[#0095f6] dark:bg-[#5b9bff]/20 dark:text-[#7db3ff] font-mono-num shrink-0">
-                  {group.unreadCount}
-                </span>
-              )}
-            </div>
-
-            {/* Collapsed Single-Line Preview */}
-            {!expanded && (
-              <p className="text-[13px] text-zinc-600 dark:text-zinc-300/90 truncate mt-0.5">
-                {latest.body || latest.title}
-              </p>
-            )}
-          </div>
-
-          {/* Circular Expand/Collapse Toggle */}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleExpand(group.key);
-            }}
-            aria-label={expanded ? 'Collapse notification group' : 'Expand notification group'}
-            className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 bg-black/[0.06] dark:bg-white/[0.1] text-zinc-700 dark:text-zinc-200 hover:bg-black/[0.1] dark:hover:bg-white/[0.16] transition-colors"
-          >
-            {expanded ? (
-              <ChevronUp className="w-4 h-4" strokeWidth={2.2} />
-            ) : (
-              <ChevronDown className="w-4 h-4" strokeWidth={2.2} />
-            )}
-          </button>
-        </div>
-
-        {/* Expanded Stacked Rows + Inline Action Bar */}
-        {expanded && (
-          <div className="px-4 pb-3.5 pt-0.5 space-y-3">
-            <div className="space-y-3">
-              {visibleLines.map((item) => {
-                const lineUnread = !item.readAt;
-                const lineMeta = getTypeMeta(item.type);
-                const LineIcon = lineMeta.Icon;
-
-                return (
-                  <div key={item.id} className="group/row flex items-start gap-3.5">
-                    {/* Left Mini Avatar matching screenshot's stacked rows */}
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenItem(item)}
-                      className="shrink-0 mt-0.5"
-                      aria-label={`Open ${group.title}`}
-                    >
-                      {item.actor ? (
-                        <Avatar
-                          src={item.actor.avatarUrl}
-                          name={item.actor.displayName}
-                          size="sm"
-                        />
-                      ) : (
-                        <span
-                          className="w-8 h-8 rounded-full flex items-center justify-center text-white"
-                          style={{ backgroundColor: lineMeta.badgeBg }}
-                        >
-                          <LineIcon className="w-3.5 h-3.5" />
-                        </span>
-                      )}
-                    </button>
-
-                    {/* ~ Display Name + Message Body */}
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenItem(item)}
-                      className="flex-1 min-w-0 text-left space-y-0.5"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`text-[13.5px] truncate ${
-                            lineUnread
-                              ? 'font-semibold text-zinc-950 dark:text-white'
-                              : 'font-medium text-zinc-700 dark:text-zinc-200'
-                          }`}
-                        >
-                          {item.actor ? `~ ${item.actor.displayName}` : item.title}
-                        </span>
-                        {lineUnread && (
-                          <span className="w-1.5 h-1.5 rounded-full bg-[#0095f6] dark:bg-[#5b9bff] shrink-0" />
-                        )}
-                        <span className="text-[11px] text-zinc-400 dark:text-zinc-500 font-mono-num shrink-0 ml-auto">
-                          {formatTimeShort(item.createdAt)}
-                        </span>
-                      </div>
-                      <p className="text-[13.5px] leading-snug text-zinc-700 dark:text-zinc-300 break-words">
-                        {item.body || item.title}
-                      </p>
-                    </button>
-
-                    {item.postPreview && (
-                      <button
-                        type="button"
-                        onClick={() => onNavigate(`/post/${item.postPreview!.id}`)}
-                        className="w-11 h-11 rounded-xl overflow-hidden shrink-0 border border-zinc-200 dark:border-white/10 bg-black/10"
-                        aria-label="Open post"
-                      >
-                        <MediaFrame
-                          src={item.postPreview.mediaUrl}
-                          kind={item.postPreview.mediaKind}
-                          alt="Post preview"
-                          controls={false}
-                        />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => void handleDelete(item.id)}
-                      aria-label="Remove notification"
-                      className="p-1.5 rounded-lg text-zinc-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0 opacity-70 hover:opacity-100"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                );
-              })}
-
-              {extraCount > 0 && (
-                <div className="pl-11 text-[11.5px] text-zinc-500 dark:text-zinc-400">
-                  +{extraCount} earlier notification{extraCount > 1 ? 's' : ''} from {group.title}
-                </div>
-              )}
-            </div>
-
-            {/* Inline Quick Reply Box */}
-            {isReplying && group.actor && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void handleSendReply(group);
-                }}
-                className="flex items-center gap-2 pt-2 border-t border-zinc-200/70 dark:border-white/[0.08]"
-              >
-                <input
-                  type="text"
-                  autoFocus
-                  value={replyDrafts[group.key] || ''}
-                  onChange={(e) =>
-                    setReplyDrafts((prev) => ({ ...prev, [group.key]: e.target.value }))
-                  }
-                  placeholder={`Reply to ${group.actor.displayName}...`}
-                  maxLength={500}
-                  className="flex-1 min-w-0 px-3.5 py-2 rounded-full text-sm bg-zinc-100 dark:bg-[#111518] text-zinc-900 dark:text-white placeholder:text-zinc-400 dark:placeholder:text-zinc-500 border border-zinc-200 dark:border-white/[0.1] focus:outline-none focus:border-[#5b9bff]"
-                />
-                <button
-                  type="submit"
-                  disabled={isSending || !(replyDrafts[group.key] || '').trim()}
-                  className="px-3.5 py-2 rounded-full text-xs font-semibold bg-[#0095f6] dark:bg-[#5b9bff] text-white hover:opacity-90 disabled:opacity-40 inline-flex items-center gap-1.5 shrink-0"
-                >
-                  {isSent ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      Sent
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-3.5 h-3.5" />
-                      {isSending ? 'Sending' : 'Send'}
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setReplyOpenKey(null)}
-                  aria-label="Cancel reply"
-                  className="p-2 rounded-full text-zinc-400 hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </form>
-            )}
-
-            {/* Inline Sky-Blue Action Row (matches Reply · Mark as read · Mute) */}
-            <div className="flex flex-wrap items-center gap-x-7 gap-y-2 pl-12 pt-1.5">
-              {group.canReply && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (isReplying) {
-                      setReplyOpenKey(null);
-                    } else {
-                      setReplyOpenKey(group.key);
-                    }
-                  }}
-                  className="text-[13.5px] font-semibold text-[#0095f6] dark:text-[#60a5fa] hover:underline transition-colors"
-                >
-                  {isReplying ? 'Cancel' : 'Reply'}
-                </button>
-              )}
-
-              {hasUnread && (
-                <button
-                  type="button"
-                  onClick={() => void handleMarkGroupRead(group)}
-                  className="text-[13.5px] font-semibold text-[#0095f6] dark:text-[#60a5fa] hover:underline transition-colors"
-                >
-                  Mark as read
-                </button>
-              )}
-
-              {group.canMute && (
-                <button
-                  type="button"
-                  onClick={() => void handleToggleMute(group)}
-                  className="text-[13.5px] font-semibold text-[#0095f6] dark:text-[#60a5fa] hover:underline transition-colors"
-                >
-                  {group.isMuted ? 'Unmute' : 'Mute'}
-                </button>
-              )}
-
-              {group.canReply && group.actor && (
-                <button
-                  type="button"
-                  onClick={() => onStartMessage(group.actor!.id)}
-                  className="ml-auto text-[12px] font-medium text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-200 transition-colors"
-                >
-                  Open chat
-                </button>
-              )}
-            </div>
+                <Avatar src={m.avatarUrl} name={m.displayName} size="xs" className="[&>div]:w-4 [&>div]:h-4 [&>div]:border-0 [&>div]:text-[7px]" />
+              </div>
+            ))}
           </div>
         )}
-      </article>
+        <span className="text-[12.5px] ng-muted truncate">
+          {person.mutualsCount} {person.mutualsCount === 1 ? 'mutual' : 'mutuals'}
+        </span>
+      </div>
     );
   };
 
-  return (
-    <div className="max-w-xl mx-auto px-3.5 sm:px-4 py-5 lg:py-8 space-y-4 pb-28">
-      {/* Header & Quick Controls */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight flex items-center gap-2">
-            Notifications
-            {unreadCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-xs font-bold font-mono-num bg-[#0095f6]/15 text-[#0095f6] dark:bg-[#5b9bff]/20 dark:text-[#7db3ff]">
-                {unreadCount}
+  const renderNotificationRow = (item: NotificationItem) => {
+    const actor = item.actor;
+    const isUnread = !item.readAt;
+    const isFollowing = actor ? Boolean(followingMap[actor.id]) : false;
+    const isNantagEvent = item.type === 'nantag';
+    const isLikeEvent = item.type === 'like';
+    const isMessageEvent = item.type === 'message' || item.type === 'share';
+
+    return (
+      <div
+        key={item.id}
+        className={`flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03] ${
+          isUnread ? 'bg-[#0095f6]/[0.05] dark:bg-[#5b9bff]/[0.07]' : ''
+        }`}
+      >
+        {/* Left Avatar + Tiny Type Badge Overlay */}
+        <button
+          type="button"
+          onClick={() => void handleOpenNotification(item)}
+          className="relative shrink-0"
+          aria-label={actor ? `Open ${actor.displayName}` : 'Open notification'}
+        >
+          {actor ? (
+            <Avatar
+              src={actor.avatarUrl}
+              name={actor.displayName}
+              size="md"
+              ring={isUnread && isNantagEvent}
+              className="[&>div]:w-[46px] [&>div]:h-[46px]"
+            />
+          ) : (
+            <span className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#5b9bff] to-[#ec4899] flex items-center justify-center text-white">
+              <Bell className="w-5 h-5" />
+            </span>
+          )}
+
+          {isLikeEvent && (
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#ff2d55] border-2 border-[var(--ng-bg)] flex items-center justify-center text-white"
+            >
+              <Heart className="w-2.5 h-2.5 fill-current" />
+            </span>
+          )}
+          {isMessageEvent && (
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#22c55e] border-2 border-[var(--ng-bg)] flex items-center justify-center text-white"
+            >
+              <MessageCircle className="w-2.5 h-2.5 fill-current" />
+            </span>
+          )}
+        </button>
+
+        {/* Center Notification Copy */}
+        <div className="flex-1 min-w-0">
+          <button
+            type="button"
+            onClick={() => void handleOpenNotification(item)}
+            className="text-left w-full block"
+          >
+            <p className="text-[14px] leading-[1.32] break-words">
+              {actor && (
+                <span className="font-bold mr-1 inline-flex items-center gap-0.5 align-baseline">
+                  <span>{actor.username}</span>
+                  {actor.hasBadge && <VerifiedBadge size="xs" />}
+                </span>
+              )}
+              <span className="opacity-90">{getActionCopy(item)}</span>
+              <span className="ng-muted ml-1.5 font-normal text-[13px] whitespace-nowrap">
+                {formatCompactTime(item.createdAt)}
               </span>
-            )}
-          </h1>
-          <p className="text-xs sm:text-sm ng-muted mt-0.5">
-            Grouped alerts with quick reply, mute, and silent tray.
-          </p>
+            </p>
+          </button>
+
+          {isLikeEvent && actor && (
+            <button
+              type="button"
+              onClick={() => onStartMessage(actor.id)}
+              className="mt-0.5 text-[12.5px] font-medium ng-muted hover:opacity-80"
+            >
+              Message
+            </button>
+          )}
         </div>
 
-        <div className="flex items-center gap-1.5 relative">
-          {/* Snooze / Do Not Disturb Menu */}
+        {/* Right Control: Thumbnail OR Nantag back OR Message */}
+        {item.postPreview ? (
+          <button
+            type="button"
+            onClick={() => onNavigate(`/post/${item.postPreview!.id}`)}
+            aria-label="Open post"
+            className="w-[46px] h-[46px] rounded-xl overflow-hidden border ng-border shrink-0 bg-black/15"
+          >
+            <MediaFrame
+              src={item.postPreview.mediaUrl}
+              kind={item.postPreview.mediaKind}
+              alt="Post preview"
+              controls={false}
+            />
+          </button>
+        ) : isNantagEvent && actor ? (
+          isFollowing ? (
+            <button
+              type="button"
+              onClick={() => onStartMessage(actor.id)}
+              className="h-[34px] min-w-[96px] px-4 rounded-xl text-[13.5px] font-semibold ng-surface-alt border ng-border hover:opacity-90 shrink-0"
+            >
+              Message
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={busyFollowIds[actor.id]}
+              onClick={() => void handleToggleNantag(actor.id, actor.displayName)}
+              className="h-[34px] min-w-[106px] px-4 rounded-xl text-[13.5px] font-semibold text-white bg-[#4f6ef7] hover:bg-[#5f7cff] disabled:opacity-50 shrink-0 transition-colors"
+            >
+              Nantag back
+            </button>
+          )
+        ) : isMessageEvent && actor ? (
+          <button
+            type="button"
+            onClick={() => onStartMessage(actor.id)}
+            className="h-[34px] px-4 rounded-xl text-[13.5px] font-semibold ng-surface-alt border ng-border hover:opacity-90 shrink-0"
+          >
+            Message
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderPersonRow = (person: SuggestedPerson, ctaLabel: 'Nantag back' | 'Nantag') => {
+    const isBusy = Boolean(busyFollowIds[person.id]);
+    return (
+      <div key={`${ctaLabel}-${person.id}`} className="flex items-center gap-3 px-4 py-2">
+        <button
+          type="button"
+          onClick={() => onNavigate(`/profile/${encodeURIComponent(person.username)}`)}
+          className="shrink-0"
+        >
+          <Avatar
+            src={person.avatarUrl}
+            name={person.displayName}
+            size="md"
+            className="[&>div]:w-[48px] [&>div]:h-[48px]"
+          />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate(`/profile/${encodeURIComponent(person.username)}`)}
+          className="flex-1 min-w-0 text-left"
+        >
+          <div className="flex items-center gap-1 min-w-0">
+            <span className="text-[14.5px] font-bold truncate">{person.displayName}</span>
+            {person.hasBadge && <VerifiedBadge size="xs" />}
+          </div>
+          {renderMutualStack(person) || (
+            <div className="text-[12.5px] ng-muted truncate">@{person.username}</div>
+          )}
+        </button>
+
+        <button
+          type="button"
+          disabled={isBusy}
+          onClick={() => void handleToggleNantag(person.id, person.displayName)}
+          className="h-[34px] min-w-[104px] px-4 rounded-xl text-[13.5px] font-semibold text-white bg-[#4f6ef7] hover:bg-[#5f7cff] disabled:opacity-50 shrink-0 transition-colors"
+        >
+          {isBusy ? '...' : ctaLabel}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleDismissSuggestion(person.id)}
+          aria-label={`Dismiss ${person.displayName}`}
+          className="w-8 h-8 flex items-center justify-center ng-muted hover:opacity-100 opacity-75 shrink-0"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+    );
+  };
+
+  const olderItems = [...grouped.week, ...grouped.earlier];
+  const visibleWeekItems = showAllOlder ? grouped.week : grouped.week.slice(0, 4);
+  const visibleEarlierItems = showAllOlder ? grouped.earlier : [];
+  const hasHiddenOlder = !showAllOlder && (grouped.week.length > 4 || grouped.earlier.length > 0);
+
+  return (
+    <div className="max-w-xl mx-auto min-h-screen pb-28">
+      {/* Top Bar matching reference */}
+      <header
+        className="sticky top-0 z-30 h-[56px] px-2.5 flex items-center justify-between backdrop-blur-md"
+        style={{ backgroundColor: 'var(--ng-bg)' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (window.history.length > 1) window.history.back();
+              else onNavigate('/');
+            }}
+            aria-label="Go back"
+            className="w-11 h-11 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+          >
+            <ArrowLeft className="w-6 h-6" strokeWidth={2} />
+          </button>
+          <h1 className="font-display text-[22px] font-bold tracking-tight truncate">
+            Notifications
+          </h1>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setToolsOpen((o) => !o)}
+          aria-label="Filters and alert settings"
+          className="w-11 h-11 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/10 shrink-0"
+        >
+          <SlidersHorizontal className="w-5 h-5" />
+        </button>
+      </header>
+
+      {/* Collapsible Tools, Search & Filters Tray */}
+      {toolsOpen && (
+        <div className="mx-4 mb-3 p-3.5 rounded-2xl ng-surface border ng-border space-y-3">
           <div className="relative">
+            <Search className="w-4 h-4 ng-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search people or alerts..."
+              className="w-full pl-9 pr-8 py-2 rounded-xl ng-surface-alt border ng-border text-sm outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 ng-muted"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'unread', label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
+                { id: 'nantags', label: 'Nantags' },
+                { id: 'likes', label: 'Likes' },
+                { id: 'messages', label: 'Messages' },
+                { id: 'silent', label: 'Silent' },
+              ] as Array<{ id: FilterTab; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap border transition-colors ${
+                  filter === tab.id
+                    ? 'bg-[#4f6ef7] text-white border-transparent'
+                    : 'ng-surface-alt ng-border ng-muted'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-1 border-t ng-border">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={() => void handleMarkAllRead()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#4f6ef7]/15 text-[#5b9bff]"
+              >
+                <CheckCheck className="w-3.5 h-3.5" />
+                Mark all read
+              </button>
+            )}
             <button
               type="button"
               disabled={snoozeBusy}
-              onClick={() => setSnoozeMenuOpen((o) => !o)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold min-h-[36px] transition-colors ${
-                isSnoozed
-                  ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                  : 'ng-border ng-surface hover:bg-black/[0.03] dark:hover:bg-white/[0.04]'
-              }`}
-              title="Do Not Disturb / Snooze"
+              onClick={() => void handleSnooze(isSnoozed ? 0 : 60)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ng-surface-alt border ng-border"
             >
-              {isSnoozed ? <Moon className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5" />}
-              {isSnoozed ? `DND ${formatSnoozeLabel(snoozedUntil)}` : 'Snooze'}
+              {isSnoozed ? <Volume2 className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              {isSnoozed ? `Resume (DND ${formatSnoozeLabel(snoozedUntil)})` : 'Snooze 1h'}
             </button>
-
-            {snoozeMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-20"
-                  onClick={() => setSnoozeMenuOpen(false)}
-                />
-                <div className="absolute right-0 mt-1.5 w-44 rounded-2xl border shadow-xl z-30 p-1.5 bg-white dark:bg-[#1b2024] border-zinc-200 dark:border-white/[0.1]">
-                  {[
-                    { minutes: 0, label: 'Alerts on (Off)', icon: Volume2 },
-                    { minutes: 60, label: 'Snooze 1 hour', icon: Clock },
-                    { minutes: 480, label: 'Snooze 8 hours', icon: Moon },
-                  ].map((opt) => {
-                    const OptIcon = opt.icon;
-                    return (
-                      <button
-                        key={opt.minutes}
-                        type="button"
-                        onClick={() => void handleSnooze(opt.minutes)}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-left hover:bg-zinc-100 dark:hover:bg-white/[0.07] transition-colors"
-                      >
-                        <OptIcon className="w-3.5 h-3.5 text-zinc-500 dark:text-zinc-400" />
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
+            {pushStatus.supported && !pushStatus.subscribed && pushStatus.permission !== 'denied' && (
+              <button
+                type="button"
+                disabled={pushBusy}
+                onClick={() => void handleEnablePush()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ng-surface-alt border ng-border"
+              >
+                <BellRing className="w-3.5 h-3.5 text-[#5b9bff]" />
+                {pushBusy ? 'Enabling...' : 'Enable push'}
+              </button>
             )}
+            <button
+              type="button"
+              disabled={testBusy}
+              onClick={() => void handleTestAlert()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ng-surface-alt border ng-border"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#5b9bff]" />
+              Test alert
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/settings')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ng-surface-alt border ng-border ml-auto"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Settings
+            </button>
           </div>
-
-          <button
-            type="button"
-            disabled={testBusy}
-            onClick={() => void handleSendTestAlert()}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border ng-border ng-surface text-xs font-semibold min-h-[36px] hover:bg-black/[0.03] dark:hover:bg-white/[0.04] disabled:opacity-50"
-            title="Send a test alert"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-[#0095f6] dark:text-[#60a5fa]" />
-            <span className="hidden sm:inline">{testBusy ? 'Sending...' : 'Test alert'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('/settings')}
-            aria-label="Push settings"
-            className="p-2 rounded-xl border ng-border ng-surface ng-muted min-h-[36px] min-w-[36px] flex items-center justify-center hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
-          >
-            <Settings2 className="w-4 h-4" />
-          </button>
         </div>
-      </div>
+      )}
 
-      {/* Active Snooze Banner */}
+      {/* Status banners */}
       {isSnoozed && (
-        <div className="rounded-2xl px-4 py-2.5 border border-amber-500/30 bg-amber-500/10 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-xs text-amber-700 dark:text-amber-300 font-medium">
+        <div className="mx-4 mb-3 px-3.5 py-2 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs text-amber-400 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5">
             <VolumeX className="w-4 h-4 shrink-0" />
-            <span>
-              Push alerts are snoozed for {formatSnoozeLabel(snoozedUntil)}. Messages still arrive silently here.
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleSnooze(0)}
-            className="text-xs font-bold text-amber-700 dark:text-amber-200 underline shrink-0"
-          >
+            Snoozed for {formatSnoozeLabel(snoozedUntil)}
+          </span>
+          <button type="button" onClick={() => void handleSnooze(0)} className="font-bold underline">
             Resume
           </button>
         </div>
       )}
-
-      {/* Push Opt-In Prompt */}
-      {pushStatus.supported && !pushStatus.subscribed && pushStatus.permission !== 'denied' && (
-        <div className="rounded-[22px] border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06]">
-          <div className="flex items-start gap-3">
-            <span className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0 bg-[#0095f6]/15 text-[#0095f6] dark:bg-[#5b9bff]/20 dark:text-[#60a5fa]">
-              <BellRing className="w-5 h-5" />
-            </span>
-            <div>
-              <div className="text-sm font-semibold">Enable shade notifications</div>
-              <p className="text-xs ng-muted">
-                Receive grouped OS alerts with inline Reply, Mark as read, and Mute actions.
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            disabled={pushBusy}
-            onClick={() => void handleEnablePush()}
-            className="px-4 py-2 rounded-full text-xs font-semibold ng-btn-primary shrink-0 min-h-[38px] disabled:opacity-50"
-          >
-            {pushBusy ? 'Enabling...' : 'Enable'}
-          </button>
-        </div>
-      )}
-
-      {/* Feedback banners */}
       {notice && (
-        <div
-          className="text-xs font-medium px-4 py-2.5 rounded-2xl"
-          style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}
-        >
+        <div className="mx-4 mb-3 px-3.5 py-2 rounded-xl text-xs font-medium" style={{ backgroundColor: 'var(--ng-ok-bg)', color: 'var(--ng-ok)' }}>
           {notice}
         </div>
       )}
       {error && (
-        <div
-          className="text-xs font-medium px-4 py-2.5 rounded-2xl"
-          style={{ backgroundColor: 'var(--ng-danger-bg)', color: 'var(--ng-danger)' }}
-        >
+        <div className="mx-4 mb-3 px-3.5 py-2 rounded-xl text-xs font-medium" style={{ backgroundColor: 'var(--ng-danger-bg)', color: 'var(--ng-danger)' }}>
           {error}
         </div>
       )}
 
-      {/* Search + Mark All Read */}
-      <div className="flex items-center gap-2">
-        <div className="relative flex-1 min-w-0">
-          <Search className="w-4 h-4 ng-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search people or alerts..."
-            className="w-full pl-9 pr-8 py-2.5 rounded-full text-sm bg-white dark:bg-[#1b2024] border border-zinc-200 dark:border-white/[0.08] placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-[#0095f6] dark:focus:border-[#5b9bff]"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear search"
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+      {/* "You're all caught up" Hero Row matching reference */}
+      <div className="flex items-center gap-3.5 px-4 py-3">
+        <div
+          className="w-[52px] h-[52px] rounded-full flex items-center justify-center shrink-0"
+          style={{ backgroundColor: 'var(--ng-surface-alt)' }}
+        >
+          <span className="w-7 h-7 rounded-full border-2 border-current flex items-center justify-center">
+            {unreadCount === 0 ? (
+              <Check className="w-4 h-4" strokeWidth={2.5} />
+            ) : (
+              <Clock className="w-4 h-4" strokeWidth={2.2} />
+            )}
+          </span>
         </div>
-        {unreadCount > 0 && (
+        <div className="min-w-0 flex-1">
+          <div className="text-[15px] font-semibold">
+            {unreadCount === 0 ? "You're all caught up" : `${unreadCount} new ${unreadCount === 1 ? 'alert' : 'alerts'}`}
+          </div>
           <button
             type="button"
-            onClick={() => void handleMarkAllRead()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#1b2024] text-xs font-semibold text-[#0095f6] dark:text-[#60a5fa] shrink-0"
+            onClick={() => (unreadCount > 0 ? void handleMarkAllRead() : setToolsOpen((o) => !o))}
+            className="text-[13.5px] font-medium text-[#60a5fa] hover:underline"
           >
-            <CheckCheck className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Mark all read</span>
+            {unreadCount === 0 ? 'See activity filters & alert tools' : 'Mark all as read'}
           </button>
-        )}
+        </div>
       </div>
 
-      {/* Filter Pills */}
-      <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
-        {(
-          [
-            { id: 'all', label: 'All' },
-            { id: 'unread', label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
-            { id: 'messages', label: 'Messages' },
-            { id: 'activity', label: 'Activity' },
-            { id: 'silent', label: silentGroups.length > 0 ? `Silent (${silentGroups.length})` : 'Silent' },
-          ] as Array<{ id: FilterTab; label: string }>
-        ).map((tab) => {
-          const active = filter === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFilter(tab.id)}
-              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-colors border ${
-                active
-                  ? 'bg-[#0095f6] dark:bg-[#5b9bff] text-white border-transparent'
-                  : 'bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06] text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-        {refreshing && !loading && (
-          <span className="ml-auto text-[11px] ng-muted px-2 shrink-0">Updating…</span>
-        )}
-      </div>
-
-      {/* Main Notification Shade Cards */}
+      {/* Loading Skeletons */}
       {loading ? (
-        <div className="space-y-3">
-          {[0, 1].map((idx) => (
-            <div
-              key={idx}
-              className="rounded-[22px] border p-4 animate-pulse bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06] flex items-center gap-3.5"
-            >
-              <div className="w-10 h-10 rounded-full bg-zinc-200 dark:bg-white/10 shrink-0" />
+        <div className="px-4 py-4 space-y-4">
+          {[0, 1, 2, 3].map((idx) => (
+            <div key={idx} className="flex items-center gap-3 animate-pulse">
+              <div className="w-[46px] h-[46px] rounded-full ng-surface-alt shrink-0" />
               <div className="flex-1 space-y-2">
-                <div className="h-3.5 w-40 rounded bg-zinc-200 dark:bg-white/10" />
-                <div className="h-3 w-56 rounded bg-zinc-200/80 dark:bg-white/5" />
+                <div className="h-3.5 w-3/4 rounded ng-surface-alt" />
+                <div className="h-3 w-1/3 rounded ng-surface-alt" />
               </div>
             </div>
           ))}
         </div>
-      ) : filter === 'silent' ? (
-        silentGroups.length === 0 ? (
-          <div className="rounded-[22px] border p-10 text-center space-y-2 bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06]">
-            <BellOff className="w-8 h-8 mx-auto ng-muted opacity-50" />
-            <div className="text-sm font-semibold">Silent tray is empty</div>
-            <p className="text-xs ng-muted">
-              Muted senders and quiet read alerts will gather here without buzzing your phone.
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-2.5">{silentGroups.map(renderGroupCard)}</div>
-        )
-      ) : activeGroups.length === 0 && silentGroups.length === 0 ? (
-        <div className="rounded-[22px] border p-10 text-center space-y-2 bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06]">
-          <Bell className="w-8 h-8 mx-auto ng-muted opacity-50" />
-          <div className="text-sm font-semibold">
-            {normalizedQuery ? 'No matching notifications' : 'You are all caught up'}
-          </div>
-          <p className="text-xs ng-muted">
-            {normalizedQuery
-              ? 'Try clearing your search or switching tabs.'
-              : 'When someone messages, likes, comments, or Nantags you, it will show up as a grouped card here.'}
-          </p>
-        </div>
       ) : (
-        <div className="space-y-2.5">
-          {activeGroups.length === 0 ? (
-            <div className="rounded-[22px] border px-4 py-6 text-center text-xs ng-muted bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06]">
-              No active notifications in this filter.
+        <div className="space-y-4 pt-1">
+          {/* Today */}
+          {grouped.today.length > 0 && (
+            <section className="space-y-1">
+              <h2 className="px-4 py-1 text-[16px] font-bold tracking-tight">Today</h2>
+              {grouped.today.map(renderNotificationRow)}
+            </section>
+          )}
+
+          {/* Yesterday */}
+          {grouped.yesterday.length > 0 && (
+            <section className="space-y-1">
+              <h2 className="px-4 py-1 text-[16px] font-bold tracking-tight">Yesterday</h2>
+              {grouped.yesterday.map(renderNotificationRow)}
+            </section>
+          )}
+
+          {/* Nantag suggestions inline inside feed (when viewing all & available) */}
+          {filter === 'all' && visibleSuggestions.length > 0 && (
+            <section className="space-y-1">
+              {visibleSuggestions.slice(0, 2).map((person) => (
+                <div key={`inline-sug-${person.id}`} className="flex items-center gap-3 px-4 py-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/profile/${encodeURIComponent(person.username)}`)}
+                    className="shrink-0"
+                  >
+                    <Avatar
+                      src={person.avatarUrl}
+                      name={person.displayName}
+                      size="md"
+                      className="[&>div]:w-[46px] [&>div]:h-[46px]"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`/profile/${encodeURIComponent(person.username)}`)}
+                    className="flex-1 min-w-0 text-left"
+                  >
+                    <p className="text-[14px] leading-[1.3]">
+                      <span className="opacity-90">Nantag suggestion: </span>
+                      <span className="font-bold">{person.username}</span>
+                    </p>
+                    {person.mutualsCount > 0 ? (
+                      <p className="text-[12.5px] ng-muted mt-0.5">
+                        {person.mutualsCount} {person.mutualsCount === 1 ? 'mutual' : 'mutuals'}
+                      </p>
+                    ) : (
+                      <p className="text-[12.5px] ng-muted mt-0.5">{person.displayName}</p>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyFollowIds[person.id]}
+                    onClick={() => void handleToggleNantag(person.id, person.displayName)}
+                    className="h-[34px] min-w-[92px] px-4 rounded-xl text-[13.5px] font-semibold text-white bg-[#4f6ef7] hover:bg-[#5f7cff] disabled:opacity-50 shrink-0"
+                  >
+                    Nantag
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {/* Last 7 days & Earlier */}
+          {olderItems.length > 0 && (
+            <section className="space-y-1">
+              <h2 className="px-4 py-1 text-[16px] font-bold tracking-tight">Last 7 days</h2>
+              {visibleWeekItems.map(renderNotificationRow)}
+              {visibleEarlierItems.length > 0 && (
+                <>
+                  <h3 className="px-4 pt-3 pb-1 text-[15px] font-bold tracking-tight ng-muted">
+                    Earlier
+                  </h3>
+                  {visibleEarlierItems.map(renderNotificationRow)}
+                </>
+              )}
+              {hasHiddenOlder && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllOlder(true)}
+                  className="w-full py-3 flex items-center justify-center gap-1.5 text-[14px] font-medium opacity-85 hover:opacity-100"
+                >
+                  <span>Show more</span>
+                  <ChevronDown className="w-4 h-4" />
+                </button>
+              )}
+            </section>
+          )}
+
+          {/* Empty state when filtered */}
+          {filteredItems.length === 0 && (
+            <div className="px-6 py-10 text-center space-y-2">
+              {filter === 'silent' ? (
+                <BellOff className="w-8 h-8 mx-auto ng-muted opacity-50" />
+              ) : (
+                <Bell className="w-8 h-8 mx-auto ng-muted opacity-50" />
+              )}
+              <p className="text-sm font-semibold">
+                {filter === 'silent'
+                  ? 'No muted notifications'
+                  : searchQuery.trim()
+                    ? 'No matching notifications'
+                    : 'No notifications yet'}
+              </p>
+              <p className="text-xs ng-muted">
+                Likes, Chronicle hearts, comments, messages, and new nantaggers will show up here.
+              </p>
             </div>
-          ) : (
-            activeGroups.map(renderGroupCard)
+          )}
+
+          {/* People you don't nantag back (bottom section matching screenshot 1) */}
+          {visibleNotBack.length > 0 && (
+            <section className="pt-2 space-y-2">
+              <h2 className="px-4 text-[17px] font-bold tracking-tight">
+                People you don&apos;t nantag back
+              </h2>
+              <div className="space-y-1">
+                {visibleNotBack.map((person) => renderPersonRow(person, 'Nantag back'))}
+              </div>
+            </section>
+          )}
+
+          {/* Extra discovery fallback when nobody is waiting for a nantag back */}
+          {visibleNotBack.length === 0 && visibleSuggestions.length > 2 && (
+            <section className="pt-2 space-y-2">
+              <h2 className="px-4 text-[17px] font-bold tracking-tight">
+                People you may know
+              </h2>
+              <div className="space-y-1">
+                {visibleSuggestions.slice(2).map((person) => renderPersonRow(person, 'Nantag'))}
+              </div>
+            </section>
           )}
         </div>
-      )}
-
-      {/* Android-style Silent Drawer (bottom tray matching screenshot) */}
-      {!loading && filter !== 'silent' && (silentGroups.length > 0 || filter === 'all') && (
-        <section className="pt-3 space-y-2">
-          <div className="flex items-center justify-between px-1">
-            <span className="text-[13px] font-semibold text-zinc-700 dark:text-zinc-200">
-              Silent
-            </span>
-            {silentUnreadCount > 0 && (
-              <span className="text-[11px] font-mono-num text-zinc-500 dark:text-zinc-400">
-                {silentUnreadCount} unread
-              </span>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (silentGroups.length > 0) setSilentTrayOpen((open) => !open);
-            }}
-            className="w-full rounded-[20px] px-4 py-3 border flex items-center gap-3 text-left transition-colors bg-white dark:bg-[#1b2024] border-zinc-200/80 dark:border-white/[0.06] hover:bg-zinc-50 dark:hover:bg-[#22282d]"
-          >
-            <div className="flex items-center gap-2">
-              {silentGroups.length === 0 ? (
-                <BellOff className="w-4 h-4 text-zinc-400 dark:text-zinc-500" />
-              ) : (
-                silentGroups.slice(0, 5).map((g) => {
-                  const { Icon } = getTypeMeta(g.primaryType);
-                  return (
-                    <span
-                      key={g.key}
-                      className="w-6 h-6 rounded-full flex items-center justify-center bg-zinc-200/80 dark:bg-white/[0.09] text-zinc-600 dark:text-zinc-300"
-                      title={g.title}
-                    >
-                      <Icon className="w-3.5 h-3.5" strokeWidth={2} />
-                    </span>
-                  );
-                })
-              )}
-            </div>
-            <span className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-              {silentGroups.length === 0
-                ? 'No muted or silent alerts'
-                : `${silentGroups.length} muted or quiet conversation${silentGroups.length > 1 ? 's' : ''}`}
-            </span>
-            {silentGroups.length > 0 && (
-              <span className="ml-auto text-zinc-500 dark:text-zinc-400 shrink-0">
-                {silentTrayOpen ? (
-                  <ChevronUp className="w-4 h-4" />
-                ) : (
-                  <ChevronDown className="w-4 h-4" />
-                )}
-              </span>
-            )}
-          </button>
-
-          {silentTrayOpen && silentGroups.length > 0 && (
-            <div className="space-y-2.5 pt-1">{silentGroups.map(renderGroupCard)}</div>
-          )}
-        </section>
       )}
     </div>
   );

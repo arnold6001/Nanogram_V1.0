@@ -1,14 +1,8 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Bookmark, Check, Flag, Heart, Link2, MessageCircle, MoreHorizontal, Pencil, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
+import { Bookmark, Check, Flag, Heart, Link2, MessageCircle, MoreHorizontal, Pencil, Repeat2, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useFirebase } from '../context/FirebaseContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
-import {
-  deleteCloudBookmark,
-  deleteSyncedPostFromFirestore,
-  saveCloudBookmark,
-  updateSyncedPostInFirestore,
-} from '../lib/firebase';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { CommentItem, PostItem } from '../types';
 import { Avatar } from './Avatar';
@@ -30,7 +24,8 @@ interface PostCardProps {
 
 export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComments = false }: PostCardProps) {
   const { user } = useAuth();
-  const { firebaseUser, autoSync, refreshCounts } = useFirebase();
+  const { preferences, matchesHiddenWords } = usePreferences();
+  const [repostBusy, setRepostBusy] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(defaultOpenComments);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
@@ -58,7 +53,6 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
 
   const isSelf = user?.id === post.author.id;
   const canDelete = isSelf || user?.role === 'admin';
-  const canMirrorToCloud = Boolean(firebaseUser?.emailVerified && user && autoSync);
   const taggedUsers = post.taggedUsers ?? [];
   const commentMentionQuery = getActiveMentionQuery(commentText);
   const editMentionQuery = editing ? getActiveMentionQuery(captionDraft) : null;
@@ -71,11 +65,24 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         { method: 'POST' }
       );
       onUpdate({ ...post, isLiked: res.isLiked, likesCount: res.likesCount });
-      if (isSelf && canMirrorToCloud) {
-        void updateSyncedPostInFirestore(post.id, { likesCount: res.likesCount }).catch(() => {});
-      }
     } catch {
       // ignore like error
+    }
+  };
+
+  const handleRepost = async () => {
+    if (repostBusy) return;
+    setRepostBusy(true);
+    try {
+      const res = await apiRequest<{ isReposted: boolean; repostsCount: number }>(
+        `/api/posts/${post.id}/repost`,
+        { method: 'POST' }
+      );
+      onUpdate({ ...post, isReposted: res.isReposted, repostsCount: res.repostsCount });
+    } catch (err) {
+      setActionError((err as Error).message || 'Could not update repost.');
+    } finally {
+      setRepostBusy(false);
     }
   };
 
@@ -139,9 +146,6 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       setCommentText('');
       if (!commentsOpen) setCommentsOpen(true);
       onUpdate({ ...post, commentsCount: res.commentsCount });
-      if (isSelf && canMirrorToCloud) {
-        void updateSyncedPostInFirestore(post.id, { commentsCount: res.commentsCount }).catch(() => {});
-      }
     } catch {
       // ignore
     } finally {
@@ -157,9 +161,6 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       );
       setComments((prev) => prev.filter((item) => item.id !== commentId));
       onUpdate({ ...post, commentsCount: res.commentsCount });
-      if (isSelf && canMirrorToCloud) {
-        void updateSyncedPostInFirestore(post.id, { commentsCount: res.commentsCount }).catch(() => {});
-      }
     } catch (err) {
       setActionError((err as Error).message);
     }
@@ -176,17 +177,12 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         body: { saved: !post.isSaved },
       });
       onUpdate({ ...post, isSaved: res.isSaved });
-      if (firebaseUser?.emailVerified && user) {
+      if (user) {
         if (res.isSaved) {
           setCollectionBarOpen(true);
-          void saveCloudBookmark(user, post, selectedCollection)
-            .then(() => refreshCounts())
-            .catch(() => {});
         } else {
           setCollectionBarOpen(false);
-          void deleteCloudBookmark(post.id)
-            .then(() => refreshCounts())
-            .catch(() => {});
+          void apiRequest(`/api/saved-collections/${post.id}`, { method: 'DELETE' }).catch(() => {});
         }
       }
     } catch (err) {
@@ -197,13 +193,15 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   };
 
   const assignBookmarkCollection = async (collectionName: string) => {
-    if (!user || !firebaseUser?.emailVerified) return;
+    if (!user) return;
     setSelectedCollection(collectionName);
     setCollectionNotice('');
     try {
-      await saveCloudBookmark(user, post, collectionName);
+      await apiRequest(`/api/saved-collections/${post.id}`, {
+        method: 'PUT',
+        body: { collectionName },
+      });
       setCollectionNotice(`Saved to "${collectionName}"`);
-      void refreshCounts();
       window.setTimeout(() => {
         setCollectionNotice('');
         setCollectionBarOpen(false);
@@ -223,9 +221,6 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         body: { caption: captionDraft },
       });
       onUpdate({ ...post, caption: res.caption });
-      if (isSelf && canMirrorToCloud) {
-        void updateSyncedPostInFirestore(post.id, { caption: res.caption }).catch(() => {});
-      }
       setEditing(false);
       setMenuOpen(false);
     } catch (err) {
@@ -240,11 +235,6 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     setActionError('');
     try {
       await apiRequest(`/api/posts/${post.id}`, { method: 'DELETE' });
-      if (isSelf && canMirrorToCloud) {
-        void deleteSyncedPostFromFirestore(post.id)
-          .then(() => refreshCounts())
-          .catch(() => {});
-      }
       setConfirmDelete(false);
       setMenuOpen(false);
       onDelete?.(post.id);
@@ -513,49 +503,72 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
 
       {/* Instagram-style Actions & Copy */}
       <div className="px-4 pt-3 pb-3.5 space-y-2">
-        <div className="flex items-center gap-4">
+        <div className="flex items-center gap-3.5 sm:gap-4">
           <button
             type="button"
             onClick={() => sendLikeRequest(false)}
-            className="min-w-[32px] min-h-[32px] flex items-center justify-center transition-transform active:scale-90"
+            className="min-h-[34px] inline-flex items-center gap-1.5 transition-transform active:scale-90"
             style={{ color: post.isLiked ? 'var(--ng-like)' : 'var(--ng-text)' }}
             aria-label={post.isLiked ? 'Unlike post' : 'Like post'}
           >
-            <Heart className="w-[24px] h-[24px]" fill={post.isLiked ? 'currentColor' : 'none'} strokeWidth={1.9} />
+            <Heart className="w-[23px] h-[23px]" fill={post.isLiked ? 'currentColor' : 'none'} strokeWidth={1.9} />
+            {!preferences.hideLikeCounts && post.likesCount > 0 && (
+              <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.likesCount)}</span>
+            )}
           </button>
 
           <button
             type="button"
             onClick={toggleComments}
-            className="min-w-[32px] min-h-[32px] flex items-center justify-center transition-transform active:scale-90"
+            className="min-h-[34px] inline-flex items-center gap-1.5 transition-transform active:scale-90"
             style={{ color: 'var(--ng-text)' }}
             aria-label="Comments"
           >
-            <MessageCircle className="w-[24px] h-[24px]" strokeWidth={1.9} />
+            <MessageCircle className="w-[23px] h-[23px]" strokeWidth={1.9} />
+            {post.commentsCount > 0 && (
+              <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.commentsCount)}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={repostBusy}
+            onClick={() => void handleRepost()}
+            className="min-h-[34px] inline-flex items-center gap-1.5 transition-transform active:scale-90 disabled:opacity-50"
+            style={{ color: post.isReposted ? '#22c55e' : 'var(--ng-text)' }}
+            aria-label={post.isReposted ? 'Remove repost' : 'Repost'}
+          >
+            <Repeat2 className="w-[23px] h-[23px]" strokeWidth={post.isReposted ? 2.4 : 1.9} />
+            {(post.repostsCount ?? 0) > 0 && (
+              <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.repostsCount ?? 0)}</span>
+            )}
           </button>
 
           <button
             type="button"
             onClick={() => setShareOpen(true)}
-            className="min-w-[32px] min-h-[32px] flex items-center justify-center transition-transform active:scale-90"
+            className="min-h-[34px] inline-flex items-center gap-1.5 transition-transform active:scale-90"
             style={{ color: 'var(--ng-text)' }}
             aria-label="Share post"
           >
-            <Send className="w-[22px] h-[22px]" strokeWidth={1.9} />
+            <Send className="w-[21px] h-[21px]" strokeWidth={1.9} />
+            {!preferences.hideLikeCounts && post.sharesCount > 0 && (
+              <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.sharesCount)}</span>
+            )}
           </button>
           <button
             type="button"
             onClick={toggleSaved}
             disabled={savingAction}
             aria-label={post.isSaved ? 'Remove saved post' : 'Save post'}
-            className="min-w-[32px] min-h-[32px] ml-auto flex items-center justify-center disabled:opacity-50"
+            className="min-w-[32px] min-h-[34px] ml-auto flex items-center justify-center disabled:opacity-50"
             style={{ color: post.isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
           >
             <Bookmark className="w-[22px] h-[22px]" fill={post.isSaved ? 'currentColor' : 'none'} strokeWidth={1.9} />
           </button>
         </div>
 
-        {collectionBarOpen && post.isSaved && firebaseUser?.emailVerified && (
+        {collectionBarOpen && post.isSaved && user && (
           <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-2 rounded-xl border ng-border ng-surface-alt">
             <span className="text-[11px] font-medium ng-muted mr-1">
               {collectionNotice || 'Save to:'}
@@ -589,21 +602,23 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           </div>
         )}
 
-        <div className="text-sm font-semibold font-mono-num flex items-center">
-          <button
-            type="button"
-            disabled={post.likesCount === 0}
-            onClick={() => setLikesOpen(true)}
-            className="hover:underline disabled:no-underline disabled:cursor-default"
-          >
-            {formatCount(post.likesCount)} {post.likesCount === 1 ? 'like' : 'likes'}
-          </button>
-          {post.sharesCount > 0 && (
-            <span className="ng-muted font-normal ml-2">
-              · {formatCount(post.sharesCount)} {post.sharesCount === 1 ? 'share' : 'shares'}
-            </span>
-          )}
-        </div>
+        {!preferences.hideLikeCounts && (
+          <div className="text-sm font-semibold font-mono-num flex items-center">
+            <button
+              type="button"
+              disabled={post.likesCount === 0}
+              onClick={() => setLikesOpen(true)}
+              className="hover:underline disabled:no-underline disabled:cursor-default"
+            >
+              {formatCount(post.likesCount)} {post.likesCount === 1 ? 'like' : 'likes'}
+            </button>
+            {post.sharesCount > 0 && (
+              <span className="ng-muted font-normal ml-2">
+                · {formatCount(post.sharesCount)} {post.sharesCount === 1 ? 'share' : 'shares'}
+              </span>
+            )}
+          </div>
+        )}
 
         {post.caption && (
           <p className="text-sm leading-relaxed">
@@ -636,7 +651,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
             ) : comments.length === 0 ? (
               <p className="text-xs ng-muted">No comments yet. Say something nice.</p>
             ) : (
-              comments.map((comment) => (
+              comments
+                .filter((comment) => !matchesHiddenWords(comment.body))
+                .map((comment) => (
                 <div key={comment.id} className="flex items-start gap-2.5 text-xs">
                   <Avatar src={comment.author.avatarUrl} name={comment.author.displayName} size="xs" />
                   <div className="min-w-0 flex-1">

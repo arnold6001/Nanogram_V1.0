@@ -431,7 +431,179 @@ function initializeSchema(db: Database.Database): void {
       updated_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS reposts (
+      user_id INTEGER NOT NULL,
+      post_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, post_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_reposts_user ON reposts(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_reposts_post ON reposts(post_id);
+
+    CREATE TABLE IF NOT EXISTS chronicle_highlights (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      cover_url TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_highlights_user ON chronicle_highlights(user_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS chronicle_highlight_items (
+      highlight_id INTEGER NOT NULL,
+      chronicle_id INTEGER NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (highlight_id, chronicle_id),
+      FOREIGN KEY (highlight_id) REFERENCES chronicle_highlights(id) ON DELETE CASCADE,
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS user_lists (
+      user_id INTEGER NOT NULL,
+      target_id INTEGER NOT NULL,
+      list_type TEXT NOT NULL CHECK(list_type IN ('inner_circle', 'restricted', 'favorite', 'muted')),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, target_id, list_type),
+      CHECK (user_id != target_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (target_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_user_lists_lookup ON user_lists(user_id, list_type, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_settings (
+      user_id INTEGER PRIMARY KEY,
+      json_data TEXT NOT NULL DEFAULT '{}',
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS echoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      topic TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_echoes_created ON echoes(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS echo_likes (
+      user_id INTEGER NOT NULL,
+      echo_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, echo_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (echo_id) REFERENCES echoes(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS nano_ai_memory (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER,
+      scope TEXT NOT NULL DEFAULT 'user' CHECK(scope IN ('user', 'global')),
+      category TEXT NOT NULL DEFAULT 'fact' CHECK(category IN ('fact', 'preference', 'correction', 'note', 'topic')),
+      memory_key TEXT NOT NULL,
+      memory_value TEXT NOT NULL,
+      source_text TEXT NOT NULL DEFAULT '',
+      confidence REAL NOT NULL DEFAULT 0.9,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_nano_ai_memory_user ON nano_ai_memory(user_id, scope, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_nano_ai_memory_key ON nano_ai_memory(user_id, memory_key);
+
+    CREATE TABLE IF NOT EXISTS echo_poll_votes (
+      echo_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      option_key TEXT NOT NULL CHECK(option_key IN ('a', 'b')),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (echo_id, user_id),
+      FOREIGN KEY (echo_id) REFERENCES echoes(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_echo_poll_votes_echo ON echo_poll_votes(echo_id);
+
+    CREATE TABLE IF NOT EXISTS echo_replies (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      echo_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (echo_id) REFERENCES echoes(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_echo_replies_echo ON echo_replies(echo_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS linked_accounts (
+      owner_user_id INTEGER NOT NULL,
+      linked_user_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_user_id, linked_user_id),
+      CHECK (owner_user_id != linked_user_id),
+      FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (linked_user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_linked_accounts_owner ON linked_accounts(owner_user_id);
+
+    CREATE TABLE IF NOT EXISTS saved_collections (
+      user_id INTEGER NOT NULL,
+      post_id INTEGER NOT NULL,
+      collection_name TEXT NOT NULL DEFAULT 'Saved',
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, post_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_saved_collections_user ON saved_collections(user_id, collection_name);
+
+    CREATE TABLE IF NOT EXISTS user_drafts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      mode TEXT NOT NULL DEFAULT 'post' CHECK(mode IN ('post', 'chronicle', 'insight')),
+      caption TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_user_drafts_user ON user_drafts(user_id, updated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS status_notes (
+      user_id INTEGER PRIMARY KEY,
+      text TEXT NOT NULL DEFAULT '',
+      mood_emoji TEXT NOT NULL DEFAULT '',
+      bubble_color TEXT NOT NULL DEFAULT '',
+      music_title TEXT NOT NULL DEFAULT '',
+      music_artist TEXT NOT NULL DEFAULT '',
+      audience TEXT NOT NULL DEFAULT 'public' CHECK(audience IN ('public', 'inner_circle')),
+      updated_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_status_notes_expires ON status_notes(expires_at DESC);
   `);
+
+  const echoCols = db.prepare('PRAGMA table_info(echoes)').all() as Array<{ name: string }>;
+  if (!echoCols.some((c) => c.name === 'poll_option_a')) {
+    db.exec("ALTER TABLE echoes ADD COLUMN poll_option_a TEXT NOT NULL DEFAULT ''");
+  }
+  if (!echoCols.some((c) => c.name === 'poll_option_b')) {
+    db.exec("ALTER TABLE echoes ADD COLUMN poll_option_b TEXT NOT NULL DEFAULT ''");
+  }
 
   const userCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
   if (!userCols.some((c) => c.name === 'phone_number')) {
@@ -524,27 +696,32 @@ function ensureOwnerAdminAccount(db: Database.Database): void {
   );
 }
 
-export const NANOBOT_USERNAME = 'nanobot';
-const NANOBOT_EMAIL = 'nanobot@nanogram.local';
+export const NANOBOT_USERNAME = 'nano_ai';
+const NANOBOT_LEGACY_USERNAME = 'nanobot';
+const NANOBOT_EMAIL = 'nano_ai@nanogram.local';
 const NANOBOT_BIO =
-  'Nano AI · Self-aware assistant inside Nanogram. Built for @arnold_chirchir. DM me for ideas, captions, code, music vibes, or anything about Nanogram.';
+  'Nano AI · Self-aware, learning assistant inside Nanogram. Owned by Arnold Chirchir (@arnold_chirchir). Ask me about Nanogram features, live stats, captions, or teach me something new!';
 
 function ensureNanoBotAccount(db: Database.Database): void {
   const existing = db
-    .prepare('SELECT id FROM users WHERE LOWER(username) = ? LIMIT 1')
-    .get(NANOBOT_USERNAME) as { id: number } | undefined;
+    .prepare('SELECT id, username FROM users WHERE LOWER(username) IN (?, ?) ORDER BY CASE WHEN LOWER(username) = ? THEN 0 ELSE 1 END LIMIT 1')
+    .get(NANOBOT_USERNAME, NANOBOT_LEGACY_USERNAME, NANOBOT_USERNAME) as
+    | { id: number; username: string }
+    | undefined;
 
   if (existing) {
     db.prepare(`
       UPDATE users
-      SET display_name = 'Nano AI',
+      SET username = ?,
+          email = ?,
+          display_name = 'Nano AI',
           bio = ?,
           avatar_url = '/nanobot-avatar.svg',
           is_verified = 1,
           has_badge = 1,
           is_banned = 0
       WHERE id = ?
-    `).run(NANOBOT_BIO, existing.id);
+    `).run(NANOBOT_USERNAME, NANOBOT_EMAIL, NANOBOT_BIO, existing.id);
     return;
   }
 

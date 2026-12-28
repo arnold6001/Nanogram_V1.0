@@ -9,6 +9,8 @@ import { recordActivityLog } from './server/logger.ts';
 import adminRoutes from './server/routes/admin.ts';
 import aiRoutes from './server/routes/ai.ts';
 import authRoutes from './server/routes/auth.ts';
+import cloudRoutes from './server/routes/cloud.ts';
+import featuresRoutes from './server/routes/features.ts';
 import messageRoutes from './server/routes/messages.ts';
 import musicRoutes from './server/routes/music.ts';
 import notificationRoutes from './server/routes/notifications.ts';
@@ -23,6 +25,14 @@ import {
   markPostgresDirty,
 } from './server/postgres.ts';
 import pgApiRouter, { closePgApiPool, ensurePgApiMigrations } from './server/pgApi.ts';
+import { requireAuth } from './server/middleware.ts';
+import {
+  getCloudSqlSnapshotSummary,
+  restoreNanogramFromCloudSql,
+  scheduleCloudSqlSync,
+  syncNanogramToCloudSql,
+} from './src/db/cloudSync.ts';
+import { isCloudSqlConfigured } from './src/db/index.ts';
 
 async function startServer() {
   ensureDirectories();
@@ -107,22 +117,52 @@ async function startServer() {
     })
   );
 
-  // Health check for Render / container platforms (reports active database mode without exposing credentials)
+  // Health check for container platforms (reports active database mode without exposing credentials)
   app.get('/api/health', (_req, res) => {
     const pgStatus = getPostgresStatus();
     res.json({
       ok: true,
       service: 'nanogram',
-      database: pgStatus.databaseMode,
-      postgresConnected: pgStatus.connected,
+      database: isCloudSqlConfigured() ? 'cloudsql-postgresql' : pgStatus.databaseMode,
+      cloudSqlConfigured: isCloudSqlConfigured(),
+      postgresConnected: isCloudSqlConfigured() || pgStatus.connected,
     });
   });
 
-  // Automatically sync successful API mutations to Render PostgreSQL when DATABASE_URL is configured
+  // Cloud SQL PostgreSQL persistence endpoints (server-side only, no credentials exposed)
+  app.get('/api/cloudsql/status', requireAuth, async (_req, res) => {
+    try {
+      const summary = await getCloudSqlSnapshotSummary();
+      res.json(summary);
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Cloud SQL status unavailable.' });
+    }
+  });
+
+  app.post('/api/cloudsql/sync', requireAuth, async (_req, res) => {
+    try {
+      const result = await syncNanogramToCloudSql();
+      res.json(result);
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Cloud SQL sync failed.' });
+    }
+  });
+
+  app.post('/api/cloudsql/restore', requireAuth, async (_req, res) => {
+    try {
+      const result = await restoreNanogramFromCloudSql();
+      res.json(result);
+    } catch (error) {
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Cloud SQL restore failed.' });
+    }
+  });
+
+  // Automatically sync successful API mutations to Cloud SQL PostgreSQL (and optional Render Postgres)
   app.use('/api', (req, res, next) => {
     if (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE') {
       res.on('finish', () => {
         if (res.statusCode >= 200 && res.statusCode < 300) {
+          scheduleCloudSqlSync();
           markPostgresDirty();
         }
       });
@@ -134,6 +174,8 @@ async function startServer() {
   app.use('/api/v2', pgApiRouter);
   app.use('/api/media/mega', megaMediaRouter);
   app.use('/api/auth', authRoutes);
+  app.use('/api', cloudRoutes);
+  app.use('/api', featuresRoutes);
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);
   app.use('/api/ai', aiRoutes);

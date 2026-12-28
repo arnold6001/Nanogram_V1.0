@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CloudUpload, WifiOff } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { useFirebase } from '../context/FirebaseContext';
-import { saveCloudDraft } from '../lib/firebase';
+import { apiRequest } from '../lib/api';
 import {
   getOfflineDrafts,
   removeOfflineDraft,
@@ -11,7 +10,6 @@ import {
 
 export function OfflineIndicator() {
   const { user } = useAuth();
-  const { firebaseUser, refreshCounts } = useFirebase();
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -34,16 +32,18 @@ export function OfflineIndicator() {
   }, []);
 
   const syncOfflineDrafts = async () => {
-    if (!isOnline || !user || !firebaseUser?.emailVerified || flushing) return;
+    if (!isOnline || !user || flushing) return;
     const pending = getOfflineDrafts();
     if (pending.length === 0) return;
     setFlushing(true);
     try {
       for (const item of pending) {
-        await saveCloudDraft(user, { mode: item.mode, caption: item.caption });
+        await apiRequest('/api/drafts', {
+          method: 'POST',
+          body: { mode: item.mode, caption: item.caption },
+        });
         removeOfflineDraft(item.id);
       }
-      void refreshCounts();
     } catch {
       // leave unsynced items safely in local queue
     } finally {
@@ -64,7 +64,7 @@ export function OfflineIndicator() {
           <span className="truncate">
             {queuedCount} offline draft{queuedCount === 1 ? '' : 's'} ready to sync
           </span>
-          {firebaseUser?.emailVerified && (
+          {user && (
             <button
               type="button"
               disabled={flushing}

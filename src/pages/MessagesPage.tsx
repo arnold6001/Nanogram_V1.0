@@ -2,50 +2,84 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowLeft,
   Bookmark,
+  Brain,
+  Camera,
   Check,
   ChevronDown,
+  ChevronRight,
+  Globe2,
   Heart,
   Home,
   ImagePlus,
   MessageCircle,
   Mic,
+  Palette,
   Pencil,
+  Phone,
+  Plus,
   PlusSquare,
   Reply,
   Search,
   Send,
   Settings,
+  Smile,
   SmilePlus,
   Sparkles,
   SquarePen,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { ChatCallModal } from '../components/ChatCallModal';
 import { MediaFrame } from '../components/MediaFrame';
 import { NotesBar } from '../components/NotesBar';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
-import {
-  editFirebaseMessage,
-  getFirebaseChatId,
-  listenToFirebaseMessages,
-  listenToFirebasePresence,
-  listenToFirebaseTyping,
-  markFirebaseChatSeen,
-  sendFirebaseMessage,
-  setFirebasePresence,
-  setFirebaseTyping,
-  toggleFirebaseReaction,
-  unsendFirebaseMessage,
-  uploadFirebaseChatMedia,
-  type FirebaseChatMessage,
-} from '../lib/firebaseMessaging';
 import type { ConversationItem, DirectMessage, UserSummary } from '../types';
 
 const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
+const QUICK_STICKERS = ['😂', '❤️', '🔥', '🥹', '🙌', '😍', '🤝', '💯', '🎉', '😎', '🙏', '✨'];
+
+type ChatThemeId = 'berry' | 'ocean' | 'emerald' | 'classic';
+const CHAT_THEMES: Record<ChatThemeId, { label: string; bubble: string; swatch: string }> = {
+  berry: {
+    label: 'Midnight Berry',
+    bubble: 'linear-gradient(135deg, #ec4899 0%, #9333ea 55%, #4f46e5 100%)',
+    swatch: '#a855f7',
+  },
+  ocean: {
+    label: 'Ocean Pulse',
+    bubble: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 60%, #4f46e5 100%)',
+    swatch: '#2563eb',
+  },
+  emerald: {
+    label: 'Emerald Glow',
+    bubble: 'linear-gradient(135deg, #10b981 0%, #0d9488 60%, #0284c7 100%)',
+    swatch: '#10b981',
+  },
+  classic: {
+    label: 'Nanogram Blue',
+    bubble: 'linear-gradient(135deg, #0095f6 0%, #3b82f6 100%)',
+    swatch: '#0095f6',
+  },
+};
+
+function formatChatDivider(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const dayStart = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diffDays = Math.round((dayStart(now) - dayStart(d)) / 86400000);
+  if (diffDays === 0) return timeStr;
+  if (diffDays === 1) return `YESTERDAY ${timeStr}`;
+  if (diffDays < 7) {
+    return `${d.toLocaleDateString([], { weekday: 'short' }).toUpperCase()} ${timeStr}`;
+  }
+  return `${d.toLocaleDateString([], { month: 'short', day: 'numeric' }).toUpperCase()} ${timeStr}`;
+}
 
 interface MessagesPageProps {
   initialPeerId?: number | null;
@@ -98,20 +132,52 @@ export function MessagesPage({
     bio: string;
   } | null>(null);
   const [nanoBotStarters, setNanoBotStarters] = useState<string[]>([
-    'Who is your owner?',
-    'Live Nanogram stats',
-    'Give me 5 post ideas',
+    'Who is the owner?',
+    'Who are you?',
+    'Daily briefing',
+    'Top creators',
+    'My stats',
+    'What do you remember about me?',
+    'Flip a coin',
     'Write me a cool bio',
   ]);
   const [confirmClearAi, setConfirmClearAi] = useState(false);
   const [clearingAi, setClearingAi] = useState(false);
-  const isNanoBotActive = activePeer?.username.toLowerCase() === 'nanobot';
-  const firebaseMessagesRef = useRef<(() => void) | null>(null);
-  const firebasePresenceRef = useRef<(() => void) | null>(null);
-  const firebaseTypingRef = useRef<(() => void) | null>(null);
-  const firebasePresenceCleanupRef = useRef<(() => void) | null>(null);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [memoryDrawerTab, setMemoryDrawerTab] = useState<'awareness' | 'memory'>('awareness');
+  const [memoryLoading, setMemoryLoading] = useState(false);
+  const [memoryEngineLabel, setMemoryEngineLabel] = useState('Nano AI · Learning Memory');
+  const [canTeachGlobal, setCanTeachGlobal] = useState(false);
+  const [confirmClearMem, setConfirmClearMem] = useState(false);
+  const [awarenessReport, setAwarenessReport] = useState<{
+    identity: { name: string; username: string; engineMode: string; engineLabel: string; chatTurns: number; database: string };
+    owner: { displayName: string; username: string; bio: string; postsCount: number; followersCount: number; echoesCount: number };
+    viewer: { displayName: string; username: string; isOwner: boolean; unreadNotifications: number; savedCount: number; draftsCount: number };
+    memory: { personalFactsCount: number; globalKnowledgeCount: number; totalLearned: number; topTopics: string[] };
+    platform: { users: number; posts: number; insights: number; chronicles: number; echoes: number; messages: number; trendingTags: string[] };
+    capabilities: string[];
+  } | null>(null);
+  const [userMemories, setUserMemories] = useState<Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>>([]);
+  const [globalKnowledge, setGlobalKnowledge] = useState<Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>>([]);
+  const [newMemoryText, setNewMemoryText] = useState('');
+  const [newMemoryScope, setNewMemoryScope] = useState<'user' | 'global'>('user');
+  const [savingMemory, setSavingMemory] = useState(false);
+  const [stickerTrayOpen, setStickerTrayOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [activeCall, setActiveCall] = useState<'audio' | 'video' | null>(null);
+  const [heartPopId, setHeartPopId] = useState<number | null>(null);
+  const [chatTheme, setChatTheme] = useState<ChatThemeId>(() => {
+    try {
+      const saved = window.localStorage.getItem('nanogram.chatTheme') as ChatThemeId | null;
+      return saved && saved in CHAT_THEMES ? saved : 'berry';
+    } catch {
+      return 'berry';
+    }
+  });
+  const isNanoBotActive = ['nano_ai', 'nanobot'].includes(activePeer?.username.toLowerCase() || '');
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -144,55 +210,11 @@ export function MessagesPage({
       setSearchResults([]);
       setReplyTarget(null);
       setEditingMessage(null);
-      if (firebaseMessagesRef.current) firebaseMessagesRef.current();
-      if (firebasePresenceRef.current) firebasePresenceRef.current();
-      if (firebaseTypingRef.current) firebaseTypingRef.current();
-      if (user) {
-        const chatId = getFirebaseChatId(user.id, peerId);
-        firebaseMessagesRef.current = listenToFirebaseMessages(chatId, (firebaseMessages) => {
-          if (firebaseMessages.length > 0) {
-            setMessages((existing) => {
-              const existingIds = new Set(existing.map((message) => String(message.id)));
-              const mirrored = firebaseMessages
-                .filter((message) => !existingIds.has(message.id))
-                .map((message): DirectMessage => ({
-                  id: Number.isFinite(Number(message.id)) ? Number(message.id) : existing.length + 1,
-                  fromSelf: message.senderId === user.id,
-                  body: message.text,
-                  createdAt: message.createdAt || Date.now(),
-                  editedAt: message.isEdited ? Date.now() : null,
-                  isUnsent: Boolean(message.isUnsent),
-                  readAt: message.seenBy?.[String(user.id)] ? Date.now() : null,
-                  replyTo: message.replyTo
-                    ? { id: Number(message.replyTo.messageId) || 0, body: message.replyTo.snippet, fromSelf: false }
-                    : null,
-                  mediaUrl: message.mediaUrl || null,
-                  mediaKind: message.mediaType === 'image' || message.mediaType === 'video' || message.mediaType === 'audio'
-                    ? message.mediaType
-                    : null,
-                  reactions: Object.entries(message.reactions || {}).map(([uid, emoji]) => ({
-                    emoji,
-                    count: 1,
-                    reactedByMe: Number(uid) === user.id,
-                  })),
-                  sharedPost: null,
-                }));
-              return [...existing, ...mirrored];
-            });
-          }
-        });
-        firebasePresenceRef.current = listenToFirebasePresence(peerId, (online) => setPeerOnline(online));
-        firebaseTypingRef.current = listenToFirebaseTyping(chatId, peerId, (typing) => setPeerTyping(typing));
-        void markFirebaseChatSeen(chatId, user.id);
-        void setFirebasePresence(user.id, true).then((cleanup) => {
-          firebasePresenceCleanupRef.current = cleanup;
-        });
-      }
       loadConversations();
     } catch {
       setMessageError('Could not open this conversation.');
     }
-  }, [loadConversations, user]);
+  }, [loadConversations]);
 
   useEffect(() => {
     loadConversations();
@@ -202,13 +224,6 @@ export function MessagesPage({
     const interval = window.setInterval(loadConversations, 8000);
     return () => window.clearInterval(interval);
   }, [loadConversations]);
-
-  useEffect(() => () => {
-    firebaseMessagesRef.current?.();
-    firebasePresenceRef.current?.();
-    firebaseTypingRef.current?.();
-    firebasePresenceCleanupRef.current?.();
-  }, []);
 
   useEffect(() => {
     apiRequest<{
@@ -254,7 +269,7 @@ export function MessagesPage({
   // Keep the open conversation fresh for read receipts, typing status, and fast Nano AI replies.
   useEffect(() => {
     if (!activePeer) return;
-    const pollMs = activePeer.username.toLowerCase() === 'nanobot' ? 1500 : 2500;
+    const pollMs = ['nano_ai', 'nanobot'].includes(activePeer.username.toLowerCase()) ? 1500 : 2500;
     const interval = window.setInterval(() => {
       apiRequest<{ messages: DirectMessage[]; isPeerTyping: boolean }>(`/api/messages/thread/${activePeer.id}`)
         .then((res) => {
@@ -295,9 +310,6 @@ export function MessagesPage({
         setMessages((prev) => prev.map((msg) => msg.id === editingMessage.id
           ? { ...msg, body: res.body, editedAt: res.editedAt }
           : msg));
-        if (user) {
-          await editFirebaseMessage(getFirebaseChatId(user.id, activePeer.id), String(editingMessage.id), draft.trim());
-        }
         setEditingMessage(null);
         setDraft('');
         return;
@@ -314,23 +326,6 @@ export function MessagesPage({
         },
       });
       setMessages((prev) => [...prev, res.message]);
-      if (user) {
-        await sendFirebaseMessage({
-          chatId: getFirebaseChatId(user.id, activePeer.id),
-          senderId: user.id,
-          recipientId: activePeer.id,
-          text: draft.trim(),
-          mediaUrl: attachment?.mediaUrl,
-          mediaType: attachment?.mediaKind,
-          replyTo: replyTarget
-            ? {
-                messageId: String(replyTarget.id),
-                senderName: replyTarget.fromSelf ? 'You' : activePeer.displayName,
-                snippet: replyTarget.body.slice(0, 120),
-              }
-            : null,
-        });
-      }
       setDraft('');
       setReplyTarget(null);
       setAttachment(null);
@@ -350,11 +345,13 @@ export function MessagesPage({
     setUploading(true);
     setMessageError('');
     try {
-      const uploaded = await uploadFirebaseChatMedia(
-        getFirebaseChatId(user.id, activePeer.id),
-        file
+      const formData = new FormData();
+      formData.append('media', file);
+      const uploaded = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+        '/api/messages/upload',
+        { method: 'POST', body: formData }
       );
-      setAttachment({ mediaUrl: uploaded.mediaUrl, mediaKind: uploaded.mediaType });
+      setAttachment({ mediaUrl: uploaded.mediaUrl, mediaKind: uploaded.mediaKind });
     } catch (err) {
       setMessageError((err as Error).message);
     } finally {
@@ -366,7 +363,6 @@ export function MessagesPage({
     if (!activePeer) return;
     if (!typingActiveRef.current) {
       typingActiveRef.current = true;
-      if (user) void setFirebaseTyping(getFirebaseChatId(user.id, activePeer.id), user.id, true);
       void apiRequest(`/api/messages/typing/${activePeer.id}`, {
         method: 'POST',
         body: { isTyping: true },
@@ -375,7 +371,6 @@ export function MessagesPage({
     if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = window.setTimeout(() => {
       typingActiveRef.current = false;
-      if (user) void setFirebaseTyping(getFirebaseChatId(user.id, activePeer.id), user.id, false);
       void apiRequest(`/api/messages/typing/${activePeer.id}`, {
         method: 'POST',
         body: { isTyping: false },
@@ -386,9 +381,6 @@ export function MessagesPage({
   const toggleReaction = async (messageId: number, emoji: string) => {
     if (!activePeer) return;
     try {
-      if (user) {
-        await toggleFirebaseReaction(getFirebaseChatId(user.id, activePeer.id), String(messageId), user.id, emoji);
-      }
       await apiRequest(`/api/messages/${messageId}/reaction`, {
         method: 'POST',
         body: { emoji },
@@ -410,13 +402,6 @@ export function MessagesPage({
     setConfirmUnsendId(null);
     try {
       await apiRequest(`/api/messages/${message.id}`, { method: 'DELETE' });
-      if (user) {
-        await unsendFirebaseMessage(
-          getFirebaseChatId(user.id, activePeer.id),
-          String(message.id),
-          message.mediaUrl || undefined
-        );
-      }
       setMessages((prev) => prev.map((item) => item.id === message.id
         ? { ...item, body: '', sharedPost: null, mediaUrl: null, mediaKind: null, isUnsent: true, reactions: [] }
         : item));
@@ -457,9 +442,11 @@ export function MessagesPage({
     setUploading(true);
     setMessageError('');
     try {
-      const uploaded = await uploadFirebaseChatMedia(
-        getFirebaseChatId(user.id, activePeer.id),
-        file
+      const formData = new FormData();
+      formData.append('media', file);
+      const uploaded = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+        '/api/messages/upload',
+        { method: 'POST', body: formData }
       );
       const res = await apiRequest<{ message: DirectMessage }>('/api/messages', {
         method: 'POST',
@@ -474,17 +461,6 @@ export function MessagesPage({
       setMessages((prev) => [...prev, res.message]);
       setReplyTarget(null);
       loadConversations();
-      if (user) {
-        void sendFirebaseMessage({
-          chatId: getFirebaseChatId(user.id, activePeer.id),
-          senderId: user.id,
-          recipientId: activePeer.id,
-          text: '',
-          mediaUrl: uploaded.mediaUrl,
-          mediaType: 'audio',
-          replyTo: null,
-        });
-      }
     } catch (err) {
       setMessageError(err instanceof Error ? err.message : 'Could not send voice message.');
     } finally {
@@ -791,7 +767,7 @@ export function MessagesPage({
               </div>
             )}
 
-            {/* Pinned Nano AI (@nanobot) Quick Entry */}
+            {/* Pinned Nano AI (@nano_ai) Quick Entry */}
             {!searchQuery.trim() && nanoBotInfo && (
               <div className="px-4 pb-2">
                 <button
@@ -802,16 +778,16 @@ export function MessagesPage({
                   <img
                     src={nanoBotInfo.avatarUrl || '/nanobot-avatar.svg'}
                     alt="Nano AI"
-                    className="w-10 h-10 rounded-full shrink-0 border border-white/15"
+                    className="w-10 h-10 rounded-full shrink-0 border border-white/15 object-cover"
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-sm font-semibold">
-                      <span className="truncate">{nanoBotInfo.displayName}</span>
+                      <span className="truncate">Nano AI</span>
                       <VerifiedBadge size="xs" />
                       <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
                     </div>
                     <div className="text-[11px] ng-muted truncate">
-                      @{nanoBotInfo.username} · Self-aware AI inside Nanogram
+                      Self-aware assistant · learns as you chat
                     </div>
                   </div>
                   <span
@@ -985,51 +961,129 @@ export function MessagesPage({
                 >
                   <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="sm" />
                   <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    <div className="flex items-center gap-1 text-sm font-semibold">
                       <span className="truncate">{activePeer.displayName}</span>
                       {activePeer.hasBadge && <VerifiedBadge size="xs" />}
                       {isNanoBotActive && (
                         <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
                       )}
+                      <ChevronRight className="w-3.5 h-3.5 ng-muted shrink-0" />
                     </div>
-                    <div className="text-xs ng-muted truncate inline-flex items-center gap-1.5">
-                      <span>@{activePeer.username}</span>
+                    <div className="text-xs ng-muted flex items-center gap-1.5 min-w-0">
+                      <span className="truncate">{activePeer.username}</span>
                       {(peerOnline || isNanoBotActive) && (
-                        <>
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                          <span>{isNanoBotActive ? 'Always online' : 'Active now'}</span>
-                        </>
+                        <span className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                          <span>
+                            {isNanoBotActive ? (
+                              <>
+                                <span className="hidden sm:inline">Always </span>online
+                              </>
+                            ) : (
+                              'Active'
+                            )}
+                          </span>
+                        </span>
                       )}
                     </div>
                   </div>
                 </button>
-                {isNanoBotActive && messages.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={clearingAi}
-                    onClick={() => {
-                      if (!confirmClearAi) {
-                        setConfirmClearAi(true);
-                        return;
-                      }
-                      setClearingAi(true);
-                      setConfirmClearAi(false);
-                      void apiRequest('/api/ai/reset', { method: 'POST' })
-                        .then(() => {
-                          setMessages([]);
-                          void loadConversations();
-                        })
-                        .catch((err) => setMessageError((err as Error).message))
-                        .finally(() => setClearingAi(false));
-                    }}
-                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border shrink-0 transition-colors ${
-                      confirmClearAi
-                        ? 'bg-rose-600 text-white border-rose-600'
-                        : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
-                    }`}
-                  >
-                    {clearingAi ? 'Clearing...' : confirmClearAi ? 'Confirm clear?' : 'Clear chat'}
-                  </button>
+                {!isNanoBotActive && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveCall('audio')}
+                      aria-label="Start audio call"
+                      className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+                    >
+                      <Phone className="w-5 h-5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveCall('video')}
+                      aria-label="Start video call"
+                      className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+                    >
+                      <Video className="w-5 h-5" />
+                    </button>
+                  </div>
+                )}
+                {isNanoBotActive && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMemoryDrawerOpen(true);
+                        setMemoryDrawerTab('awareness');
+                        setConfirmClearMem(false);
+                        setMemoryLoading(true);
+                        void Promise.all([
+                          apiRequest<{
+                            userMemories: Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>;
+                            globalKnowledge: Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>;
+                            engine?: { label: string };
+                            canTeachGlobal?: boolean;
+                          }>('/api/ai/memories'),
+                          apiRequest<{
+                            identity: { name: string; username: string; engineMode: string; engineLabel: string; chatTurns: number; database: string };
+                            owner: { displayName: string; username: string; bio: string; postsCount: number; followersCount: number; echoesCount: number };
+                            viewer: { displayName: string; username: string; isOwner: boolean; unreadNotifications: number; savedCount: number; draftsCount: number };
+                            memory: { personalFactsCount: number; globalKnowledgeCount: number; totalLearned: number; topTopics: string[] };
+                            platform: { users: number; posts: number; insights: number; chronicles: number; echoes: number; messages: number; trendingTags: string[] };
+                            capabilities: string[];
+                          }>('/api/ai/awareness'),
+                        ])
+                          .then(([memRes, awarenessRes]) => {
+                            setUserMemories(memRes.userMemories || []);
+                            setGlobalKnowledge(memRes.globalKnowledge || []);
+                            if (memRes.engine?.label) setMemoryEngineLabel(memRes.engine.label);
+                            setCanTeachGlobal(Boolean(memRes.canTeachGlobal));
+                            setAwarenessReport(awarenessRes);
+                          })
+                          .catch(() => {})
+                          .finally(() => setMemoryLoading(false));
+                      }}
+                      title="Nano AI Self-Awareness & Memory"
+                      aria-label="Open Nano AI Self-Awareness and Memory"
+                      className="min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border ng-border ng-surface-alt hover:opacity-85 inline-flex items-center justify-center gap-1"
+                    >
+                      <Brain className="w-4 h-4 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
+                      <span className="hidden sm:inline">Awareness</span>
+                    </button>
+                    {messages.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={clearingAi}
+                        title={confirmClearAi ? 'Tap again to clear chat' : 'Clear chat'}
+                        aria-label={confirmClearAi ? 'Confirm clear chat' : 'Clear chat'}
+                        onClick={() => {
+                          if (!confirmClearAi) {
+                            setConfirmClearAi(true);
+                            return;
+                          }
+                          setClearingAi(true);
+                          setConfirmClearAi(false);
+                          void apiRequest('/api/ai/reset', { method: 'POST' })
+                            .then(() => {
+                              setMessages([]);
+                              void loadConversations();
+                            })
+                            .catch((err) => setMessageError((err as Error).message))
+                            .finally(() => setClearingAi(false));
+                        }}
+                        className={`min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border shrink-0 transition-colors inline-flex items-center justify-center gap-1 ${
+                          confirmClearAi
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
+                        }`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span className={confirmClearAi ? 'inline' : 'hidden sm:inline'}>
+                          {clearingAi ? 'Clearing...' : confirmClearAi ? 'Confirm?' : 'Clear'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -1071,174 +1125,237 @@ export function MessagesPage({
                   </div>
                 )}
 
-                {messages.map((msg) => (
-                  <div
-                    key={msg.id}
-                    className={`flex flex-col ${msg.fromSelf ? 'items-end' : 'items-start'}`}
-                  >
-                    {msg.replyTo && (
-                      <div className={`max-w-[78%] sm:max-w-[65%] px-3 py-1.5 mb-1 rounded-xl text-[11px] ng-muted border ng-border ${
-                        msg.fromSelf ? 'mr-1' : 'ml-1'
-                      }`}>
-                        Replying to: {msg.replyTo.body || 'Message unavailable'}
-                      </div>
-                    )}
-                    <div
-                      className={`max-w-[78%] sm:max-w-[65%] rounded-2xl overflow-hidden ${
-                        msg.fromSelf ? 'ng-btn-primary' : 'ng-surface-alt border ng-border'
-                      }`}
-                    >
-                      {msg.isUnsent ? (
-                        <p className="px-3.5 py-2.5 text-sm italic opacity-75">Message unsent</p>
-                      ) : (
-                        <>
-                      {msg.mediaUrl && msg.mediaKind === 'image' && (
-                        <img src={msg.mediaUrl} alt="Shared image" className="max-h-80 max-w-full object-contain" />
-                      )}
-                      {msg.mediaUrl && msg.mediaKind === 'video' && (
-                        <video src={msg.mediaUrl} controls playsInline className="max-h-80 max-w-full" />
-                      )}
-                      {msg.mediaUrl && msg.mediaKind === 'audio' && (
-                        <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px] max-w-[min(19rem,76vw)]">
-                          <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
-                            <Mic className="w-3.5 h-3.5 shrink-0" />
-                            <span>Voice note</span>
-                          </div>
-                          <audio
-                            src={msg.mediaUrl}
-                            controls
-                            preload="metadata"
-                            className="w-full h-9"
-                          />
+                {messages.map((msg, idx) => {
+                  const prev = idx > 0 ? messages[idx - 1] : null;
+                  const showDivider =
+                    !prev ||
+                    msg.createdAt - prev.createdAt > 25 * 60 * 1000 ||
+                    new Date(msg.createdAt).toDateString() !== new Date(prev.createdAt).toDateString();
+                  const isLastIncoming =
+                    !msg.fromSelf &&
+                    !msg.isUnsent &&
+                    !messages.slice(idx + 1).some((m) => !m.fromSelf && !m.isUnsent);
+                  const activeTheme = CHAT_THEMES[chatTheme];
+
+                  return (
+                    <div key={msg.id} className="space-y-1">
+                      {showDivider && (
+                        <div className="py-2 text-center">
+                          <span className="text-[11px] font-medium tracking-wide ng-muted">
+                            {formatChatDivider(msg.createdAt)}
+                          </span>
                         </div>
                       )}
-                      {msg.sharedPost && (
-                        <button
-                          type="button"
-                          onClick={() => onNavigate(`/post/${msg.sharedPost?.id}`)}
-                          className="block w-full text-left border-b border-white/10"
-                        >
-                          <div className="w-60 aspect-[4/3] bg-black/15">
-                            <MediaFrame
-                              src={msg.sharedPost.mediaUrl}
-                              kind={msg.sharedPost.mediaKind}
-                              alt={msg.sharedPost.caption}
-                              controls={false}
-                            />
-                          </div>
-                          <div className="px-3 py-2 space-y-0.5">
-                            <div className="text-[11px] font-semibold opacity-80">
-                              {msg.sharedPost.postType === 'insight' ? 'Insight' : 'Post'} · @{msg.sharedPost.authorUsername}
-                            </div>
-                            {msg.sharedPost.caption && (
-                              <div className="text-xs line-clamp-2 opacity-90">{msg.sharedPost.caption}</div>
-                            )}
-                          </div>
-                        </button>
-                      )}
-                      {msg.body && <p className="px-3.5 py-2.5 text-sm leading-relaxed">{msg.body}</p>}
-                        </>
-                      )}
-                    </div>
-                    {msg.reactions.length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {msg.reactions.map((reaction) => (
-                          <button
-                            key={reaction.emoji}
-                            type="button"
-                            onClick={() => toggleReaction(msg.id, reaction.emoji)}
-                            aria-label={`${reaction.emoji} reaction, ${reaction.count} total`}
-                            className={`px-2 py-0.5 rounded-full border text-xs ng-surface ${
-                              reaction.reactedByMe ? 'border-blue-500' : 'ng-border'
+                      <div className={`flex flex-col ${msg.fromSelf ? 'items-end' : 'items-start'}`}>
+                        {msg.replyTo && (
+                          <div
+                            className={`flex flex-col gap-0.5 mb-1 max-w-[78%] sm:max-w-[65%] ${
+                              msg.fromSelf ? 'items-end pr-2 border-r-2 border-white/25' : 'items-start pl-2 border-l-2 border-white/25 ml-9'
                             }`}
                           >
-                            {reaction.emoji} {reaction.count}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <div className={`flex items-center gap-2 mt-1 px-1 ${msg.fromSelf ? 'flex-row-reverse' : ''}`}>
-                      <span className="text-[10px] ng-muted font-mono-num">
-                        {formatRelativeTime(msg.createdAt)}{msg.editedAt ? ' · edited' : ''}
-                      </span>
-                      {!msg.isUnsent && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (editingMessage) setDraft('');
-                              setEditingMessage(null);
-                              setAttachment(null);
-                              setReplyTarget(msg);
+                            <span className="text-[11px] ng-muted">
+                              {msg.fromSelf ? 'You replied' : `${activePeer.displayName} replied`}
+                            </span>
+                            <div className="px-3 py-1.5 rounded-2xl text-xs ng-surface-alt ng-muted opacity-90 line-clamp-2">
+                              {msg.replyTo.body || 'Message unavailable'}
+                            </div>
+                          </div>
+                        )}
+                        <div className={`flex items-end gap-2 max-w-full ${msg.fromSelf ? 'justify-end' : 'justify-start'}`}>
+                          {!msg.fromSelf && (
+                            <div className="shrink-0 mb-0.5">
+                              <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="xs" />
+                            </div>
+                          )}
+                          <div
+                            onDoubleClick={() => {
+                              if (msg.isUnsent) return;
+                              setHeartPopId(msg.id);
+                              window.setTimeout(() => setHeartPopId((cur) => (cur === msg.id ? null : cur)), 650);
+                              void toggleReaction(msg.id, '❤️');
                             }}
-                            aria-label="Reply to message"
-                            className="text-[10px] ng-muted hover:opacity-70 flex items-center gap-1"
+                            style={
+                              msg.fromSelf && !msg.isUnsent
+                                ? { background: activeTheme.bubble }
+                                : undefined
+                            }
+                            className={`relative max-w-[76vw] sm:max-w-[60%] rounded-[22px] overflow-hidden select-text cursor-pointer transition-transform active:scale-[0.99] ${
+                              msg.fromSelf
+                                ? 'text-white shadow-md'
+                                : 'ng-surface-alt border ng-border'
+                            }`}
                           >
-                            <Reply className="w-3 h-3" /> Reply
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setReactionMenuMessageId((current) => current === msg.id ? null : msg.id)}
-                            aria-label="React to message"
-                            className="ng-muted hover:opacity-70"
-                          >
-                            <SmilePlus className="w-3.5 h-3.5" />
-                          </button>
-                          {msg.fromSelf && (
+                            {heartPopId === msg.id && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 text-4xl animate-ping"
+                              >
+                                ❤️
+                              </span>
+                            )}
+                            {msg.isUnsent ? (
+                              <p className="px-3.5 py-2.5 text-sm italic opacity-75">Message unsent</p>
+                            ) : (
+                              <>
+                                {msg.mediaUrl && msg.mediaKind === 'image' && (
+                                  <img src={msg.mediaUrl} alt="Shared image" className="max-h-80 max-w-full object-contain" />
+                                )}
+                                {msg.mediaUrl && msg.mediaKind === 'video' && (
+                                  <video src={msg.mediaUrl} controls playsInline className="max-h-80 max-w-full" />
+                                )}
+                                {msg.mediaUrl && msg.mediaKind === 'audio' && (
+                                  <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px] max-w-[min(19rem,76vw)]">
+                                    <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
+                                      <Mic className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Voice note</span>
+                                    </div>
+                                    <audio
+                                      src={msg.mediaUrl}
+                                      controls
+                                      preload="metadata"
+                                      className="w-full h-9"
+                                    />
+                                  </div>
+                                )}
+                                {msg.sharedPost && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onNavigate(`/post/${msg.sharedPost?.id}`)}
+                                    className="block w-full text-left border-b border-white/10"
+                                  >
+                                    <div className="w-60 aspect-[4/3] bg-black/15">
+                                      <MediaFrame
+                                        src={msg.sharedPost.mediaUrl}
+                                        kind={msg.sharedPost.mediaKind}
+                                        alt={msg.sharedPost.caption}
+                                        controls={false}
+                                      />
+                                    </div>
+                                    <div className="px-3 py-2 space-y-0.5">
+                                      <div className="text-[11px] font-semibold opacity-80">
+                                        {msg.sharedPost.postType === 'insight' ? 'Insight' : 'Post'} · @{msg.sharedPost.authorUsername}
+                                      </div>
+                                      {msg.sharedPost.caption && (
+                                        <div className="text-xs line-clamp-2 opacity-90">{msg.sharedPost.caption}</div>
+                                      )}
+                                    </div>
+                                  </button>
+                                )}
+                                {msg.body && (
+                                  <p className="px-4 py-2.5 text-[14.5px] leading-snug whitespace-pre-wrap break-words">
+                                    {msg.body}
+                                  </p>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        {msg.reactions.length > 0 && (
+                          <div className={`flex flex-wrap gap-1 -mt-1.5 z-10 ${msg.fromSelf ? 'mr-2' : 'ml-10'}`}>
+                            {msg.reactions.map((reaction) => (
+                              <button
+                                key={reaction.emoji}
+                                type="button"
+                                onClick={() => toggleReaction(msg.id, reaction.emoji)}
+                                aria-label={`${reaction.emoji} reaction, ${reaction.count} total`}
+                                className={`px-2 py-0.5 rounded-full border text-xs ng-surface shadow-xs ${
+                                  reaction.reactedByMe ? 'border-pink-500' : 'ng-border'
+                                }`}
+                              >
+                                {reaction.emoji} {reaction.count > 1 ? reaction.count : ''}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {isLastIncoming && msg.reactions.length === 0 && (
+                          <span className="ml-10 mt-1 text-[11px] ng-muted">
+                            Double tap to ❤️
+                          </span>
+                        )}
+                        <div className={`flex items-center gap-2 mt-1 px-1 ${msg.fromSelf ? 'flex-row-reverse' : 'ml-9'}`}>
+                          <span className="text-[10px] ng-muted font-mono-num">
+                            {formatRelativeTime(msg.createdAt)}{msg.editedAt ? ' · edited' : ''}
+                          </span>
+                          {!msg.isUnsent && (
                             <>
-                              {!msg.isUnsent && msg.body && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setEditingMessage(msg);
-                                    setReplyTarget(null);
-                                    setAttachment(null);
-                                    setDraft(msg.body);
-                                  }}
-                                  aria-label="Edit message"
-                                  className="ng-muted hover:opacity-70"
-                                >
-                                  <Pencil className="w-3 h-3" />
-                                </button>
-                              )}
                               <button
                                 type="button"
-                                onClick={() => void unsendMessage(msg)}
-                                aria-label={confirmUnsendId === msg.id ? 'Confirm unsend message' : 'Unsend message'}
-                                title={confirmUnsendId === msg.id ? 'Tap again to unsend' : 'Unsend'}
-                                className={
-                                  confirmUnsendId === msg.id
-                                    ? 'px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold'
-                                    : 'ng-muted hover:opacity-70'
-                                }
+                                onClick={() => {
+                                  if (editingMessage) setDraft('');
+                                  setEditingMessage(null);
+                                  setAttachment(null);
+                                  setReplyTarget(msg);
+                                }}
+                                aria-label="Reply to message"
+                                className="text-[10px] ng-muted hover:opacity-70 flex items-center gap-1"
                               >
-                                {confirmUnsendId === msg.id ? 'Unsend?' : <Trash2 className="w-3 h-3" />}
+                                <Reply className="w-3 h-3" /> Reply
                               </button>
+                              <button
+                                type="button"
+                                onClick={() => setReactionMenuMessageId((current) => current === msg.id ? null : msg.id)}
+                                aria-label="React to message"
+                                className="ng-muted hover:opacity-70"
+                              >
+                                <SmilePlus className="w-3.5 h-3.5" />
+                              </button>
+                              {msg.fromSelf && (
+                                <>
+                                  {!msg.isUnsent && msg.body && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMessage(msg);
+                                        setReplyTarget(null);
+                                        setAttachment(null);
+                                        setDraft(msg.body);
+                                      }}
+                                      aria-label="Edit message"
+                                      className="ng-muted hover:opacity-70"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => void unsendMessage(msg)}
+                                    aria-label={confirmUnsendId === msg.id ? 'Confirm unsend message' : 'Unsend message'}
+                                    title={confirmUnsendId === msg.id ? 'Tap again to unsend' : 'Unsend'}
+                                    className={
+                                      confirmUnsendId === msg.id
+                                        ? 'px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold'
+                                        : 'ng-muted hover:opacity-70'
+                                    }
+                                  >
+                                    {confirmUnsendId === msg.id ? 'Unsend?' : <Trash2 className="w-3 h-3" />}
+                                  </button>
+                                </>
+                              )}
                             </>
                           )}
-                        </>
-                      )}
-                    </div>
-                    {reactionMenuMessageId === msg.id && (
-                      <div className="flex gap-1 mt-1 p-1 rounded-full ng-surface border ng-border">
-                        {MESSAGE_REACTIONS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => void toggleReaction(msg.id, emoji)}
-                            aria-label={`React with ${emoji}`}
-                            className="w-8 h-8 rounded-full hover:bg-black/10"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
+                        </div>
+                        {reactionMenuMessageId === msg.id && (
+                          <div className={`flex gap-1 mt-1 p-1 rounded-full ng-surface border ng-border ${msg.fromSelf ? '' : 'ml-9'}`}>
+                            {MESSAGE_REACTIONS.map((emoji) => (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() => void toggleReaction(msg.id, emoji)}
+                                aria-label={`React with ${emoji}`}
+                                className="w-8 h-8 rounded-full hover:bg-black/10"
+                              >
+                                {emoji}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {msg.fromSelf && msg.id === lastOutgoingMessageId && msg.readAt && (
+                          <span className="text-[10px] ng-muted mt-0.5 px-1">Seen</span>
+                        )}
                       </div>
-                    )}
-                    {msg.fromSelf && msg.id === lastOutgoingMessageId && msg.readAt && (
-                      <span className="text-[10px] ng-muted mt-0.5 px-1">Seen</span>
-                    )}
-                  </div>
-                ))}
+                    </div>
+                  );
+                })}
                 {peerTyping && (
                   <p className="text-xs ng-muted inline-flex items-center gap-1.5 px-1">
                     {isNanoBotActive && (
@@ -1251,6 +1368,38 @@ export function MessagesPage({
               </div>
 
               <div className="border-t ng-border p-3 pb-[86px] lg:pb-3 space-y-2">
+                {isNanoBotActive && !recording && !editingMessage && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                    {[
+                      { label: 'Who is the owner?', prompt: 'Who is the owner?' },
+                      { label: 'Daily briefing', prompt: 'Daily briefing' },
+                      { label: 'Who are you?', prompt: 'Who are you?' },
+                      { label: 'Top creators', prompt: 'Top creators' },
+                      { label: 'My stats', prompt: 'My stats' },
+                      { label: 'Stats', prompt: 'Live Nanogram stats' },
+                      { label: 'Flip a coin', prompt: 'Flip a coin' },
+                      { label: 'Caption', prompt: 'Write a caption for sunset vibes' },
+                      { label: 'Post ideas', prompt: 'Give me 5 post ideas' },
+                      { label: 'Joke', prompt: 'Tell me a joke' },
+                      { label: 'Quote', prompt: 'Motivate me' },
+                      { label: 'Fun fact', prompt: 'Tell me a fun fact' },
+                      { label: 'My memory', prompt: 'What do you remember about me?' },
+                      { label: 'Note idea', prompt: 'Give me a note idea' },
+                    ].map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        onClick={() => {
+                          setDraft(chip.prompt);
+                          announceTyping();
+                        }}
+                        className="px-3 py-1 rounded-lg border ng-border ng-surface-alt text-[11px] font-medium whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity"
+                      >
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
                 {(replyTarget || editingMessage || attachment) && (
                   <div className="flex items-center gap-2 text-xs ng-muted">
@@ -1304,57 +1453,196 @@ export function MessagesPage({
                     </button>
                   </div>
                 ) : (
-                  <form onSubmit={sendMessage} className="flex items-center gap-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*,video/*,audio/*"
-                      className="hidden"
-                      onChange={(event) => {
-                        const file = event.currentTarget.files?.[0];
-                        if (file) void uploadAttachment(file);
-                        event.currentTarget.value = '';
+                  <div className="space-y-2">
+                    {stickerTrayOpen && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-2 rounded-2xl ng-surface-alt border ng-border">
+                        {QUICK_STICKERS.map((emoji) => (
+                          <button
+                            key={emoji}
+                            type="button"
+                            onClick={() => {
+                              setDraft((d) => `${d}${emoji}`);
+                              setStickerTrayOpen(false);
+                              announceTyping();
+                            }}
+                            className="w-9 h-9 rounded-full hover:bg-white/10 text-xl flex items-center justify-center shrink-0"
+                          >
+                            {emoji}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {plusMenuOpen && (
+                      <div className="p-3 rounded-2xl ng-surface-alt border ng-border space-y-2.5">
+                        <div className="flex items-center gap-2 text-xs font-semibold ng-muted">
+                          <Palette className="w-3.5 h-3.5" />
+                          <span>Chat theme</span>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          {(Object.keys(CHAT_THEMES) as ChatThemeId[]).map((id) => {
+                            const theme = CHAT_THEMES[id];
+                            const active = chatTheme === id;
+                            return (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => {
+                                  setChatTheme(id);
+                                  try {
+                                    window.localStorage.setItem('nanogram.chatTheme', id);
+                                  } catch {
+                                    // ignore storage errors
+                                  }
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-all ${
+                                  active ? 'border-white text-white' : 'ng-border ng-muted'
+                                }`}
+                                style={active ? { background: theme.bubble } : undefined}
+                              >
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full"
+                                  style={{ backgroundColor: theme.swatch }}
+                                />
+                                <span>{theme.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {!isNanoBotActive && (
+                          <div className="flex gap-2 pt-1 border-t ng-border">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                setActiveCall('audio');
+                              }}
+                              className="flex-1 py-2 rounded-xl border ng-border text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-white/5"
+                            >
+                              <Phone className="w-3.5 h-3.5" /> Audio call
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPlusMenuOpen(false);
+                                setActiveCall('video');
+                              }}
+                              className="flex-1 py-2 rounded-xl border ng-border text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-white/5"
+                            >
+                              <Video className="w-3.5 h-3.5" /> Video call
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    <form
+                      onSubmit={(e) => {
+                        setStickerTrayOpen(false);
+                        setPlusMenuOpen(false);
+                        void sendMessage(e);
                       }}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={uploading || Boolean(editingMessage)}
-                      aria-label="Attach image, video, or audio"
-                      className="min-w-[40px] min-h-[40px] rounded-xl ng-muted flex items-center justify-center disabled:opacity-40"
+                      className="flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-full border ng-border ng-surface-alt min-h-[50px]"
                     >
-                      <ImagePlus className="w-5 h-5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void startVoiceRecording()}
-                      disabled={uploading || Boolean(editingMessage)}
-                      aria-label="Record voice message"
-                      className="min-w-[40px] min-h-[40px] rounded-xl flex items-center justify-center ng-muted hover:text-[#5b9bff] disabled:opacity-40"
-                    >
-                      <Mic className="w-5 h-5" />
-                    </button>
-                    <input
-                      type="text"
-                      value={draft}
-                      onChange={(event) => {
-                        setDraft(event.target.value);
-                        if (!editingMessage) announceTyping();
-                      }}
-                      placeholder={uploading ? 'Uploading media…' : editingMessage ? 'Edit your message...' : 'Write a message...'}
-                      maxLength={1000}
-                      className="flex-1 px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-                      style={{ color: 'var(--ng-text)' }}
-                    />
-                    <button
-                      type="submit"
-                      disabled={(!draft.trim() && !attachment) || sending || uploading}
-                      aria-label={editingMessage ? 'Save edited message' : 'Send message'}
-                      className="min-w-[44px] min-h-[44px] rounded-xl ng-btn-primary flex items-center justify-center disabled:opacity-45"
-                    >
-                      {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                    </button>
-                  </form>
+                      <input
+                        ref={cameraInputRef}
+                        type="file"
+                        accept="image/*,video/*"
+                        capture="environment"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) void uploadAttachment(file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept="image/*,video/*,audio/*"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) void uploadAttachment(file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => cameraInputRef.current?.click()}
+                        disabled={uploading || Boolean(editingMessage)}
+                        aria-label="Open camera"
+                        className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 disabled:opacity-40 shadow-sm"
+                        style={{ background: CHAT_THEMES[chatTheme].bubble }}
+                      >
+                        <Camera className="w-4 h-4" />
+                      </button>
+                      <input
+                        type="text"
+                        value={draft}
+                        onChange={(event) => {
+                          setDraft(event.target.value);
+                          if (!editingMessage) announceTyping();
+                        }}
+                        placeholder={uploading ? 'Uploading media…' : editingMessage ? 'Edit your message...' : 'Message...'}
+                        maxLength={1000}
+                        className="flex-1 min-w-0 px-2 py-1.5 bg-transparent text-sm outline-none"
+                        style={{ color: 'var(--ng-text)' }}
+                      />
+                      {draft.trim() || attachment ? (
+                        <button
+                          type="submit"
+                          disabled={(!draft.trim() && !attachment) || sending || uploading}
+                          aria-label={editingMessage ? 'Save edited message' : 'Send message'}
+                          className="h-9 px-4 rounded-full text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 disabled:opacity-45"
+                          style={{ background: CHAT_THEMES[chatTheme].bubble }}
+                        >
+                          {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void startVoiceRecording()}
+                            disabled={uploading || Boolean(editingMessage)}
+                            aria-label="Record voice message"
+                            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-40"
+                          >
+                            <Mic className="w-5 h-5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            disabled={uploading || Boolean(editingMessage)}
+                            aria-label="Attach image, video, or audio"
+                            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-40"
+                          >
+                            <ImagePlus className="w-5 h-5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStickerTrayOpen((s) => !s);
+                              setPlusMenuOpen(false);
+                            }}
+                            aria-label="Quick stickers and emojis"
+                            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10"
+                          >
+                            <Smile className="w-5 h-5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlusMenuOpen((p) => !p);
+                              setStickerTrayOpen(false);
+                            }}
+                            aria-label="More chat options"
+                            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10"
+                          >
+                            <Plus className="w-5 h-5" />
+                          </button>
+                        </div>
+                      )}
+                    </form>
+                  </div>
                 )}
               </div>
             </>
@@ -1369,6 +1657,393 @@ export function MessagesPage({
           )}
         </section>
       </div>
+
+      {/* Nano AI Memory & Self-Awareness Drawer */}
+      {memoryDrawerOpen && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/60 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setMemoryDrawerOpen(false)}
+        >
+          <div
+            className="w-full max-w-md max-h-[82vh] ng-surface border ng-border rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b ng-border flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-2xl flex items-center justify-center bg-[#5b9bff]/15 text-[#5b9bff] shrink-0">
+                  <Brain className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="font-display text-base font-bold truncate">Nano AI Hub</h2>
+                  <p className="text-[11px] ng-muted truncate">{memoryEngineLabel}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMemoryDrawerOpen(false)}
+                aria-label="Close Nano AI Hub"
+                className="w-9 h-9 rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 pt-3 flex gap-2 border-b ng-border pb-3">
+              <button
+                type="button"
+                onClick={() => setMemoryDrawerTab('awareness')}
+                className={`flex-1 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                  memoryDrawerTab === 'awareness'
+                    ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                    : 'ng-border ng-muted hover:opacity-85'
+                }`}
+              >
+                Self-Awareness
+              </button>
+              <button
+                type="button"
+                onClick={() => setMemoryDrawerTab('memory')}
+                className={`flex-1 py-2 rounded-xl text-xs font-semibold border transition-colors ${
+                  memoryDrawerTab === 'memory'
+                    ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                    : 'ng-border ng-muted hover:opacity-85'
+                }`}
+              >
+                Memory ({userMemories.length + globalKnowledge.length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              {memoryLoading ? (
+                <p className="text-xs ng-muted text-center py-6">Syncing live self-awareness…</p>
+              ) : memoryDrawerTab === 'awareness' && awarenessReport ? (
+                <>
+                  <div className="rounded-2xl p-4 ng-surface-alt border ng-border space-y-1.5">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-[#5b9bff]">Creator & Owner</p>
+                    <p className="text-sm font-bold">
+                      {awarenessReport.owner.displayName}{' '}
+                      <span className="font-normal ng-muted">@{awarenessReport.owner.username}</span>
+                    </p>
+                    <p className="text-xs ng-muted leading-snug">{awarenessReport.owner.bio}</p>
+                    <p className="text-[11px] ng-muted pt-1">
+                      {awarenessReport.owner.postsCount} posts · {awarenessReport.owner.followersCount} nantaggers ·{' '}
+                      {awarenessReport.owner.echoesCount} Echoes
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="rounded-xl p-3 ng-surface-alt border ng-border">
+                      <p className="text-[10px] uppercase tracking-wider ng-muted">Recognized You</p>
+                      <p className="text-xs font-semibold mt-0.5 truncate">
+                        @{awarenessReport.viewer.username}
+                        {awarenessReport.viewer.isOwner ? ' · Owner' : ''}
+                      </p>
+                      <p className="text-[11px] ng-muted mt-0.5">
+                        {awarenessReport.viewer.unreadNotifications} unread · {awarenessReport.viewer.savedCount} saved
+                      </p>
+                    </div>
+                    <div className="rounded-xl p-3 ng-surface-alt border ng-border">
+                      <p className="text-[10px] uppercase tracking-wider ng-muted">Live Awareness</p>
+                      <p className="text-xs font-semibold mt-0.5">
+                        {awarenessReport.platform.users} members · {awarenessReport.platform.posts} posts
+                      </p>
+                      <p className="text-[11px] ng-muted mt-0.5">
+                        {awarenessReport.platform.chronicles} Chronicles · {awarenessReport.platform.echoes} Echoes
+                      </p>
+                    </div>
+                    <div className="rounded-xl p-3 ng-surface-alt border ng-border">
+                      <p className="text-[10px] uppercase tracking-wider ng-muted">Learned Memory</p>
+                      <p className="text-xs font-semibold mt-0.5">
+                        {awarenessReport.memory.personalFactsCount} personal · {awarenessReport.memory.globalKnowledgeCount} global
+                      </p>
+                      <p className="text-[11px] ng-muted mt-0.5">
+                        {awarenessReport.identity.chatTurns} chat turns synced
+                      </p>
+                    </div>
+                    <div className="rounded-xl p-3 ng-surface-alt border ng-border">
+                      <p className="text-[10px] uppercase tracking-wider ng-muted">Storage</p>
+                      <p className="text-xs font-semibold mt-0.5 truncate">{awarenessReport.identity.database}</p>
+                      <p className="text-[11px] ng-muted mt-0.5 truncate">
+                        {awarenessReport.platform.trendingTags.slice(0, 2).join(' ') || 'Live synced'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {awarenessReport.memory.topTopics.length > 0 && (
+                    <div className="space-y-1.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wider ng-muted">Topics I learned you like</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {awarenessReport.memory.topTopics.map((topic) => (
+                          <span
+                            key={topic}
+                            className="px-2.5 py-1 rounded-full text-[11px] font-medium ng-surface-alt border ng-border capitalize"
+                          >
+                            {topic}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider ng-muted">What I can do</p>
+                    <ul className="space-y-1.5 text-xs ng-muted">
+                      {awarenessReport.capabilities.map((cap) => (
+                        <li key={cap} className="flex items-start gap-2">
+                          <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5" style={{ color: 'var(--ng-brand-blue)' }} />
+                          <span>{cap}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div className="space-y-2">
+                    <p className="text-[10px] font-bold uppercase tracking-wider ng-muted">Quick test</p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {['Who is the owner?', 'Who are you?', 'Daily briefing', 'Top creators', 'My stats'].map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => {
+                            setDraft(q);
+                            setMemoryDrawerOpen(false);
+                            announceTyping();
+                          }}
+                          className="px-3 py-1.5 rounded-xl border ng-border ng-surface-alt text-[11px] font-semibold hover:opacity-85"
+                        >
+                          {q}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* Teach Nano AI Form */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const val = newMemoryText.trim();
+                      if (!val || savingMemory) return;
+                      setSavingMemory(true);
+                      void apiRequest<{ memory: { id: number; category: string; value: string; scope: 'user' | 'global' } }>(
+                        '/api/ai/memories',
+                        {
+                          method: 'POST',
+                          body: { value: val, category: 'note', scope: canTeachGlobal ? newMemoryScope : 'user' },
+                        }
+                      )
+                        .then((res) => {
+                          if (res.memory.scope === 'global') {
+                            setGlobalKnowledge((prev) => [res.memory, ...prev.filter((m) => m.id !== res.memory.id)]);
+                          } else {
+                            setUserMemories((prev) => [res.memory, ...prev.filter((m) => m.id !== res.memory.id)]);
+                          }
+                          setNewMemoryText('');
+                        })
+                        .catch(() => {})
+                        .finally(() => setSavingMemory(false));
+                    }}
+                    className="space-y-2.5"
+                  >
+                    <label className="text-xs font-semibold ng-muted block">
+                      Teach Nano AI something new
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newMemoryText}
+                        onChange={(e) => setNewMemoryText(e.target.value)}
+                        placeholder="e.g. I prefer bold short captions"
+                        maxLength={280}
+                        className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!newMemoryText.trim() || savingMemory}
+                        className="px-4 py-2.5 rounded-xl text-xs font-semibold ng-btn-primary shrink-0 disabled:opacity-45"
+                      >
+                        Save
+                      </button>
+                    </div>
+                    {canTeachGlobal && (
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setNewMemoryScope('user')}
+                          className={`px-3 py-1 rounded-full text-[11px] font-semibold border ${
+                            newMemoryScope === 'user'
+                              ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                              : 'ng-border ng-muted'
+                          }`}
+                        >
+                          Just for me
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewMemoryScope('global')}
+                          className={`px-3 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 ${
+                            newMemoryScope === 'global'
+                              ? 'border-emerald-500 bg-emerald-500/15 text-emerald-400'
+                              : 'ng-border ng-muted'
+                          }`}
+                        >
+                          <Globe2 className="w-3 h-3" />
+                          Global (all users)
+                        </button>
+                      </div>
+                    )}
+                  </form>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider ng-muted">
+                        What I know about you ({userMemories.length})
+                      </h3>
+                      <div className="flex items-center gap-1.5">
+                        {userMemories.length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const payload = JSON.stringify({ userMemories, globalKnowledge }, null, 2);
+                                const blob = new Blob([payload], { type: 'application/json' });
+                                const url = URL.createObjectURL(blob);
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = 'nano-ai-memory.json';
+                                a.click();
+                                URL.revokeObjectURL(url);
+                              }}
+                              className="px-2.5 py-1 rounded-lg border ng-border text-[10px] font-semibold ng-muted hover:opacity-85"
+                            >
+                              Export JSON
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!confirmClearMem) {
+                                  setConfirmClearMem(true);
+                                  return;
+                                }
+                                setConfirmClearMem(false);
+                                void apiRequest('/api/ai/memories', { method: 'DELETE' })
+                                  .then(() => setUserMemories([]))
+                                  .catch(() => {});
+                              }}
+                              className={`px-2.5 py-1 rounded-lg border text-[10px] font-semibold ${
+                                confirmClearMem
+                                  ? 'bg-rose-600 text-white border-rose-600'
+                                  : 'ng-border text-rose-400 hover:opacity-85'
+                              }`}
+                            >
+                              {confirmClearMem ? 'Confirm clear?' : 'Clear all'}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                    {userMemories.length === 0 ? (
+                      <p className="text-xs ng-muted py-3 px-3.5 rounded-xl ng-surface-alt border ng-border">
+                        Chat with Nano AI or say “Remember that…” — it automatically learns your preferences and topics here.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {userMemories.map((mem) => (
+                          <div
+                            key={mem.id}
+                            className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl ng-surface-alt border ng-border"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#5b9bff]">
+                                {mem.category}
+                              </span>
+                              <p className="text-xs leading-snug break-words mt-0.5">{mem.value}</p>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label="Forget memory"
+                              onClick={() => {
+                                void apiRequest(`/api/ai/memories/${mem.id}`, { method: 'DELETE' })
+                                  .then(() => setUserMemories((prev) => prev.filter((m) => m.id !== mem.id)))
+                                  .catch(() => {});
+                              }}
+                              className="p-1.5 rounded-lg ng-muted hover:text-rose-500 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {globalKnowledge.length > 0 && (
+                    <div className="space-y-2">
+                      <h3 className="text-xs font-bold uppercase tracking-wider ng-muted flex items-center gap-1.5">
+                        <Globe2 className="w-3.5 h-3.5" />
+                        Owner-taught knowledge ({globalKnowledge.length})
+                      </h3>
+                      <div className="space-y-1.5">
+                        {globalKnowledge.map((mem) => (
+                          <div
+                            key={mem.id}
+                            className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl ng-surface-alt border ng-border"
+                          >
+                            <p className="text-xs leading-snug break-words">{mem.value}</p>
+                            {canTeachGlobal && (
+                              <button
+                                type="button"
+                                aria-label="Remove global knowledge"
+                                onClick={() => {
+                                  void apiRequest(`/api/ai/memories/${mem.id}`, { method: 'DELETE' })
+                                    .then(() => setGlobalKnowledge((prev) => prev.filter((m) => m.id !== mem.id)))
+                                    .catch(() => {});
+                                }}
+                                className="p-1.5 rounded-lg ng-muted hover:text-rose-500 shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeCall && activePeer && (
+        <ChatCallModal
+          peer={activePeer}
+          kind={activeCall}
+          onEnd={(durationSec) => {
+            const callKind = activeCall;
+            setActiveCall(null);
+            const durText =
+              durationSec >= 1
+                ? `${Math.floor(durationSec / 60)}:${String(durationSec % 60).padStart(2, '0')}`
+                : 'missed';
+            const body =
+              callKind === 'video'
+                ? `🎥 Video call (${durText})`
+                : `📞 Audio call (${durText})`;
+            void apiRequest<{ message: DirectMessage }>('/api/messages', {
+              method: 'POST',
+              body: { receiverId: activePeer.id, body },
+            })
+              .then((res) => {
+                setMessages((prev) => [...prev, res.message]);
+                void loadConversations();
+              })
+              .catch(() => {});
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -48,9 +48,11 @@ export interface PostItem {
   mediaUrl: string;
   mediaKind: 'image' | 'video';
   sharesCount: number;
+  repostsCount?: number;
   likesCount: number;
   commentsCount: number;
   isLiked: boolean;
+  isReposted?: boolean;
   isSaved?: boolean;
   createdAt: number;
   taggedUsers?: PostTag[];
@@ -137,6 +139,8 @@ export interface ChronicleEditorMeta {
   stickers?: ChronicleStickerOverlay[];
   bakedImage?: boolean;
   pollPosition?: { x: number; y: number };
+  trimStartSec?: number;
+  trimEndSec?: number;
 }
 
 export interface ChroniclePoll {
@@ -279,6 +283,7 @@ export interface NotificationItem {
     displayName: string;
     avatarUrl: string;
     hasBadge?: boolean;
+    isNantagged?: boolean;
   } | null;
   postPreview: {
     id: number;
@@ -288,3 +293,116 @@ export interface NotificationItem {
   } | null;
 }
 
+export interface ChronicleHighlight {
+  id: number;
+  title: string;
+  coverUrl: string;
+  createdAt: number;
+  items: ChronicleItem[];
+}
+
+export type UserListType = 'inner_circle' | 'restricted' | 'favorite' | 'muted';
+
+export interface UserPreferences {
+  profileType: 'personal' | 'creator' | 'business';
+  hideLikeCounts: boolean;
+  limitInteractions: boolean;
+  hiddenWords: string;
+  messageReplies: 'everyone' | 'nantaggers' | 'off';
+  tagsMode: 'everyone' | 'nantaggers' | 'off';
+  commentsMode: 'everyone' | 'nantaggers' | 'off';
+  allowReuse: boolean;
+  saveChroniclesArchive: boolean;
+  showLocationOnChronicles: boolean;
+  crosspostEchoes: boolean;
+  reducedMotion: boolean;
+  highContrastCaptions: boolean;
+  language: string;
+  dailyLimitMinutes: number;
+  breakReminderEnabled: boolean;
+  teenSupervision: boolean;
+  wideLayout: boolean;
+}
+
+export interface ActivitySummary {
+  postsCount: number;
+  insightsCount: number;
+  repostsCount: number;
+  savedCount: number;
+  echoesCount: number;
+  likesGivenCount: number;
+  likesReceivedCount: number;
+  commentsGivenCount: number;
+  commentsReceivedCount: number;
+  chroniclesCount: number;
+  messagesCount: number;
+  nantaggersCount: number;
+  nantagCount: number;
+  highlightsCount: number;
+  lists: {
+    inner_circle: number;
+    restricted: number;
+    favorite: number;
+    muted: number;
+    blocked: number;
+  };
+  standing: {
+    isVerified: boolean;
+    hasBadge: boolean;
+    role: 'user' | 'admin';
+    status: string;
+  };
+}
+
+export interface EchoPoll {
+  optionA: string;
+  optionB: string;
+  votesA: number;
+  votesB: number;
+  myVote: 'a' | 'b' | null;
+}
+
+export interface EchoReplyItem {
+  id: number;
+  echoId: number;
+  body: string;
+  canDelete: boolean;
+  createdAt: number;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
+}
+
+export interface EchoItem {
+  id: number;
+  body: string;
+  topic: string;
+  likesCount: number;
+  repliesCount: number;
+  isLiked: boolean;
+  canDelete: boolean;
+  poll: EchoPoll | null;
+  createdAt: number;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
+}
+
+export interface LinkedAccountItem {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge: boolean;
+  isPrivate: boolean;
+  unreadCount: number;
+  isCurrent: boolean;
+}
