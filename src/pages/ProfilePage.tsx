@@ -44,7 +44,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { toPlayableAudioUrl } from '../lib/audio';
-import { formatCount, formatRelativeTime } from '../lib/format';
+import { formatCount, formatPresenceStatus, formatRelativeTime } from '../lib/format';
 import type {
   ChronicleGroup,
   ChronicleHighlight,
@@ -888,6 +888,23 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
             )
           )}
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs ng-muted">
+            {!profile.isSelf && (() => {
+              const presence = formatPresenceStatus(
+                profile.isOnline,
+                profile.lastActiveAt,
+                ['nano_ai', 'nanobot'].includes(profile.username.toLowerCase())
+              );
+              if (!presence) return null;
+              return (
+                <>
+                  <span className="inline-flex items-center gap-1.5 font-medium" style={profile.isOnline ? { color: '#22c55e' } : undefined}>
+                    {profile.isOnline && <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />}
+                    <span>{presence}</span>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              );
+            })()}
             {memberSinceLabel && (
               <span className="inline-flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5" />

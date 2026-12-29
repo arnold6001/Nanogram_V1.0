@@ -1992,3 +1992,78 @@ export async function generateNoteIdeaWithNanoAi(moodHint?: string): Promise<str
   }
   return buildLocalNoteIdea(moodHint);
 }
+
+export async function askAboutInsightWithNanoAi(params: {
+  caption: string;
+  authorUsername: string;
+  authorDisplayName: string;
+  audioTitle?: string;
+  audioArtist?: string;
+  mediaKind: 'image' | 'video';
+  question?: string;
+}): Promise<{ summary: string; answer: string }> {
+  const cleanCaption = params.caption.trim();
+  const cleanQuestion = (params.question || '').trim();
+  const audioNote = params.audioTitle
+    ? ` accompanied by "${params.audioTitle}"${params.audioArtist ? ` by ${params.audioArtist}` : ''}`
+    : '';
+  const fallbackSummary = cleanCaption
+    ? `This ${params.mediaKind === 'video' ? 'Insight clip' : 'visual Insight'} by @${params.authorUsername} explores "${cleanCaption.slice(0, 140)}${cleanCaption.length > 140 ? '…' : ''}"${audioNote}.`
+    : `A ${params.mediaKind === 'video' ? 'short-form video Insight' : 'featured Insight'} shared by ${params.authorDisplayName} (@${params.authorUsername})${audioNote} for the Nanogram community.`;
+
+  let fallbackAnswer = fallbackSummary;
+  if (cleanQuestion) {
+    const qLower = cleanQuestion.toLowerCase();
+    if (qLower.includes('song') || qLower.includes('music') || qLower.includes('audio') || qLower.includes('track')) {
+      fallbackAnswer = params.audioTitle
+        ? `The attached track on this Insight is "${params.audioTitle}"${params.audioArtist ? ` by ${params.audioArtist}` : ''}. You can remix or reuse this vibe directly from Create.`
+        : `This Insight uses original creator sound rather than a separate tagged track from the Nanogram music library.`;
+    } else if (qLower.includes('who') || qLower.includes('creator') || qLower.includes('author')) {
+      fallbackAnswer = `This Insight was posted by ${params.authorDisplayName} (@${params.authorUsername}). Tap their handle to explore their profile, Highlights, and other Insights.`;
+    } else if (qLower.includes('hashtag') || qLower.includes('tag') || qLower.includes('topic')) {
+      const tags = cleanCaption.match(/#[a-zA-Z0-9_]+/g) || [];
+      fallbackAnswer = tags.length > 0
+        ? `Key topics & tags in this Insight: ${tags.slice(0, 6).join(', ')}.`
+        : `There aren't explicit #hashtags in the caption, so Nanogram surfaces it based on community engagement and recency.`;
+    } else if (qLower.includes('caption') || qLower.includes('remix') || qLower.includes('idea')) {
+      fallbackAnswer = `Remix idea: Try reacting to @${params.authorUsername}'s take with your own twist — "${buildLocalCaption(cleanCaption.slice(0, 40), 'fun', 'insight')}"`;
+    } else {
+      fallbackAnswer = `${fallbackSummary} Ask me about the creator, attached audio, #hashtags, or remix ideas anytime!`;
+    }
+  }
+
+  const ai = getGeminiClient();
+  if (ai) {
+    try {
+      const contextLines = [
+        `Creator: ${params.authorDisplayName} (@${params.authorUsername})`,
+        `Format: ${params.mediaKind === 'video' ? 'Vertical Insight video' : 'Insight frame'}`,
+        cleanCaption ? `Caption: "${cleanCaption}"` : 'Caption: (none)',
+        params.audioTitle ? `Audio: ${params.audioTitle}${params.audioArtist ? ` · ${params.audioArtist}` : ''}` : 'Audio: original creator sound',
+      ].join('\n');
+
+      const prompt = cleanQuestion
+        ? `${contextLines}\n\nUser question about this Insight: "${cleanQuestion}"\nGive a helpful, concise 1-3 sentence answer in plain text (no markdown).`
+        : `${contextLines}\n\nWrite a crisp 1-2 sentence Nanogram summary explaining what this Insight is about in plain text (no markdown).`;
+
+      const interaction = await ai.interactions.create({
+        model: NANO_AI_MODEL,
+        system_instruction:
+          'You are Nano AI (@nano_ai), the built-in smart assistant inside Nanogram Insights. Be concise, friendly, and accurate to the provided metadata.',
+        input: prompt,
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
+      });
+      const text = extractInteractionText(interaction);
+      if (text) {
+        return cleanQuestion
+          ? { summary: fallbackSummary, answer: text.slice(0, 480) }
+          : { summary: text.slice(0, 280), answer: text.slice(0, 280) };
+      }
+    } catch {
+      // fall back cleanly
+    }
+  }
+
+  return { summary: fallbackSummary, answer: fallbackAnswer };
+}

@@ -1,20 +1,33 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type SyntheticEvent } from 'react';
 import {
+  AlertCircle,
   Bookmark,
+  Check,
+  CheckCircle2,
   Clapperboard,
   Heart,
+  Info,
+  Layers,
   MessageSquare,
+  MessageSquareOff,
   MoreHorizontal,
+  Music2,
+  Pencil,
+  PlayCircle,
   Plus,
   RefreshCw,
   Repeat2,
   Send,
   SlidersHorizontal,
+  Sparkles,
+  Trash2,
   Volume2,
   VolumeX,
   X,
+  XCircle,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { CommentThreadList } from '../components/CommentThread';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -22,6 +35,7 @@ import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
+import { useGlobalSound } from '../lib/mediaSound';
 import type { CommentItem, PostItem } from '../types';
 
 interface InsightsPageProps {
@@ -30,9 +44,11 @@ interface InsightsPageProps {
   onOpenCreate: (mode: 'post' | 'chronicle' | 'insight') => void;
 }
 
+const PLAYBACK_SPEEDS = [0.5, 1, 1.25, 1.5, 2] as const;
+
 export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsPageProps) {
   const { user } = useAuth();
-  const { preferences } = usePreferences();
+  const { preferences, matchesHiddenWords } = usePreferences();
   const [insights, setInsights] = useState<PostItem[]>([]);
   const [feedTab, setFeedTab] = useState<'all' | 'friends'>('all');
   const [sortMode, setSortMode] = useState<'latest' | 'liked' | 'discussed'>('latest');
@@ -42,11 +58,34 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [sharePost, setSharePost] = useState<PostItem | null>(null);
   const [commentPost, setCommentPost] = useState<PostItem | null>(null);
   const [comments, setComments] = useState<CommentItem[]>([]);
+  const [loadingComments, setLoadingComments] = useState(false);
   const [commentBody, setCommentBody] = useState('');
-  const [soundEnabledId, setSoundEnabledId] = useState<number | null>(null);
+  const [replyingTo, setReplyingTo] = useState<{ id: number; username: string } | null>(null);
+  const [forceExpandParentId, setForceExpandParentId] = useState<number | null>(null);
+  const [globalSoundOn, setGlobalSound] = useGlobalSound();
+  const [activeInsightId, setActiveInsightId] = useState<number | null>(null);
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const insightVideoRefs = useRef<Record<number, HTMLVideoElement | null>>({});
+  const commentInputRef = useRef<HTMLInputElement | null>(null);
+  const ignoreVolumeChangeIdsRef = useRef<Set<number>>(new Set());
+
+  // "About this Insight" sheet state
+  const [aboutInsight, setAboutInsight] = useState<PostItem | null>(null);
+  const [aboutAiSummary, setAboutAiSummary] = useState('');
+  const [aboutAiAnswer, setAboutAiAnswer] = useState('');
+  const [aboutAiQuestion, setAboutAiQuestion] = useState('');
+  const [aboutAiLoading, setAboutAiLoading] = useState(false);
+  const [playbackDrawerOpen, setPlaybackDrawerOpen] = useState(false);
+  const [whySeeingOpen, setWhySeeingOpen] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('spam');
+  const [reportNotice, setReportNotice] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [editingInsight, setEditingInsight] = useState<PostItem | null>(null);
   const [editCaptionDraft, setEditCaptionDraft] = useState('');
+  const [hiddenToast, setHiddenToast] = useState<{ item: PostItem; timer: number } | null>(null);
+  const [actionNotice, setActionNotice] = useState('');
 
   const friendAvatars = useMemo(() => {
     const seen = new Set<number>();
@@ -74,6 +113,103 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     }
     return list;
   }, [insights, feedTab, sortMode, user?.id]);
+
+  // Keep an activeInsightId selected whenever visibleInsights changes
+  useEffect(() => {
+    if (visibleInsights.length === 0) {
+      setActiveInsightId(null);
+      return;
+    }
+    setActiveInsightId((prev) =>
+      prev && visibleInsights.some((item) => item.id === prev) ? prev : visibleInsights[0].id
+    );
+  }, [visibleInsights]);
+
+  // Track which Insight card is currently centered in view
+  useEffect(() => {
+    const root = scrollContainerRef.current;
+    if (!root || visibleInsights.length === 0 || typeof IntersectionObserver === 'undefined') return;
+    const sections = Array.from(root.querySelectorAll<HTMLElement>('[data-insight-id]'));
+    if (sections.length === 0) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let bestId: number | null = null;
+        let bestRatio = 0;
+        for (const entry of entries) {
+          if (entry.isIntersecting && entry.intersectionRatio >= bestRatio) {
+            const idAttr = Number(entry.target.getAttribute('data-insight-id'));
+            if (Number.isFinite(idAttr) && idAttr > 0) {
+              bestRatio = entry.intersectionRatio;
+              bestId = idAttr;
+            }
+          }
+        }
+        if (bestId !== null && bestRatio >= 0.55) {
+          setActiveInsightId(bestId);
+        }
+      },
+      { root, threshold: [0.25, 0.55, 0.8] }
+    );
+    sections.forEach((section) => observer.observe(section));
+    return () => observer.disconnect();
+  }, [visibleInsights]);
+
+  // Play only the active Insight, carry sticky unmuted audio, and apply playback speed
+  useEffect(() => {
+    for (const item of visibleInsights) {
+      const vid = insightVideoRefs.current[item.id];
+      if (!vid) continue;
+      const isCurrent = item.id === activeInsightId;
+      vid.playbackRate = isCurrent ? playbackSpeed : 1;
+      ignoreVolumeChangeIdsRef.current.add(item.id);
+      vid.muted = !(isCurrent && globalSoundOn);
+      window.setTimeout(() => {
+        ignoreVolumeChangeIdsRef.current.delete(item.id);
+      }, 0);
+      if (isCurrent) {
+        void vid.play().catch(() => {
+          if (!vid.muted) {
+            ignoreVolumeChangeIdsRef.current.add(item.id);
+            vid.muted = true;
+            window.setTimeout(() => {
+              ignoreVolumeChangeIdsRef.current.delete(item.id);
+            }, 0);
+            void vid.play().catch(() => {});
+          }
+        });
+      } else {
+        vid.pause();
+      }
+    }
+  }, [activeInsightId, globalSoundOn, playbackSpeed, visibleInsights]);
+
+  const showNotice = (text: string) => {
+    setActionNotice(text);
+    window.setTimeout(() => setActionNotice(''), 2600);
+  };
+
+  const toggleInsightSound = (itemId: number) => {
+    const next = !globalSoundOn;
+    const vid = insightVideoRefs.current[itemId];
+    if (vid) {
+      ignoreVolumeChangeIdsRef.current.add(itemId);
+      vid.muted = !next;
+      if (vid.paused) {
+        void vid.play().catch(() => {});
+      }
+      window.setTimeout(() => {
+        ignoreVolumeChangeIdsRef.current.delete(itemId);
+      }, 0);
+    }
+    setActiveInsightId(itemId);
+    setGlobalSound(next);
+  };
+
+  const handleInsightVolumeChange = (itemId: number, e: SyntheticEvent<HTMLVideoElement>) => {
+    if (ignoreVolumeChangeIdsRef.current.has(itemId)) return;
+    if (itemId !== activeInsightId) return;
+    setGlobalSound(!e.currentTarget.muted);
+  };
 
   const handleRepost = async (item: PostItem) => {
     try {
@@ -150,7 +286,7 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
         method: 'POST',
         body: { saved: !item.isSaved },
       });
-      setInsights((prev) => prev.map((post) => post.id === item.id ? { ...post, isSaved: res.isSaved } : post));
+      setInsights((prev) => prev.map((post) => (post.id === item.id ? { ...post, isSaved: res.isSaved } : post)));
       if (!res.isSaved) {
         void apiRequest(`/api/saved-collections/${item.id}`, { method: 'DELETE' }).catch(() => {});
       }
@@ -159,9 +295,102 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     }
   };
 
-  const editInsightCaption = (item: PostItem) => {
-    setEditingInsight(item);
-    setEditCaptionDraft(item.caption);
+  const handleFeedback = async (item: PostItem, targetStatus: 'interested' | 'not_interested') => {
+    const nextStatus =
+      targetStatus === 'interested' && item.feedbackStatus === 'interested' ? 'clear' : targetStatus;
+    try {
+      const res = await apiRequest<{ feedbackStatus: 'interested' | 'not_interested' | null }>(
+        `/api/posts/${item.id}/feedback`,
+        {
+          method: 'POST',
+          body: { status: nextStatus },
+        }
+      );
+
+      if (res.feedbackStatus === 'not_interested') {
+        if (aboutInsight?.id === item.id) setAboutInsight(null);
+        setInsights((prev) => prev.filter((p) => p.id !== item.id));
+        if (hiddenToast) window.clearTimeout(hiddenToast.timer);
+        const timer = window.setTimeout(() => setHiddenToast(null), 4500);
+        setHiddenToast({ item, timer });
+      } else {
+        setInsights((prev) =>
+          prev.map((p) => (p.id === item.id ? { ...p, feedbackStatus: res.feedbackStatus } : p))
+        );
+        if (aboutInsight?.id === item.id) {
+          setAboutInsight((prev) => (prev ? { ...prev, feedbackStatus: res.feedbackStatus } : prev));
+        }
+        if (res.feedbackStatus === 'interested') {
+          showNotice('Got it — showing more Insights like this');
+        }
+      }
+    } catch {
+      showNotice('Could not save preference right now.');
+    }
+  };
+
+  const undoNotInterested = async () => {
+    if (!hiddenToast) return;
+    const restored = hiddenToast.item;
+    window.clearTimeout(hiddenToast.timer);
+    setHiddenToast(null);
+    setInsights((prev) => [restored, ...prev.filter((p) => p.id !== restored.id)]);
+    try {
+      await apiRequest(`/api/posts/${restored.id}/feedback`, {
+        method: 'POST',
+        body: { status: 'clear' },
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  const openAboutSheet = (item: PostItem) => {
+    setAboutInsight(item);
+    setAboutAiSummary('');
+    setAboutAiAnswer('');
+    setAboutAiQuestion('');
+    setAboutAiLoading(true);
+    setPlaybackDrawerOpen(false);
+    setWhySeeingOpen(false);
+    setReportOpen(false);
+    setReportNotice('');
+    setConfirmDeleteId(null);
+
+    void apiRequest<{ summary: string; answer: string }>('/api/ai/insight-ask', {
+      method: 'POST',
+      body: { postId: item.id, question: '' },
+    })
+      .then((res) => {
+        setAboutAiSummary(res.summary);
+      })
+      .catch(() => {
+        setAboutAiSummary(
+          item.caption
+            ? `Shared by @${item.author.username}: "${item.caption.slice(0, 120)}${item.caption.length > 120 ? '…' : ''}"`
+            : `An Insight shared by ${item.author.displayName} (@${item.author.username}) on Nanogram.`
+        );
+      })
+      .finally(() => setAboutAiLoading(false));
+  };
+
+  const askAboutInsight = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!aboutInsight || !aboutAiQuestion.trim() || aboutAiLoading) return;
+    const q = aboutAiQuestion.trim();
+    setAboutAiLoading(true);
+    try {
+      const res = await apiRequest<{ summary: string; answer: string }>('/api/ai/insight-ask', {
+        method: 'POST',
+        body: { postId: aboutInsight.id, question: q },
+      });
+      setAboutAiAnswer(res.answer);
+      setAboutAiQuestion('');
+    } catch {
+      setAboutAiAnswer('Nano AI could not analyze that question right now.');
+    } finally {
+      setAboutAiLoading(false);
+    }
   };
 
   const submitEditCaption = async (e: FormEvent) => {
@@ -175,9 +404,29 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
       setInsights((prev) =>
         prev.map((post) => (post.id === editingInsight.id ? { ...post, caption: res.caption } : post))
       );
+      if (aboutInsight?.id === editingInsight.id) {
+        setAboutInsight((prev) => (prev ? { ...prev, caption: res.caption } : prev));
+      }
       setEditingInsight(null);
     } catch {
       return;
+    }
+  };
+
+  const toggleCommentsDisabled = async (item: PostItem) => {
+    try {
+      const nextDisabled = !item.commentsDisabled;
+      await apiRequest(`/api/posts/${item.id}/settings`, {
+        method: 'PATCH',
+        body: { commentsDisabled: nextDisabled },
+      });
+      setInsights((prev) =>
+        prev.map((post) => (post.id === item.id ? { ...post, commentsDisabled: nextDisabled } : post))
+      );
+      setAboutInsight((prev) => (prev && prev.id === item.id ? { ...prev, commentsDisabled: nextDisabled } : prev));
+      showNotice(nextDisabled ? 'Commenting turned off' : 'Commenting turned back on');
+    } catch {
+      showNotice('Could not update commenting setting.');
     }
   };
 
@@ -190,32 +439,65 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     try {
       await apiRequest(`/api/posts/${item.id}`, { method: 'DELETE' });
       setInsights((prev) => prev.filter((post) => post.id !== item.id));
+      if (aboutInsight?.id === item.id) setAboutInsight(null);
     } catch {
       return;
     }
   };
 
+  const submitReport = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!aboutInsight) return;
+    try {
+      await apiRequest(`/api/users/${aboutInsight.author.id}/report`, {
+        method: 'POST',
+        body: { reason: reportReason },
+      });
+      setReportNotice('Report submitted to Nanogram moderation.');
+      setReportOpen(false);
+    } catch (err) {
+      setReportNotice((err as Error).message || 'Could not submit report.');
+    }
+  };
+
   const openComments = async (item: PostItem) => {
+    if (item.commentsDisabled) {
+      showNotice('Commenting is turned off for this Insight');
+      return;
+    }
     setCommentPost(item);
     setComments([]);
+    setReplyingTo(null);
+    setForceExpandParentId(null);
+    setLoadingComments(true);
     try {
       const res = await apiRequest<{ comments: CommentItem[] }>(`/api/posts/${item.id}/comments`);
       setComments(res.comments);
     } catch {
       // ignore
+    } finally {
+      setLoadingComments(false);
     }
   };
 
   const submitComment = async (e: FormEvent) => {
     e.preventDefault();
     if (!commentPost || !commentBody.trim()) return;
+    const parentId = replyingTo?.id ?? null;
     try {
       const res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
         `/api/posts/${commentPost.id}/comments`,
-        { method: 'POST', body: { body: commentBody.trim() } }
+        {
+          method: 'POST',
+          body: parentId
+            ? { body: commentBody.trim(), parentCommentId: parentId }
+            : { body: commentBody.trim() },
+        }
       );
       setComments((prev) => [...prev, res.comment]);
+      if (parentId) setForceExpandParentId(parentId);
       setCommentBody('');
+      setReplyingTo(null);
       setInsights((prev) =>
         prev.map((i) =>
           i.id === commentPost.id ? { ...i, commentsCount: res.commentsCount } : i
@@ -241,7 +523,7 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           <Clapperboard className="w-9 h-9 mx-auto ng-muted" />
           <h1 className="font-display text-xl font-bold">No Insights yet</h1>
           <p className="text-sm ng-muted">
-            Upload a short vertical video or frame to start the Insights reel stream.
+            Upload a short vertical video or frame to start the Insights stream.
           </p>
           <button
             type="button"
@@ -342,6 +624,22 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
         </div>
       </div>
 
+      {/* Transient toast for Not Interested undo & feedback */}
+      {(hiddenToast || actionNotice) && (
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex items-center gap-3 px-4 py-2 rounded-full bg-zinc-900/95 border border-white/15 text-white text-xs font-semibold shadow-xl">
+          <span>{hiddenToast ? 'Insight hidden from your feed' : actionNotice}</span>
+          {hiddenToast && (
+            <button
+              type="button"
+              onClick={() => void undoNotInterested()}
+              className="text-[#5b9bff] hover:underline font-bold"
+            >
+              Undo
+            </button>
+          )}
+        </div>
+      )}
+
       {visibleInsights.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="ng-surface border ng-border rounded-3xl p-8 text-center space-y-3 max-w-xs">
@@ -358,151 +656,543 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           </div>
         </div>
       ) : (
-        <div className="h-full overflow-y-auto snap-y snap-mandatory no-scrollbar flex flex-col items-center py-0 lg:py-6 gap-0 lg:gap-6">
-      {visibleInsights.map((item) => (
-        <section
-          key={item.id}
-          className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-black border-0 lg:border ng-border"
+        <div
+          ref={scrollContainerRef}
+          className="h-full overflow-y-auto snap-y snap-mandatory no-scrollbar flex flex-col items-center py-0 lg:py-6 gap-0 lg:gap-6"
         >
-          <div className={item.mediaKind === 'video' ? 'w-full h-full pt-12 pb-20 flex items-center justify-center bg-black' : 'w-full h-full bg-black'}>
-            <MediaFrame
-              src={item.mediaUrl}
-              kind={item.mediaKind}
-              alt={item.caption || item.author.displayName}
-              className="w-full h-full object-contain bg-black"
-              autoPlay
-              muted={soundEnabledId !== item.id}
-              loop
-              controls={item.mediaKind === 'video'}
-            />
-          </div>
-
-          {item.mediaKind === 'video' && (
-            <button
-              type="button"
-              onClick={() => setSoundEnabledId((current) => current === item.id ? null : item.id)}
-              aria-label={soundEnabledId === item.id ? 'Mute Insight' : 'Unmute Insight'}
-              aria-pressed={soundEnabledId === item.id}
-              className="absolute top-16 right-4 z-10 min-w-[40px] min-h-[40px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm"
-            >
-              {soundEnabledId === item.id ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-            </button>
-          )}
-
-          {/* Bottom Scrim + Author / Caption */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 p-5 pr-20 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white space-y-2.5">
-            <div className="flex items-center gap-2.5 pointer-events-auto">
-              <button
-                type="button"
-                onClick={() => onNavigate(`/profile/${item.author.username}`)}
-                className="flex items-center gap-2.5 min-w-0 text-left"
+          {visibleInsights.map((item) => {
+            const isCurrent = item.id === activeInsightId;
+            const isUnmuted = isCurrent && globalSoundOn;
+            const friendHighlight = item.friendActivity?.[0];
+            return (
+              <section
+                key={item.id}
+                data-insight-id={item.id}
+                className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-black border-0 lg:border ng-border"
               >
-                <Avatar src={item.author.avatarUrl} name={item.author.displayName} size="sm" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1 text-sm font-semibold">
-                    <span className="truncate">@{item.author.username}</span>
-                    {item.author.hasBadge && <VerifiedBadge size="xs" />}
+                <div className={item.mediaKind === 'video' ? 'w-full h-full pt-12 pb-20 flex items-center justify-center bg-black' : 'w-full h-full bg-black'}>
+                  <MediaFrame
+                    src={item.mediaUrl}
+                    kind={item.mediaKind}
+                    alt={item.caption || item.author.displayName}
+                    className="w-full h-full object-contain bg-black"
+                    autoPlay={isCurrent}
+                    muted={!isUnmuted}
+                    loop
+                    controls={item.mediaKind === 'video'}
+                    videoRef={
+                      item.mediaKind === 'video'
+                        ? (el) => {
+                            insightVideoRefs.current[item.id] = el;
+                          }
+                        : undefined
+                    }
+                    onVolumeChange={
+                      item.mediaKind === 'video'
+                        ? (e) => handleInsightVolumeChange(item.id, e)
+                        : undefined
+                    }
+                  />
+                </div>
+
+                {item.mediaKind === 'video' && (
+                  <div className="absolute top-16 right-4 z-10 flex items-center gap-2">
+                    {playbackSpeed !== 1 && (
+                      <span className="px-2 py-1 rounded-full bg-black/60 text-white text-[10px] font-bold backdrop-blur-sm">
+                        {playbackSpeed}×
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => toggleInsightSound(item.id)}
+                      aria-label={globalSoundOn ? 'Mute Insight' : 'Unmute Insight'}
+                      aria-pressed={globalSoundOn}
+                      className="min-w-[40px] min-h-[40px] rounded-full bg-black/55 text-white flex items-center justify-center backdrop-blur-sm"
+                    >
+                      {globalSoundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+                    </button>
                   </div>
-                  <div className="text-[11px] text-white/75 font-mono-num">
-                    {formatRelativeTime(item.createdAt)}
+                )}
+
+                {/* Bottom Scrim + Friend Activity Bubble + Author + Caption + Not Interested / Interested Strip */}
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 p-4 pr-20 bg-gradient-to-t from-black/90 via-black/55 to-transparent text-white space-y-2">
+                  {/* Friend Reaction Bubble Pill */}
+                  {friendHighlight && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        friendHighlight.kind === 'comment' && !item.commentsDisabled
+                          ? void openComments(item)
+                          : onNavigate(`/profile/${friendHighlight.username}`)
+                      }
+                      className="pointer-events-auto inline-flex items-center gap-2 max-w-full group"
+                    >
+                      <span className="rounded-full ring-2 ring-white/25 overflow-hidden shrink-0">
+                        <Avatar src={friendHighlight.avatarUrl} name={friendHighlight.displayName} size="xs" />
+                      </span>
+                      <span className="px-3 py-1 rounded-2xl rounded-bl-xs bg-zinc-900/85 border border-white/15 backdrop-blur-md text-xs font-medium text-white truncate max-w-[220px] shadow-md group-hover:bg-zinc-800">
+                        {friendHighlight.text}
+                      </span>
+                    </button>
+                  )}
+
+                  <div className="flex items-center gap-2.5 pointer-events-auto">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/profile/${item.author.username}`)}
+                      className="flex items-center gap-2.5 min-w-0 text-left"
+                    >
+                      <Avatar src={item.author.avatarUrl} name={item.author.displayName} size="sm" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1 text-sm font-semibold">
+                          <span className="truncate">@{item.author.username}</span>
+                          {item.author.hasBadge && <VerifiedBadge size="xs" />}
+                        </div>
+                        <div className="text-[11px] text-white/75 flex items-center gap-1.5 truncate">
+                          {item.audioTitle ? (
+                            <>
+                              <Music2 className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {item.audioArtist ? `${item.audioArtist} · ${item.audioTitle}` : item.audioTitle}
+                              </span>
+                            </>
+                          ) : (
+                            <span className="font-mono-num">{formatRelativeTime(item.createdAt)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+
+                    {user?.id !== item.author.id && (
+                      <button
+                        type="button"
+                        onClick={() => handleNantag(item)}
+                        className="ml-1 px-3 py-1 rounded-lg text-xs font-semibold border border-white/40 bg-white/15 backdrop-blur-xs hover:bg-white/25 whitespace-nowrap shrink-0"
+                      >
+                        {item.author.followStatus === 'pending'
+                          ? 'Requested'
+                          : item.author.isNantagged
+                            ? 'Nantagged'
+                            : 'Nantag'}
+                      </button>
+                    )}
+                  </div>
+
+                  {item.caption && (
+                    <p className="text-sm leading-snug text-white/95 line-clamp-2">{item.caption}</p>
+                  )}
+
+                  {/* Quick Preference Strip: Not interested | Interested */}
+                  <div className="pointer-events-auto flex items-center gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleFeedback(item, 'not_interested')}
+                      className="flex-1 py-1.5 px-3 rounded-xl bg-white/12 hover:bg-white/20 border border-white/15 backdrop-blur-md text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Not interested</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleFeedback(item, 'interested')}
+                      className={`flex-1 py-1.5 px-3 rounded-xl border backdrop-blur-md text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
+                        item.feedbackStatus === 'interested'
+                          ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
+                          : 'bg-white/12 hover:bg-white/20 border-white/15 text-white'
+                      }`}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{item.feedbackStatus === 'interested' ? 'Interested ✓' : 'Interested'}</span>
+                    </button>
                   </div>
                 </div>
+
+                {/* Right Vertical Engagement Rail */}
+                <div className="absolute right-3 bottom-5 flex flex-col items-center gap-4 text-white">
+                  <button
+                    type="button"
+                    onClick={() => handleLike(item)}
+                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[40px] justify-center"
+                    aria-label="Like Insight"
+                  >
+                    <Heart
+                      className="w-7 h-7 drop-shadow"
+                      fill={item.isLiked ? '#ff453a' : 'none'}
+                      stroke={item.isLiked ? '#ff453a' : 'currentColor'}
+                    />
+                    {!preferences.hideLikeCounts && !item.hideLikes && (
+                      <span className="text-[11px] font-mono-num">{formatCount(item.likesCount)}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void openComments(item)}
+                    className={`flex flex-col items-center gap-0.5 min-w-[44px] min-h-[40px] justify-center ${
+                      item.commentsDisabled ? 'opacity-50' : ''
+                    }`}
+                    aria-label={item.commentsDisabled ? 'Comments turned off' : 'Comments'}
+                  >
+                    {item.commentsDisabled ? (
+                      <MessageSquareOff className="w-7 h-7 drop-shadow" />
+                    ) : (
+                      <MessageSquare className="w-7 h-7 drop-shadow" />
+                    )}
+                    <span className="text-[11px] font-mono-num">{formatCount(item.commentsCount)}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleRepost(item)}
+                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[40px] justify-center"
+                    aria-label={item.isReposted ? 'Undo Repost' : 'Repost Insight'}
+                    style={{ color: item.isReposted ? '#22c55e' : '#ffffff' }}
+                  >
+                    <Repeat2 className="w-7 h-7 drop-shadow" />
+                    <span className="text-[11px] font-mono-num">{formatCount(item.repostsCount || 0)}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setSharePost(item)}
+                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[40px] justify-center"
+                    aria-label="Share Insight"
+                  >
+                    <Send className="w-7 h-7 drop-shadow" />
+                    {!item.hideShares && (
+                      <span className="text-[11px] font-mono-num">{formatCount(item.sharesCount)}</span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => toggleSave(item)}
+                    aria-label={item.isSaved ? 'Unsave Insight' : 'Save Insight'}
+                    className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[40px] justify-center"
+                  >
+                    <Bookmark className="w-6 h-6 drop-shadow" fill={item.isSaved ? 'currentColor' : 'none'} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openAboutSheet(item)}
+                    aria-label="About this Insight"
+                    className="min-w-[44px] min-h-[38px] flex items-center justify-center"
+                  >
+                    <MoreHorizontal className="w-7 h-7 drop-shadow" />
+                  </button>
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      )}
+
+      {/* "About this Insight" Nanogram Bottom Sheet */}
+      {aboutInsight && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setAboutInsight(null)}
+        >
+          <div
+            className="w-full sm:max-w-md bg-zinc-950 text-white border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pt-3 space-y-4 max-h-[88vh] overflow-y-auto shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold tracking-tight">About this Insight</h2>
+              <button
+                type="button"
+                onClick={() => setAboutInsight(null)}
+                aria-label="Close About this Insight"
+                className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-white/70"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Nano AI Insight Summary & Interactive Ask Box */}
+            <div className="space-y-3 pb-3 border-b border-white/10">
+              <p className="text-sm leading-relaxed text-white/90">
+                {aboutAiLoading && !aboutAiSummary ? 'Analyzing Insight context…' : aboutAiSummary}
+              </p>
+              {aboutAiAnswer && (
+                <div className="p-3 rounded-2xl bg-white/5 border border-white/10 text-xs leading-relaxed text-white/90">
+                  <span className="font-semibold text-[#5b9bff] block mb-1">Nano AI</span>
+                  {aboutAiAnswer}
+                </div>
+              )}
+              <form onSubmit={askAboutInsight} className="flex items-center gap-2">
+                <div className="flex-1 flex items-center gap-2.5 px-3.5 py-2.5 rounded-full bg-white/8 border border-white/10 focus-within:border-[#5b9bff]/60">
+                  <Sparkles className="w-4 h-4 shrink-0 text-[#8b5cf6]" />
+                  <input
+                    type="text"
+                    value={aboutAiQuestion}
+                    onChange={(e) => setAboutAiQuestion(e.target.value)}
+                    placeholder="Ask Nano AI..."
+                    maxLength={240}
+                    className="flex-1 min-w-0 bg-transparent text-sm text-white placeholder:text-white/50 outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={!aboutAiQuestion.trim() || aboutAiLoading}
+                  aria-label="Ask Nano AI"
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-40 flex items-center justify-center shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </div>
+
+            {/* Audio Track Row */}
+            {(aboutInsight.audioTitle || aboutInsight.audioUrl) && (
+              <div className="flex items-center gap-3 py-1">
+                {aboutInsight.audioCoverUrl ? (
+                  <img
+                    src={aboutInsight.audioCoverUrl}
+                    alt={aboutInsight.audioTitle || 'Audio cover'}
+                    className="w-11 h-11 rounded-xl object-cover border border-white/15 shrink-0"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-xl bg-gradient-to-br from-indigo-500 to-pink-500 flex items-center justify-center shrink-0">
+                    <Music2 className="w-5 h-5 text-white" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold truncate">
+                    {aboutInsight.audioTitle || 'Original audio'}
+                    {aboutInsight.audioArtist ? ` · ${aboutInsight.audioArtist}` : ''}
+                  </div>
+                  <div className="text-xs text-white/60">Audio</div>
+                </div>
+              </div>
+            )}
+
+            {/* Remix, Reference, Playback */}
+            <div className="space-y-1 pb-3 border-b border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  if (aboutInsight.allowReuse === false) {
+                    showNotice('Creator disabled remixing for this Insight');
+                    return;
+                  }
+                  setAboutInsight(null);
+                  onOpenCreate('insight');
+                }}
+                className={`w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors ${
+                  aboutInsight.allowReuse === false ? 'opacity-50' : ''
+                }`}
+              >
+                <Repeat2 className="w-5 h-5 shrink-0" />
+                <span className="text-[15px] font-medium">Remix and sequence</span>
               </button>
 
-              {user?.id !== item.author.id && (
-                <button
-                  type="button"
-                  onClick={() => handleNantag(item)}
-                  className="ml-1 px-3 py-1 rounded-lg text-xs font-semibold border border-white/40 bg-white/15 backdrop-blur-xs hover:bg-white/25 whitespace-nowrap shrink-0"
-                >
-                  {item.author.followStatus === 'pending'
-                    ? 'Requested'
-                    : item.author.isNantagged
-                      ? 'Nantagged'
-                      : 'Nantag'}
-                </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (aboutInsight.allowReuse === false) {
+                    showNotice('Creator disabled reuse for this Insight');
+                    return;
+                  }
+                  setAboutInsight(null);
+                  onOpenCreate('insight');
+                }}
+                className={`w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors ${
+                  aboutInsight.allowReuse === false ? 'opacity-50' : ''
+                }`}
+              >
+                <Layers className="w-5 h-5 shrink-0" />
+                <span className="text-[15px] font-medium">Use as reference</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPlaybackDrawerOpen((v) => !v)}
+                className="w-full py-2.5 px-2 rounded-xl flex items-center justify-between gap-3.5 text-left hover:bg-white/8 transition-colors"
+              >
+                <span className="flex items-center gap-3.5">
+                  <PlayCircle className="w-5 h-5 shrink-0" />
+                  <span className="text-[15px] font-medium">Playback</span>
+                </span>
+                <span className="text-xs font-mono-num text-white/60">{playbackSpeed}×</span>
+              </button>
+
+              {playbackDrawerOpen && (
+                <div className="px-2 py-2 flex items-center gap-2">
+                  {PLAYBACK_SPEEDS.map((spd) => (
+                    <button
+                      key={spd}
+                      type="button"
+                      onClick={() => {
+                        setPlaybackSpeed(spd);
+                        const vid = insightVideoRefs.current[aboutInsight.id];
+                        if (vid) vid.playbackRate = spd;
+                      }}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        playbackSpeed === spd
+                          ? 'border-[#5b9bff] bg-[#5b9bff]/20 text-white'
+                          : 'border-white/15 bg-white/5 text-white/75 hover:bg-white/10'
+                      }`}
+                    >
+                      {spd}×
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
 
-            {item.caption && (
-              <p className="text-sm leading-relaxed text-white/95 line-clamp-3">{item.caption}</p>
-            )}
-          </div>
-
-          {/* Right Vertical Engagement Rail */}
-          <div className="absolute right-3.5 bottom-6 flex flex-col items-center gap-5 text-white">
-            <button type="button" onClick={() => toggleSave(item)} aria-label={item.isSaved ? 'Unsave Insight' : 'Save Insight'} className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center">
-              <Bookmark className="w-7 h-7 drop-shadow" fill={item.isSaved ? 'currentColor' : 'none'} />
-              <span className="text-[10px]">{item.isSaved ? 'Saved' : 'Save'}</span>
-            </button>
-            {user?.id === item.author.id && (
-              <button type="button" onClick={() => editInsightCaption(item)} aria-label="Edit Insight caption" className="min-w-[44px] min-h-[44px] flex items-center justify-center">
-                <MoreHorizontal className="w-7 h-7 drop-shadow" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleLike(item)}
-              className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center"
-              aria-label="Like Insight"
-            >
-              <Heart
-                className="w-7 h-7 drop-shadow"
-                fill={item.isLiked ? '#ff453a' : 'none'}
-                stroke={item.isLiked ? '#ff453a' : 'currentColor'}
-              />
-              {!preferences.hideLikeCounts && (
-                <span className="text-xs font-mono-num">{formatCount(item.likesCount)}</span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => openComments(item)}
-              className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center"
-              aria-label="Comments"
-            >
-              <MessageSquare className="w-7 h-7 drop-shadow" />
-              <span className="text-xs font-mono-num">{formatCount(item.commentsCount)}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleRepost(item)}
-              className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center"
-              aria-label={item.isReposted ? 'Undo Repost' : 'Repost Insight'}
-              style={{ color: item.isReposted ? '#22c55e' : '#ffffff' }}
-            >
-              <Repeat2 className="w-7 h-7 drop-shadow" />
-              <span className="text-xs font-mono-num">{formatCount(item.repostsCount || 0)}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setSharePost(item)}
-              className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center"
-              aria-label="Share Insight"
-            >
-              <Send className="w-7 h-7 drop-shadow" />
-              <span className="text-xs font-mono-num">{formatCount(item.sharesCount)}</span>
-            </button>
-            {(user?.id === item.author.id || user?.role === 'admin') && (
+            {/* Transparency & Feedback Controls */}
+            <div className="space-y-1">
               <button
                 type="button"
-                onClick={() => void deleteInsight(item)}
-                aria-label={confirmDeleteId === item.id ? 'Confirm delete Insight' : 'Delete Insight'}
-                className={
-                  confirmDeleteId === item.id
-                    ? 'px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold shadow'
-                    : 'min-w-[44px] min-h-[44px] flex items-center justify-center text-red-200'
-                }
+                onClick={() => setWhySeeingOpen((v) => !v)}
+                className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
               >
-                {confirmDeleteId === item.id ? 'Delete?' : <X className="w-6 h-6 drop-shadow" />}
+                <Info className="w-5 h-5 shrink-0" />
+                <span className="text-[15px] font-medium">Why you&apos;re seeing this post</span>
               </button>
-            )}
+
+              {whySeeingOpen && (
+                <div className="mx-2 p-3 rounded-2xl bg-white/5 border border-white/10 text-xs text-white/80 space-y-1">
+                  <p>
+                    {aboutInsight.author.id === user?.id
+                      ? 'You posted this Insight on Nanogram.'
+                      : aboutInsight.author.isNantagged
+                        ? `You Nantag @${aboutInsight.author.username}.`
+                        : `Discovering popular Insights across Nanogram from @${aboutInsight.author.username}.`}
+                  </p>
+                  <p className="text-white/55">
+                    {formatCount(aboutInsight.likesCount)} likes · {formatCount(aboutInsight.commentsCount)} comments · Posted{' '}
+                    {formatRelativeTime(aboutInsight.createdAt)}
+                  </p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void handleFeedback(aboutInsight, 'interested')}
+                className="w-full py-2.5 px-2 rounded-xl flex items-center justify-between gap-3.5 text-left hover:bg-white/8 transition-colors"
+              >
+                <span className="flex items-center gap-3.5">
+                  <CheckCircle2
+                    className={`w-5 h-5 shrink-0 ${
+                      aboutInsight.feedbackStatus === 'interested' ? 'text-emerald-400' : ''
+                    }`}
+                  />
+                  <span className="text-[15px] font-medium">Interested</span>
+                </span>
+                {aboutInsight.feedbackStatus === 'interested' && (
+                  <span className="text-xs font-semibold text-emerald-400">Active</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleFeedback(aboutInsight, 'not_interested')}
+                className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
+              >
+                <XCircle className="w-5 h-5 shrink-0" />
+                <span className="text-[15px] font-medium">Not interested</span>
+              </button>
+
+              {(user?.id === aboutInsight.author.id || user?.role === 'admin') && (
+                <div className="pt-2 mt-2 border-t border-white/10 space-y-1">
+                  {user?.id === aboutInsight.author.id && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = aboutInsight;
+                          setAboutInsight(null);
+                          setEditingInsight(target);
+                          setEditCaptionDraft(target.caption);
+                        }}
+                        className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
+                      >
+                        <Pencil className="w-5 h-5 shrink-0" />
+                        <span className="text-[15px] font-medium">Edit caption</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void toggleCommentsDisabled(aboutInsight)}
+                        className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
+                      >
+                        <MessageSquareOff className="w-5 h-5 shrink-0" />
+                        <span className="text-[15px] font-medium">
+                          {aboutInsight.commentsDisabled ? 'Turn on commenting' : 'Turn off commenting'}
+                        </span>
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void deleteInsight(aboutInsight)}
+                    className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-rose-500/15 text-rose-400 transition-colors"
+                  >
+                    <Trash2 className="w-5 h-5 shrink-0" />
+                    <span className="text-[15px] font-medium">
+                      {confirmDeleteId === aboutInsight.id ? 'Tap again to confirm delete' : 'Delete Insight'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {user?.id !== aboutInsight.author.id && (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => setReportOpen((v) => !v)}
+                    className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-rose-500/10 text-[#ff453a] transition-colors"
+                  >
+                    <AlertCircle className="w-5 h-5 shrink-0" />
+                    <span className="text-[15px] font-medium">Report</span>
+                  </button>
+
+                  {reportNotice && (
+                    <p className="px-2 text-xs text-white/80">{reportNotice}</p>
+                  )}
+
+                  {reportOpen && (
+                    <form onSubmit={submitReport} className="mx-2 p-3 rounded-2xl bg-white/5 border border-white/10 space-y-2.5">
+                      <label className="text-xs font-semibold text-white/80 block">
+                        Reason for reporting @{aboutInsight.author.username}
+                      </label>
+                      <select
+                        value={reportReason}
+                        onChange={(e) =>
+                          setReportReason(e.target.value as typeof reportReason)
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-white/15 text-xs text-white outline-none"
+                      >
+                        <option value="spam">Spam or misleading</option>
+                        <option value="harassment">Harassment or bullying</option>
+                        <option value="hate_or_abuse">Hate or abusive content</option>
+                        <option value="impersonation">Impersonation</option>
+                        <option value="other">Other</option>
+                      </select>
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setReportOpen(false)}
+                          className="px-3 py-1.5 rounded-lg text-xs text-white/75 hover:bg-white/10"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="px-3.5 py-1.5 rounded-lg bg-[#ff453a] text-white text-xs font-semibold"
+                        >
+                          Submit report
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
-        </section>
-      ))}
         </div>
       )}
 
@@ -526,64 +1216,94 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
       {commentPost && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setCommentPost(null)}
+          onClick={() => {
+            setCommentPost(null);
+            setReplyingTo(null);
+          }}
         >
           <div
-            className="w-full sm:max-w-md ng-surface border rounded-t-3xl sm:rounded-2xl p-5 flex flex-col gap-4 max-h-[75vh]"
+            className="w-full sm:max-w-md ng-surface border rounded-t-3xl sm:rounded-2xl p-5 flex flex-col gap-4 max-h-[78vh]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold">Comments</h2>
               <button
                 type="button"
-                onClick={() => setCommentPost(null)}
+                onClick={() => {
+                  setCommentPost(null);
+                  setReplyingTo(null);
+                }}
                 aria-label="Close comments"
                 className="min-w-[36px] min-h-[36px] flex items-center justify-center ng-muted"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto space-y-3 min-h-[120px]">
-              {comments.length === 0 ? (
-                <p className="text-xs ng-muted text-center py-6">No comments yet.</p>
-              ) : (
-                comments.map((c) => (
-                  <div key={c.id} className="flex items-start gap-2.5 text-xs">
-                    <Avatar src={c.author.avatarUrl} name={c.author.displayName} size="xs" />
-                    <div>
-                      <span className="inline-flex items-center gap-1 font-semibold mr-1.5 align-middle">
-                        {c.author.username}
-                        {c.author.hasBadge && <VerifiedBadge size="xs" />}
-                      </span>
-                      <span>{c.body}</span>
-                      <div className="text-[11px] ng-muted font-mono-num mt-0.5">
-                        {formatRelativeTime(c.createdAt)}
-                      </div>
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-            <form onSubmit={submitComment} className="flex gap-2">
-              <input
-                type="text"
-                value={commentBody}
-                onChange={(e) => setCommentBody(e.target.value)}
-                placeholder="Write a comment..."
-                className="flex-1 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
-                style={{ color: 'var(--ng-text)' }}
+            <div className="flex-1 min-h-[120px] overflow-hidden flex flex-col">
+              <CommentThreadList
+                postId={commentPost.id}
+                comments={comments}
+                loading={loadingComments}
+                emptyText="No comments yet."
+                maxHeightClass="max-h-[46vh]"
+                forceExpandParentId={forceExpandParentId}
+                matchesHiddenWords={matchesHiddenWords}
+                onReply={(comment) => {
+                  setReplyingTo({ id: comment.id, username: comment.author.username });
+                  window.setTimeout(() => commentInputRef.current?.focus(), 40);
+                }}
+                onCommentsChange={setComments}
+                onCommentsCountChange={(count) =>
+                  setInsights((prev) =>
+                    prev.map((i) => (i.id === commentPost.id ? { ...i, commentsCount: count } : i))
+                  )
+                }
+                onNavigate={(path) => {
+                  setCommentPost(null);
+                  onNavigate(path);
+                }}
               />
-              <button
-                type="submit"
-                disabled={!commentBody.trim()}
-                className="px-4 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-40"
-              >
-                Post
-              </button>
-            </form>
+            </div>
+            <div className="space-y-2">
+              {replyingTo && (
+                <div className="flex items-center justify-between px-3 py-1.5 rounded-lg ng-surface-alt border ng-border text-[11px]">
+                  <span className="ng-muted">
+                    Replying to <strong style={{ color: 'var(--ng-text)' }}>@{replyingTo.username}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyingTo(null)}
+                    aria-label="Cancel reply"
+                    className="ng-muted hover:opacity-100 p-0.5"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+              <form onSubmit={submitComment} className="flex gap-2">
+                <input
+                  ref={commentInputRef}
+                  type="text"
+                  value={commentBody}
+                  onChange={(e) => setCommentBody(e.target.value)}
+                  placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : 'Write a comment...'}
+                  maxLength={500}
+                  className="flex-1 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+                  style={{ color: 'var(--ng-text)' }}
+                />
+                <button
+                  type="submit"
+                  disabled={!commentBody.trim()}
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-40"
+                >
+                  {replyingTo ? 'Reply' : 'Post'}
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       )}
+
       {editingInsight && (
         <div
           className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"

@@ -867,6 +867,22 @@ function initializeSchema(db: Database.Database): void {
   if (!userCols.some((c) => c.name === 'profile_accent')) {
     db.exec("ALTER TABLE users ADD COLUMN profile_accent TEXT NOT NULL DEFAULT 'default'");
   }
+  if (!userCols.some((c) => c.name === 'last_active_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN last_active_at INTEGER NOT NULL DEFAULT 0');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS post_feedback (
+      post_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('interested', 'not_interested')),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id),
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_post_feedback_user ON post_feedback(user_id, status);
+  `);
 
   const postCols = db.prepare('PRAGMA table_info(posts)').all() as Array<{ name: string }>;
   if (!postCols.some((c) => c.name === 'media_gallery')) {
@@ -877,6 +893,54 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!postCols.some((c) => c.name === 'is_pinned')) {
     db.exec('ALTER TABLE posts ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!postCols.some((c) => c.name === 'audio_url')) {
+    db.exec("ALTER TABLE posts ADD COLUMN audio_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'audio_title')) {
+    db.exec("ALTER TABLE posts ADD COLUMN audio_title TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'audio_artist')) {
+    db.exec("ALTER TABLE posts ADD COLUMN audio_artist TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'audio_cover')) {
+    db.exec("ALTER TABLE posts ADD COLUMN audio_cover TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'audio_start_sec')) {
+    db.exec('ALTER TABLE posts ADD COLUMN audio_start_sec REAL NOT NULL DEFAULT 0');
+  }
+  if (!postCols.some((c) => c.name === 'audio_duration_sec')) {
+    db.exec('ALTER TABLE posts ADD COLUMN audio_duration_sec REAL NOT NULL DEFAULT 15');
+  }
+  if (!postCols.some((c) => c.name === 'is_archived')) {
+    db.exec('ALTER TABLE posts ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!postCols.some((c) => c.name === 'hide_likes')) {
+    db.exec('ALTER TABLE posts ADD COLUMN hide_likes INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!postCols.some((c) => c.name === 'hide_shares')) {
+    db.exec('ALTER TABLE posts ADD COLUMN hide_shares INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!postCols.some((c) => c.name === 'comments_disabled')) {
+    db.exec('ALTER TABLE posts ADD COLUMN comments_disabled INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!postCols.some((c) => c.name === 'allow_reuse')) {
+    db.exec('ALTER TABLE posts ADD COLUMN allow_reuse INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!postCols.some((c) => c.name === 'fit_mode')) {
+    db.exec("ALTER TABLE posts ADD COLUMN fit_mode TEXT NOT NULL DEFAULT 'cover'");
+  }
+  if (!postCols.some((c) => c.name === 'prompt_text')) {
+    db.exec("ALTER TABLE posts ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'poll_question')) {
+    db.exec("ALTER TABLE posts ADD COLUMN poll_question TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'poll_option_a')) {
+    db.exec("ALTER TABLE posts ADD COLUMN poll_option_a TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'poll_option_b')) {
+    db.exec("ALTER TABLE posts ADD COLUMN poll_option_b TEXT NOT NULL DEFAULT ''");
   }
 
   const messageCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
@@ -1049,7 +1113,37 @@ function initializeSchema(db: Database.Database): void {
     db.exec("ALTER TABLE comments ADD COLUMN content TEXT NOT NULL DEFAULT ''");
     db.exec("UPDATE comments SET content = body WHERE content = '' AND body != ''");
   }
-  db.exec("CREATE INDEX IF NOT EXISTS idx_comments_target ON comments(target_type, target_id, created_at ASC)");
+  if (!commentCols.some((c) => c.name === 'parent_comment_id')) {
+    db.exec('ALTER TABLE comments ADD COLUMN parent_comment_id INTEGER');
+  }
+  if (!commentCols.some((c) => c.name === 'edited_at')) {
+    db.exec('ALTER TABLE comments ADD COLUMN edited_at INTEGER');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_comments_target ON comments(target_type, target_id, created_at ASC)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_comments_parent ON comments(parent_comment_id, created_at ASC)');
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS comment_likes (
+      user_id INTEGER NOT NULL,
+      comment_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, comment_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (comment_id) REFERENCES comments(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_comment_likes_comment ON comment_likes(comment_id);
+
+    CREATE TABLE IF NOT EXISTS post_poll_votes (
+      post_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      choice TEXT NOT NULL CHECK(choice IN ('a', 'b')),
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (post_id, user_id),
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_post_poll_votes_post ON post_poll_votes(post_id);
+  `);
 
   // Ensure follows table exists (synced with nantags)
   db.exec(`

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getDb } from '../db.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import {
+  askAboutInsightWithNanoAi,
   clearPersonalMemoriesForUser,
   deleteMemoryEntry,
   extractGeminiErrorDetails,
@@ -156,6 +157,66 @@ router.post('/note-idea', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const text = await generateNoteIdeaWithNanoAi(parsed.data.mood);
     res.json({ text, engine: getNanoAiEngineStatus().mode });
+  } catch (err) {
+    const details = extractGeminiErrorDetails(err);
+    res.status(details.isRateLimited ? 429 : details.isInvalidKey ? 401 : 502).json({
+      error: formatGeminiErrorForChat(err),
+    });
+  }
+});
+
+// POST /api/ai/insight-ask — Nano AI summary & interactive Q&A inside "About this Insight"
+router.post('/insight-ask', requireAuth, async (req: AuthedRequest, res) => {
+  const parsed = z
+    .object({
+      postId: z.number().int().positive(),
+      question: z.string().trim().max(260).optional().default(''),
+    })
+    .safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid question.' });
+    return;
+  }
+
+  const db = getDb();
+  const row = db
+    .prepare(
+      `SELECT p.id, p.caption, p.media_kind, p.audio_title, p.audio_artist, u.username, u.display_name
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.id = ? AND u.is_banned = 0`
+    )
+    .get(parsed.data.postId) as
+    | {
+        id: number;
+        caption: string;
+        media_kind: 'image' | 'video';
+        audio_title: string;
+        audio_artist: string;
+        username: string;
+        display_name: string;
+      }
+    | undefined;
+
+  if (!row) {
+    res.status(404).json({ error: 'Insight not found.' });
+    return;
+  }
+
+  try {
+    const result = await askAboutInsightWithNanoAi({
+      caption: row.caption || '',
+      authorUsername: row.username,
+      authorDisplayName: row.display_name || row.username,
+      audioTitle: row.audio_title || '',
+      audioArtist: row.audio_artist || '',
+      mediaKind: row.media_kind === 'video' ? 'video' : 'image',
+      question: parsed.data.question,
+    });
+    res.json({
+      ...result,
+      engine: getNanoAiEngineStatus().mode,
+    });
   } catch (err) {
     const details = extractGeminiErrorDetails(err);
     res.status(details.isRateLimited ? 429 : details.isInvalidKey ? 401 : 502).json({

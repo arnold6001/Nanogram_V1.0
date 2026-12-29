@@ -39,6 +39,8 @@ import {
   Trash2,
   Users,
   Video,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
@@ -49,7 +51,15 @@ import { MediaFrame } from '../components/MediaFrame';
 import { NotesBar } from '../components/NotesBar';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
-import { formatRelativeTime } from '../lib/format';
+import {
+  isChatSoundsEnabled,
+  playIncomingMessagePop,
+  playPeerTypingPulse,
+  playSendPop,
+  playTypingClick,
+  setChatSoundsEnabled,
+} from '../lib/chatSounds';
+import { formatPresenceStatus, formatRelativeTime } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
 import type {
   ConversationItem,
@@ -139,6 +149,9 @@ export function MessagesPage({
     displayName: string;
     avatarUrl: string;
     hasBadge?: boolean;
+    isOnline?: boolean;
+    lastActiveAt?: number | null;
+    showActivity?: boolean;
   } | null>(null);
   const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [draft, setDraft] = useState('');
@@ -255,6 +268,10 @@ export function MessagesPage({
   const [userIsScrolledUp, setUserIsScrolledUp] = useState(false);
   const [unreadNewCount, setUnreadNewCount] = useState(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [chatSoundsOn, setChatSoundsOn] = useState<boolean>(() => isChatSoundsEnabled());
+  const prevPeerTypingRef = useRef(false);
+  const prevLastMsgIdRef = useRef<number | null>(null);
+  const prevDraftLenRef = useRef(0);
   const [chatTheme, setChatTheme] = useState<ChatThemeId>(() => {
     try {
       const saved = window.localStorage.getItem('nanogram.chatTheme') as ChatThemeId | null;
@@ -376,13 +393,26 @@ export function MessagesPage({
       setThreadSearchOpen(false);
       setThreadSearchQuery('');
       const res = await apiRequest<{
-        peer: { id: number; username: string; displayName: string; avatarUrl: string; hasBadge?: boolean };
+        peer: {
+          id: number;
+          username: string;
+          displayName: string;
+          avatarUrl: string;
+          hasBadge?: boolean;
+          isOnline?: boolean;
+          lastActiveAt?: number | null;
+          showActivity?: boolean;
+        };
         messages: DirectMessage[];
         isPeerTyping: boolean;
       }>(`/api/messages/thread/${peerId}`);
       setActivePeer(res.peer);
+      setPeerOnline(Boolean(res.peer.isOnline));
       setMessages(res.messages);
       setPeerTyping(res.isPeerTyping);
+      prevPeerTypingRef.current = res.isPeerTyping;
+      prevLastMsgIdRef.current = res.messages.length > 0 ? res.messages[res.messages.length - 1].id : null;
+      prevDraftLenRef.current = 0;
       setMessageError('');
       setSearchQuery('');
       setSearchResults([]);
@@ -514,22 +544,51 @@ export function MessagesPage({
     } else if (messages.length > 0) {
       setUnreadNewCount((c) => c + 1);
     }
-  }, [messages, userIsScrolledUp]);
+  }, [messages, peerTyping, userIsScrolledUp]);
 
-  // Keep the open conversation fresh for read receipts, typing status, and fast Nano AI replies.
+  // Keep the open conversation fresh for live online presence, read receipts, typing status & sounds.
   useEffect(() => {
     if (!activePeer) return;
-    const pollMs = ['nano_ai', 'nanobot'].includes(activePeer.username.toLowerCase()) ? 1500 : 2500;
+    const peerId = activePeer.id;
+    const pollMs = ['nano_ai', 'nanobot'].includes(activePeer.username.toLowerCase()) ? 1400 : 2200;
     const interval = window.setInterval(() => {
-      apiRequest<{ messages: DirectMessage[]; isPeerTyping: boolean }>(`/api/messages/thread/${activePeer.id}`)
+      apiRequest<{
+        peer: {
+          id: number;
+          username: string;
+          displayName: string;
+          avatarUrl: string;
+          hasBadge?: boolean;
+          isOnline?: boolean;
+          lastActiveAt?: number | null;
+          showActivity?: boolean;
+        };
+        messages: DirectMessage[];
+        isPeerTyping: boolean;
+      }>(`/api/messages/thread/${peerId}`)
         .then((res) => {
+          setActivePeer(res.peer);
+          setPeerOnline(Boolean(res.peer.isOnline));
           setMessages(res.messages);
           setPeerTyping(res.isPeerTyping);
+
+          if (!prevPeerTypingRef.current && res.isPeerTyping) {
+            playPeerTypingPulse();
+          }
+          prevPeerTypingRef.current = res.isPeerTyping;
+
+          const latest = res.messages.length > 0 ? res.messages[res.messages.length - 1] : null;
+          if (latest && prevLastMsgIdRef.current !== null && latest.id > prevLastMsgIdRef.current && !latest.fromSelf) {
+            playIncomingMessagePop();
+          }
+          if (latest) {
+            prevLastMsgIdRef.current = latest.id;
+          }
         })
         .catch(() => {});
     }, pollMs);
     return () => window.clearInterval(interval);
-  }, [activePeer]);
+  }, [activePeer?.id, activePeer?.username]);
 
   // Keep the open Pulse Room fresh for live creator broadcasts and subscriber reactions.
   useEffect(() => {
@@ -597,6 +656,9 @@ export function MessagesPage({
         },
       });
       setMessages((prev) => [...prev, res.message]);
+      prevLastMsgIdRef.current = res.message.id;
+      prevDraftLenRef.current = 0;
+      playSendPop();
       setDraft('');
       setReplyTarget(null);
       setAttachment(null);
@@ -1746,11 +1808,18 @@ export function MessagesPage({
                   const selected = activePeer?.id === conv.peer.id;
                   const isUnread = conv.unreadCount > 0;
                   const relTime = formatRelativeTime(conv.lastMessage.createdAt);
-                  const subtitle = conv.lastMessage.fromSelf
-                    ? relTime === 'now'
-                      ? 'Sent just now'
-                      : `Sent ${relTime} ago`
-                    : `${conv.lastMessage.body || 'Sent an attachment'} · ${relTime}`;
+                  const presenceText = formatPresenceStatus(
+                    conv.peer.isOnline,
+                    conv.peer.lastActiveAt,
+                    ['nano_ai', 'nanobot'].includes(conv.peer.username.toLowerCase())
+                  );
+                  const subtitle = conv.peer.isTyping
+                    ? 'Typing…'
+                    : conv.lastMessage.fromSelf
+                      ? relTime === 'now'
+                        ? 'Sent just now'
+                        : `Sent ${relTime} ago`
+                      : `${conv.lastMessage.body || 'Sent an attachment'} · ${relTime}`;
 
                   return (
                     <button
@@ -1769,10 +1838,10 @@ export function MessagesPage({
                           size="lg"
                           className="[&>div]:w-[56px] [&>div]:h-[56px] [&>div]:border-0"
                         />
-                        {conv.unreadCount > 0 && (
+                        {conv.peer.isOnline && (
                           <span
-                            aria-hidden="true"
-                            className="ng-online-dot absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full"
+                            aria-label="Active now"
+                            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-[var(--ng-bg)]"
                           />
                         )}
                       </div>
@@ -1784,12 +1853,21 @@ export function MessagesPage({
                             {conv.peer.displayName}
                           </span>
                           {conv.peer.hasBadge && <VerifiedBadge size="xs" />}
+                          {!conv.peer.isOnline && presenceText && (
+                            <span className="text-[11px] ng-muted font-normal shrink-0 ml-auto">
+                              {presenceText.replace('Active ', '')}
+                            </span>
+                          )}
                         </div>
                         <div
                           className={`text-[13px] truncate ${
-                            isUnread ? 'font-semibold' : 'ng-muted'
+                            conv.peer.isTyping
+                              ? 'font-semibold text-emerald-400'
+                              : isUnread
+                                ? 'font-semibold'
+                                : 'ng-muted'
                           }`}
-                          style={isUnread ? { color: 'var(--ng-text)' } : undefined}
+                          style={isUnread && !conv.peer.isTyping ? { color: 'var(--ng-text)' } : undefined}
                         >
                           {subtitle}
                         </div>
@@ -1829,7 +1907,15 @@ export function MessagesPage({
                   onClick={() => onNavigate(`/profile/${activePeer.username}`)}
                   className="flex items-center gap-3 min-w-0 flex-1 text-left"
                 >
-                  <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="sm" />
+                  <div className="relative shrink-0">
+                    <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="sm" />
+                    {(peerOnline || isNanoBotActive) && (
+                      <span
+                        aria-label="Active now"
+                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[var(--ng-bg)]"
+                      />
+                    )}
+                  </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1 text-sm font-semibold">
                       <span className="truncate">{activePeer.displayName}</span>
@@ -1840,23 +1926,48 @@ export function MessagesPage({
                       <ChevronRight className="w-3.5 h-3.5 ng-muted shrink-0" />
                     </div>
                     <div className="text-xs ng-muted flex items-center gap-1.5 min-w-0">
-                      <span className="truncate">{activePeer.username}</span>
-                      {(peerOnline || isNanoBotActive) && (
-                        <span className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
-                          <span>
-                            {isNanoBotActive ? (
-                              <>
-                                <span className="hidden sm:inline">Always </span>online
-                              </>
-                            ) : (
-                              'Active'
-                            )}
-                          </span>
+                      {peerTyping ? (
+                        <span className="text-emerald-400 font-medium truncate">
+                          {isNanoBotActive ? 'Nano AI is thinking…' : 'Typing…'}
                         </span>
-                      )}
+                      ) : (() => {
+                        const statusText = formatPresenceStatus(
+                          peerOnline,
+                          activePeer.lastActiveAt,
+                          isNanoBotActive
+                        );
+                        if (!statusText) {
+                          return <span className="truncate">@{activePeer.username}</span>;
+                        }
+                        return (
+                          <span className="inline-flex items-center gap-1.5 truncate">
+                            {(peerOnline || isNanoBotActive) && (
+                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+                            )}
+                            <span className={peerOnline || isNanoBotActive ? 'text-emerald-400 font-medium' : ''}>
+                              {statusText}
+                            </span>
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !chatSoundsOn;
+                    setChatSoundsOn(next);
+                    setChatSoundsEnabled(next);
+                    if (next) playTypingClick('char');
+                  }}
+                  title={chatSoundsOn ? 'Mute typing & chat sounds' : 'Enable typing & chat sounds'}
+                  aria-label={chatSoundsOn ? 'Mute typing and chat sounds' : 'Enable typing and chat sounds'}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                    chatSoundsOn ? 'hover:bg-white/10' : 'text-rose-400 bg-rose-500/10'
+                  }`}
+                >
+                  {chatSoundsOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
                 </button>
                 <button
                   type="button"
@@ -2423,12 +2534,35 @@ export function MessagesPage({
                   );
                 })}
                 {peerTyping && (
-                  <p className="text-xs ng-muted inline-flex items-center gap-1.5 px-1">
-                    {isNanoBotActive && (
-                      <Sparkles className="w-3.5 h-3.5 animate-pulse" style={{ color: 'var(--ng-brand-blue)' }} />
-                    )}
-                    <span>{isNanoBotActive ? 'Nano AI is thinking…' : 'Typing…'}</span>
-                  </p>
+                  <div className="flex items-end gap-2 pt-1">
+                    <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="xs" />
+                    <div
+                      className="px-3.5 py-2.5 rounded-2xl rounded-bl-sm border ng-border ng-surface-alt inline-flex items-center gap-1.5 shadow-xs"
+                      aria-live="polite"
+                      aria-label={isNanoBotActive ? 'Nano AI is thinking' : `${activePeer.displayName} is typing`}
+                    >
+                      {isNanoBotActive ? (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5 animate-pulse" style={{ color: 'var(--ng-brand-blue)' }} />
+                          <span className="text-xs ng-muted font-medium">Thinking</span>
+                        </>
+                      ) : null}
+                      <span className="inline-flex items-center gap-1">
+                        <span
+                          className="w-2 h-2 rounded-full bg-zinc-400 animate-bounce"
+                          style={{ animationDelay: '0ms', animationDuration: '900ms' }}
+                        />
+                        <span
+                          className="w-2 h-2 rounded-full bg-zinc-400 animate-bounce"
+                          style={{ animationDelay: '160ms', animationDuration: '900ms' }}
+                        />
+                        <span
+                          className="w-2 h-2 rounded-full bg-zinc-400 animate-bounce"
+                          style={{ animationDelay: '320ms', animationDuration: '900ms' }}
+                        />
+                      </span>
+                    </div>
+                  </div>
                 )}
                 <div ref={endRef} />
               </div>
@@ -2668,7 +2802,15 @@ export function MessagesPage({
                         type="text"
                         value={draft}
                         onChange={(event) => {
-                          setDraft(event.target.value);
+                          const nextVal = event.target.value;
+                          const prevLen = prevDraftLenRef.current;
+                          prevDraftLenRef.current = nextVal.length;
+                          if (nextVal.length < prevLen) {
+                            playTypingClick('backspace');
+                          } else if (nextVal.length > prevLen) {
+                            playTypingClick(nextVal.endsWith(' ') ? 'space' : 'char');
+                          }
+                          setDraft(nextVal);
                           if (!editingMessage) announceTyping();
                         }}
                         placeholder={uploading ? 'Uploading media…' : editingMessage ? 'Edit your message...' : 'Message...'}

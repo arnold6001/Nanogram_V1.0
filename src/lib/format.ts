@@ -54,3 +54,26 @@ export function getInitials(name: string): string {
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
+
+export function formatPresenceStatus(
+  isOnline?: boolean,
+  lastActiveAt?: number | null,
+  isBot?: boolean
+): string | null {
+  if (isBot || isOnline) return 'Active now';
+  if (!lastActiveAt || lastActiveAt <= 0) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - lastActiveAt) / 1000));
+  if (diffSec < 60) return 'Active just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Active ${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `Active ${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay === 1) return 'Active yesterday';
+  if (diffDay < 7) return `Active ${diffDay}d ago`;
+  const dateLabel = new Date(lastActiveAt).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+  return `Active ${dateLabel}`;
+}

@@ -1,5 +1,5 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
-import { Clapperboard, Clock, FileText, ImagePlus, MapPin, Plus, Sparkles, Tag, Trash2, UploadCloud, Users, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
+import { Clapperboard, Clock, FileText, GripVertical, ImagePlus, MapPin, Music, Pause, Play, Plus, Scissors, Sparkles, Tag, Trash2, UploadCloud, Users, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -12,6 +12,8 @@ import {
 import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
 import { ChronicleAlsoShareSheet } from './ChronicleShareSheets';
 import { CreateGroupForm } from './CreateGroupModal';
+import { PhotoPostStudio } from './PhotoPostStudio';
+import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { VideoTrimmerModal } from './VideoTrimmerModal';
 import {
   applyMentionSelection,
@@ -59,6 +61,23 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const [taggingMode, setTaggingMode] = useState(false);
   const [pendingPin, setPendingPin] = useState<{ x: number; y: number } | null>(null);
   const [tagSearch, setTagSearch] = useState('');
+  const [draggingUserId, setDraggingUserId] = useState<number | null>(null);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const draggingTagRef = useRef<{ userId: number; startClientX: number; startClientY: number; moved: boolean } | null>(null);
+  const suppressNextTapRef = useRef(false);
+
+  // Music + trimmer state for photo posts
+  const [selectedSong, setSelectedSong] = useState<MusicTrack | null>(null);
+  const [songLyrics, setSongLyrics] = useState('');
+  const [songPickerOpen, setSongPickerOpen] = useState(false);
+  const [openTrimmerOnPick, setOpenTrimmerOnPick] = useState(false);
+  const [playingId, setPlayingId] = useState<string | null>(null);
+  const [audioCurrentTime, setAudioCurrentTime] = useState(0);
+  const [audioDuration, setAudioDuration] = useState(30);
+  const [audioError, setAudioError] = useState('');
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const activeClipRef = useRef<{ startSec: number; endSec: number } | null>(null);
+  const intentionalStopRef = useRef(false);
 
   // 60-second video trimmer & post-publish share sheet for Chronicles
   const [trimSourceFile, setTrimSourceFile] = useState<File | null>(null);
@@ -72,6 +91,141 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
 
   const mentionQuery = mode === 'chronicle' ? null : getActiveMentionQuery(caption);
   const totalDraftsCount = drafts.length + offlineDrafts.length;
+
+  const stopAudio = () => {
+    intentionalStopRef.current = true;
+    const el = audioRef.current;
+    if (el) {
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    }
+    activeClipRef.current = null;
+    setPlayingId(null);
+    setAudioCurrentTime(0);
+    window.setTimeout(() => {
+      intentionalStopRef.current = false;
+    }, 60);
+  };
+
+  const toggleStream = (id: string, url: string, startAtSec = 0, clipLengthSec = 30) => {
+    const playableUrl = url.trim();
+    if (!playableUrl) {
+      setAudioError('Audio preview is unavailable for this track.');
+      return;
+    }
+    setAudioError('');
+    const clipStart = Math.max(0, startAtSec);
+    const clipLen = Math.max(5, clipLengthSec);
+    activeClipRef.current = { startSec: clipStart, endSec: clipStart + clipLen };
+
+    if (!audioRef.current) {
+      audioRef.current = new Audio();
+      audioRef.current.preload = 'auto';
+      audioRef.current.addEventListener('timeupdate', () => {
+        const el = audioRef.current;
+        if (!el) return;
+        const now = el.currentTime || 0;
+        const clip = activeClipRef.current;
+        if (clip && now >= clip.endSec - 0.12 && !el.paused) {
+          try {
+            el.currentTime = clip.startSec;
+            setAudioCurrentTime(clip.startSec);
+            return;
+          } catch {
+            // ignore seek glitch
+          }
+        }
+        setAudioCurrentTime(now);
+      });
+      audioRef.current.addEventListener('loadedmetadata', () => {
+        const dur = audioRef.current?.duration;
+        if (dur && Number.isFinite(dur) && dur > 0) setAudioDuration(dur);
+      });
+      audioRef.current.addEventListener('ended', () => {
+        const el = audioRef.current;
+        const clip = activeClipRef.current;
+        if (el && clip) {
+          try {
+            el.currentTime = clip.startSec;
+            void el.play().catch(() => setPlayingId(null));
+            return;
+          } catch {
+            // fall through
+          }
+        }
+        setPlayingId(null);
+        setAudioCurrentTime(0);
+      });
+      audioRef.current.addEventListener('error', () => {
+        if (intentionalStopRef.current || !audioRef.current?.getAttribute('src')) return;
+        setPlayingId(null);
+        setAudioError('Could not play this audio track right now.');
+      });
+    }
+
+    const audio = audioRef.current;
+    if (playingId === id && !audio.paused) {
+      audio.pause();
+      setPlayingId(null);
+      return;
+    }
+
+    const resolvedTarget = new URL(playableUrl, window.location.origin).href;
+    const isNewSource = audio.src !== resolvedTarget;
+    if (isNewSource) {
+      audio.src = playableUrl;
+      setAudioCurrentTime(clipStart);
+      setAudioDuration(30);
+    }
+
+    const applySeek = () => {
+      if (clipStart <= 0 && !isNewSource) return;
+      try {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30;
+        const boundedStart = Math.min(clipStart, Math.max(0, dur - 1));
+        audio.currentTime = boundedStart;
+        setAudioCurrentTime(boundedStart);
+      } catch {
+        // ignore seek before metadata settles
+      }
+    };
+
+    if (clipStart > 0 && isNewSource) {
+      audio.addEventListener('loadedmetadata', applySeek, { once: true });
+    }
+
+    audio
+      .play()
+      .then(() => {
+        applySeek();
+        setPlayingId(id);
+      })
+      .catch((err: unknown) => {
+        setPlayingId(null);
+        const name = err instanceof DOMException ? err.name : '';
+        if (name !== 'NotAllowedError') {
+          setAudioError('Could not play this audio track right now.');
+        }
+      });
+  };
+
+  const seekPreview = (timeSec: number) => {
+    setAudioCurrentTime(timeSec);
+    if (audioRef.current) {
+      try {
+        audioRef.current.currentTime = timeSec;
+        if (activeClipRef.current) {
+          const len = Math.max(5, activeClipRef.current.endSec - activeClipRef.current.startSec);
+          activeClipRef.current = { startSec: timeSec, endSec: timeSec + len };
+        }
+      } catch {
+        // ignore if audio not ready
+      }
+    }
+  };
+
+  useEffect(() => () => stopAudio(), []);
 
   useEffect(() => {
     return subscribeOfflineQueue(() => setOfflineDrafts(getOfflineDrafts()));
@@ -169,9 +323,12 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   };
 
   const resetMedia = () => {
+    stopAudio();
     mediaSlides.forEach((slide) => URL.revokeObjectURL(slide.previewUrl));
     setMediaSlides([]);
     setActiveSlideIdx(0);
+    setSelectedSong(null);
+    setSongLyrics('');
     setTrimSourceFile(null);
     setTrimRange(null);
     setTags([]);
@@ -239,10 +396,11 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   };
 
   const handlePreviewTap = (e: MouseEvent<HTMLDivElement>) => {
+    if (suppressNextTapRef.current || draggingTagRef.current) return;
     if (mode === 'chronicle' || !taggingMode) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const x = Math.min(0.96, Math.max(0.04, (e.clientX - rect.left) / rect.width));
-    const y = Math.min(0.96, Math.max(0.04, (e.clientY - rect.top) / rect.height));
+    const x = Math.min(0.94, Math.max(0.06, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(0.92, Math.max(0.08, (e.clientY - rect.top) / rect.height));
     setPendingPin({ x, y });
     setTagSearch('');
   };
@@ -324,9 +482,18 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     }
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (mediaSlides.length === 0) {
+  const submitMediaPost = async (opts?: {
+    bakedFiles?: File[];
+    fitMode?: 'cover' | 'contain';
+    promptText?: string;
+    poll?: { question: string; optionA: string; optionB: string } | null;
+  }) => {
+    const filesToSend =
+      opts?.bakedFiles && opts.bakedFiles.length > 0
+        ? opts.bakedFiles
+        : mediaSlides.map((s) => s.file);
+
+    if (filesToSend.length === 0) {
       setError('Select a photo or video file first.');
       return;
     }
@@ -336,12 +503,31 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
 
     const formData = new FormData();
     if (mode === 'post') {
-      mediaSlides.slice(0, 6).forEach((slide) => formData.append('media', slide.file));
+      filesToSend.slice(0, 6).forEach((f) => formData.append('media', f));
       if (location.trim()) {
         formData.append('location', location.trim());
       }
+      if (opts?.fitMode) {
+        formData.append('fitMode', opts.fitMode);
+      }
+      if (opts?.promptText) {
+        formData.append('promptText', opts.promptText);
+      }
+      if (opts?.poll) {
+        formData.append('poll', JSON.stringify(opts.poll));
+      }
+      if (selectedSong?.previewUrl && mediaSlides.some((s) => s.kind === 'image')) {
+        formData.append('audioUrl', selectedSong.previewUrl);
+        formData.append('audioTitle', selectedSong.title);
+        formData.append('audioArtist', selectedSong.artist);
+        if (selectedSong.coverUrl) {
+          formData.append('audioCoverUrl', selectedSong.coverUrl);
+        }
+        formData.append('audioStartSec', String(selectedSong.clipStartSec ?? 0));
+        formData.append('audioDurationSec', String(selectedSong.clipLengthSec ?? 15));
+      }
     } else {
-      formData.append('media', mediaSlides[0].file);
+      formData.append('media', filesToSend[0]);
     }
     formData.append('caption', caption.trim());
     if (tags.length > 0) {
@@ -361,6 +547,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
 
     try {
       await apiRequest(endpoint, { method: 'POST', body: formData });
+      stopAudio();
       mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
       onCreated(mode);
       onClose();
@@ -369,6 +556,11 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await submitMediaPost();
   };
 
   // Post-publish "Also share to" sheet for Chronicles
@@ -426,11 +618,181 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   }
 
   const isVideo = file?.type.startsWith('video/');
+  const isPhotoStudioActive =
+    mode === 'post' &&
+    mediaSlides.length > 0 &&
+    mediaSlides.every((s) => s.kind === 'image');
+  const canAttachPhotoMusic = mode === 'post' && mediaSlides.some((s) => s.kind === 'image') && !isVideo;
+  const formatClipTime = (sec: number) => {
+    const s = Math.max(0, Math.round(sec));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${m}:${String(rem).padStart(2, '0')}`;
+  };
+  const draftAudioPlaying = playingId === 'post-draft';
+
+  if (isPhotoStudioActive) {
+    return (
+      <>
+        <PhotoPostStudio
+          slides={mediaSlides}
+          caption={caption}
+          location={location}
+          tags={tags}
+          selectedSong={selectedSong}
+          playingAudio={playingId !== null}
+          audioCurrentTime={audioCurrentTime}
+          submitting={submitting}
+          error={error}
+          draftNotice={draftNotice}
+          draftBusy={draftBusy}
+          aiCaptionBusy={aiCaptionBusy}
+          totalDraftsCount={totalDraftsCount}
+          onChangeSlides={setMediaSlides}
+          onAddSlides={handleFileChange}
+          onChangeCaption={setCaption}
+          onChangeLocation={setLocation}
+          onChangeTags={setTags}
+          onSelectSong={(track) => {
+            if (!track) stopAudio();
+            setSelectedSong(track);
+          }}
+          onToggleSongPreview={(track) =>
+            toggleStream(
+              'post-draft',
+              track.previewUrl,
+              track.clipStartSec ?? 0,
+              track.clipLengthSec ?? 15
+            )
+          }
+          onOpenSongPicker={(openTrimmer) => {
+            setOpenTrimmerOnPick(openTrimmer);
+            setSongPickerOpen(true);
+          }}
+          onSaveDraft={() => void handleSaveDraft()}
+          onGenerateAiCaption={() => void handleGenerateAiCaption()}
+          onToggleDraftsDrawer={() => setShowDrafts((v) => !v)}
+          onCancel={resetMedia}
+          onPublish={(payload) => void submitMediaPost(payload)}
+        />
+
+        {showDrafts && (
+          <div
+            className="fixed inset-0 z-[70] bg-black/75 flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={() => setShowDrafts(false)}
+          >
+            <div
+              className="w-full sm:max-w-md bg-[#12161c] text-white border border-white/10 rounded-t-3xl sm:rounded-2xl p-4 space-y-3 max-h-[70vh] overflow-y-auto"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">Saved Drafts ({totalDraftsCount})</h3>
+                <button
+                  type="button"
+                  onClick={() => setShowDrafts(false)}
+                  aria-label="Close drafts"
+                  className="p-1.5 rounded-full hover:bg-white/10"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {totalDraftsCount === 0 ? (
+                <p className="text-xs text-white/60 text-center py-6">No saved drafts yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {offlineDrafts.map((draft) => (
+                    <div
+                      key={draft.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/5 border border-white/10"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCaption(draft.caption);
+                          setShowDrafts(false);
+                          setDraftNotice('Loaded offline draft.');
+                        }}
+                        className="text-left flex-1 min-w-0"
+                      >
+                        <div className="text-[10px] uppercase tracking-wide text-white/50">Device draft</div>
+                        <div className="text-xs truncate">{draft.caption || '(empty caption)'}</div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={draftBusy}
+                        onClick={() => void handleDeleteDraft(draft.id, true)}
+                        className="p-1.5 text-rose-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                  {drafts.map((draft) => (
+                    <div
+                      key={draft.id}
+                      className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/5 border border-white/10"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCaption(draft.caption);
+                          setShowDrafts(false);
+                          setDraftNotice('Loaded cloud draft.');
+                        }}
+                        className="text-left flex-1 min-w-0"
+                      >
+                        <div className="text-[10px] uppercase tracking-wide text-white/50">Cloud draft</div>
+                        <div className="text-xs truncate">{draft.caption || '(empty caption)'}</div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={draftBusy}
+                        onClick={() => void handleDeleteDraft(draft.id, false)}
+                        className="p-1.5 text-rose-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        <SongPickerSheet
+          open={songPickerOpen}
+          initialSong={selectedSong}
+          initialLyrics={songLyrics}
+          initialOpenTrimmer={openTrimmerOnPick}
+          playingId={playingId}
+          audioCurrentTime={audioCurrentTime}
+          audioDuration={audioDuration}
+          onToggleStream={toggleStream}
+          onStopAudio={stopAudio}
+          onSeekPreview={seekPreview}
+          onClose={() => {
+            stopAudio();
+            setSongPickerOpen(false);
+          }}
+          onConfirmSong={(track, lyrics) => {
+            stopAudio();
+            setSelectedSong(track);
+            setSongLyrics(lyrics);
+            setSongPickerOpen(false);
+          }}
+        />
+      </>
+    );
+  }
 
   return (
     <div
       className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-      onClick={onClose}
+      onClick={() => {
+        stopAudio();
+        onClose();
+      }}
     >
       <div
         className="w-full sm:max-w-lg ng-surface border rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[90vh] overflow-y-auto"
@@ -440,7 +802,10 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           <h2 className="font-display text-lg font-bold">Share something new</h2>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              stopAudio();
+              onClose();
+            }}
             aria-label="Close creator"
             className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl ng-muted hover:opacity-80"
           >
@@ -463,6 +828,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                 key={tab.id}
                 type="button"
                 onClick={() => {
+                  if (tab.id !== 'post') stopAudio();
                   setMode(tab.id);
                   setTaggingMode(false);
                   setPendingPin(null);
@@ -590,6 +956,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           {previewUrl ? (
             <div className="space-y-2">
               <div
+                ref={previewContainerRef}
                 onClick={handlePreviewTap}
                 className={`w-full rounded-2xl border ng-border overflow-hidden relative select-none ${
                   mode === 'insight' ? 'aspect-[4/5] max-h-[340px]' : 'aspect-[4/3] max-h-[300px]'
@@ -598,40 +965,107 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                 {isVideo ? (
                   <video src={previewUrl} controls={!taggingMode} className="w-full h-full object-contain bg-black" />
                 ) : (
-                  <img src={previewUrl} alt="Upload preview" className="w-full h-full object-cover" />
+                  <img src={previewUrl} alt="Upload preview" className="w-full h-full object-contain bg-black" />
                 )}
 
-                {/* Existing tag pins */}
-                {tags.map((tag) => (
-                  <button
-                    key={tag.userId}
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setTags((prev) => prev.filter((item) => item.userId !== tag.userId));
-                    }}
-                    title={`Remove @${tag.username}`}
-                    className="absolute -translate-x-1/2 -translate-y-1/2 px-2.5 py-1 rounded-lg bg-black/80 text-white text-[11px] font-semibold flex items-center gap-1 shadow-lg hover:bg-red-600/90"
-                    style={{ left: `${tag.x * 100}%`, top: `${tag.y * 100}%` }}
-                  >
-                    <span>@{tag.username}</span>
-                    <X className="w-3 h-3" />
-                  </button>
-                ))}
+                {/* Draggable tag pins (move anywhere so they never cover the subject) */}
+                {tags.map((tag) => {
+                  const isDragging = draggingUserId === tag.userId;
+                  return (
+                    <div
+                      key={tag.userId}
+                      role="group"
+                      aria-label={`Tag @${tag.username} — drag to move`}
+                      onClick={(e) => e.stopPropagation()}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        try {
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                        } catch {
+                          // ignore if unsupported
+                        }
+                        draggingTagRef.current = {
+                          userId: tag.userId,
+                          startClientX: e.clientX,
+                          startClientY: e.clientY,
+                          moved: false,
+                        };
+                        setDraggingUserId(tag.userId);
+                      }}
+                      onPointerMove={(e) => {
+                        const active = draggingTagRef.current;
+                        const container = previewContainerRef.current;
+                        if (!active || active.userId !== tag.userId || !container) return;
+                        const dist = Math.hypot(e.clientX - active.startClientX, e.clientY - active.startClientY);
+                        if (dist > 3) active.moved = true;
+                        const rect = container.getBoundingClientRect();
+                        if (!rect.width || !rect.height) return;
+                        const nx = Math.min(0.94, Math.max(0.06, (e.clientX - rect.left) / rect.width));
+                        const ny = Math.min(0.92, Math.max(0.08, (e.clientY - rect.top) / rect.height));
+                        setTags((prev) =>
+                          prev.map((item) => (item.userId === tag.userId ? { ...item, x: nx, y: ny } : item))
+                        );
+                      }}
+                      onPointerUp={(e) => {
+                        const active = draggingTagRef.current;
+                        if (active?.moved) {
+                          suppressNextTapRef.current = true;
+                          window.setTimeout(() => {
+                            suppressNextTapRef.current = false;
+                          }, 120);
+                        }
+                        draggingTagRef.current = null;
+                        setDraggingUserId(null);
+                        try {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      onPointerCancel={() => {
+                        draggingTagRef.current = null;
+                        setDraggingUserId(null);
+                      }}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 pl-1.5 pr-1 py-1 rounded-lg bg-black/85 text-white text-[11px] font-semibold flex items-center gap-1 shadow-lg touch-none select-none z-20 transition-transform ${
+                        isDragging ? 'scale-110 ring-2 ring-[#5b9bff] cursor-grabbing' : 'cursor-grab hover:bg-black'
+                      }`}
+                      style={{ left: `${tag.x * 100}%`, top: `${tag.y * 100}%` }}
+                    >
+                      <GripVertical className="w-3 h-3 text-white/60 shrink-0" />
+                      <span className="whitespace-nowrap">@{tag.username}</span>
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setTags((prev) => prev.filter((item) => item.userId !== tag.userId));
+                        }}
+                        aria-label={`Remove @${tag.username}`}
+                        className="w-4 h-4 rounded-full bg-white/15 hover:bg-rose-500 flex items-center justify-center ml-0.5 shrink-0"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
 
                 {/* Active pending pin */}
                 {pendingPin && (
                   <span
-                    className="absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 border-white bg-[#0095f6] shadow-lg animate-pulse"
+                    className="absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full border-2 border-white bg-[#0095f6] shadow-lg animate-pulse z-10"
                     style={{ left: `${pendingPin.x * 100}%`, top: `${pendingPin.y * 100}%` }}
                   />
                 )}
 
-                {taggingMode && (
-                  <div className="pointer-events-none absolute top-2.5 left-2.5 px-2.5 py-1 rounded-full bg-black/70 text-white text-[11px] font-medium">
-                    Tap anywhere on the media to drop a tag pin
+                {taggingMode ? (
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/75 text-white text-[11px] font-medium z-10">
+                    Tap photo to drop a pin · drag tags to move
                   </div>
-                )}
+                ) : tags.length > 0 ? (
+                  <div className="pointer-events-none absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-black/70 text-white text-[11px] font-medium z-10">
+                    Drag any @tag to reposition
+                  </div>
+                ) : null}
 
                 <button
                   type="button"
@@ -647,7 +1081,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                     }
                   }}
                   aria-label="Remove media"
-                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black/85"
+                  className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black/85 z-20"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -691,7 +1125,88 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                 </div>
               )}
 
-              {/* People tagging toolbar */}
+              {/* Photo Post Music & Trim Live Pre-Listen Bar */}
+              {canAttachPhotoMusic && selectedSong && (
+                <div className="p-3 rounded-xl border ng-border ng-surface-alt space-y-2">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        toggleStream(
+                          'post-draft',
+                          selectedSong.previewUrl,
+                          selectedSong.clipStartSec ?? 0,
+                          selectedSong.clipLengthSec ?? 15
+                        )
+                      }
+                      aria-label={draftAudioPlaying ? 'Pause music preview' : 'Listen to trimmed music'}
+                      className="relative w-11 h-11 rounded-lg overflow-hidden shrink-0 bg-black/30 flex items-center justify-center"
+                    >
+                      {selectedSong.coverUrl ? (
+                        <img src={selectedSong.coverUrl} alt={selectedSong.title} className="w-full h-full object-cover" />
+                      ) : (
+                        <Music className="w-5 h-5 ng-muted" />
+                      )}
+                      <span className="absolute inset-0 bg-black/45 flex items-center justify-center text-white">
+                        {draftAudioPlaying ? <Pause className="w-4 h-4 fill-white" /> : <Play className="w-4 h-4 fill-white ml-0.5" />}
+                      </span>
+                    </button>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold truncate">{selectedSong.title}</div>
+                      <div className="text-[11px] ng-muted truncate">
+                        {selectedSong.artist} · {formatClipTime(selectedSong.clipStartSec ?? 0)}–
+                        {formatClipTime((selectedSong.clipStartSec ?? 0) + (selectedSong.clipLengthSec ?? 15))} (
+                        {selectedSong.clipLengthSec ?? 15}s)
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenTrimmerOnPick(true);
+                        setSongPickerOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border ng-border ng-surface text-[11px] font-semibold shrink-0 hover:opacity-85 min-h-[34px]"
+                    >
+                      <Scissors className="w-3.5 h-3.5" />
+                      <span>Trim</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopAudio();
+                        setSelectedSong(null);
+                        setSongLyrics('');
+                      }}
+                      aria-label="Remove music"
+                      className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg ng-muted hover:opacity-100 shrink-0"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {draftAudioPlaying && (
+                    <div className="h-1 w-full rounded-full bg-black/15 dark:bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-150"
+                        style={{
+                          backgroundColor: 'var(--ng-brand-blue)',
+                          width: `${Math.min(
+                            100,
+                            Math.max(
+                              4,
+                              ((audioCurrentTime - (selectedSong.clipStartSec ?? 0)) /
+                                Math.max(1, selectedSong.clipLengthSec ?? 15)) *
+                                100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                  {audioError && <p className="text-[11px] text-rose-500">{audioError}</p>}
+                </div>
+              )}
+
+              {/* People tagging & Photo Music toolbar */}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
@@ -703,7 +1218,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                       setTagSearch('');
                     }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors min-h-[36px]"
                   style={{
                     backgroundColor: taggingMode ? 'var(--ng-brand-blue)' : 'var(--ng-surface-alt)',
                     color: taggingMode ? '#ffffff' : 'var(--ng-text)',
@@ -714,10 +1229,24 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                   <span>{taggingMode ? 'Done tagging' : 'Tag people'}</span>
                 </button>
 
+                {canAttachPhotoMusic && !selectedSong && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenTrimmerOnPick(true);
+                      setSongPickerOpen(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border ng-border ng-surface-alt hover:opacity-85 transition-opacity min-h-[36px]"
+                  >
+                    <Music className="w-3.5 h-3.5" />
+                    <span>Add music</span>
+                  </button>
+                )}
+
                 {tags.map((tag) => (
                   <span
                     key={tag.userId}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium border ng-border ng-surface-alt"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border ng-border ng-surface-alt"
                   >
                     @{tag.username}
                     <button
@@ -882,7 +1411,10 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  stopAudio();
+                  onClose();
+                }}
                 className="px-4 py-2.5 rounded-xl text-sm font-semibold border ng-border min-h-[44px]"
               >
                 Cancel
@@ -900,6 +1432,29 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         </>
         )}
       </div>
+
+      <SongPickerSheet
+        open={songPickerOpen}
+        initialSong={selectedSong}
+        initialLyrics={songLyrics}
+        initialOpenTrimmer={openTrimmerOnPick}
+        playingId={playingId}
+        audioCurrentTime={audioCurrentTime}
+        audioDuration={audioDuration}
+        onToggleStream={toggleStream}
+        onStopAudio={stopAudio}
+        onSeekPreview={seekPreview}
+        onClose={() => {
+          stopAudio();
+          setSongPickerOpen(false);
+        }}
+        onConfirmSong={(track, lyrics) => {
+          stopAudio();
+          setSelectedSong(track);
+          setSongLyrics(lyrics);
+          setSongPickerOpen(false);
+        }}
+      />
     </div>
   );
 }

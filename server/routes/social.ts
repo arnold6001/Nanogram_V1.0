@@ -27,6 +27,7 @@ const router = Router();
 
 const commentSchema = z.object({
   body: z.string().trim().min(1, 'Write a comment first.').max(500),
+  parentCommentId: z.number().int().positive().nullable().optional(),
 });
 
 const postCaptionSchema = z.object({
@@ -35,6 +36,19 @@ const postCaptionSchema = z.object({
 
 const savePostSchema = z.object({
   saved: z.boolean(),
+});
+
+const postSettingsSchema = z.object({
+  isArchived: z.boolean().optional(),
+  hideLikes: z.boolean().optional(),
+  hideShares: z.boolean().optional(),
+  commentsDisabled: z.boolean().optional(),
+  allowReuse: z.boolean().optional(),
+  fitMode: z.enum(['cover', 'contain']).optional(),
+});
+
+const postPollVoteSchema = z.object({
+  option: z.enum(['a', 'b']),
 });
 
 const profileSchema = z.object({
@@ -96,6 +110,22 @@ export function hydratePost(
     media_gallery?: string;
     location?: string;
     is_pinned?: number;
+    audio_url?: string;
+    audio_title?: string;
+    audio_artist?: string;
+    audio_cover?: string;
+    audio_start_sec?: number;
+    audio_duration_sec?: number;
+    is_archived?: number;
+    hide_likes?: number;
+    hide_shares?: number;
+    comments_disabled?: number;
+    allow_reuse?: number;
+    fit_mode?: string;
+    prompt_text?: string;
+    poll_question?: string;
+    poll_option_a?: string;
+    poll_option_b?: string;
     shares_count: number;
     created_at: number;
     username: string;
@@ -122,6 +152,36 @@ export function hydratePost(
           .get(viewerId, row.id)
       )
     : false;
+  let poll: {
+    question: string;
+    optionA: string;
+    optionB: string;
+    votesA: number;
+    votesB: number;
+    myVote: 'a' | 'b' | null;
+  } | null = null;
+  if (row.poll_question && row.poll_option_a && row.poll_option_b) {
+    const counts = db
+      .prepare('SELECT choice, COUNT(*) AS cnt FROM post_poll_votes WHERE post_id = ? GROUP BY choice')
+      .all(row.id) as Array<{ choice: 'a' | 'b'; cnt: number }>;
+    const votesA = counts.find((c) => c.choice === 'a')?.cnt ?? 0;
+    const votesB = counts.find((c) => c.choice === 'b')?.cnt ?? 0;
+    const myRow = viewerId
+      ? (db
+          .prepare('SELECT choice FROM post_poll_votes WHERE post_id = ? AND user_id = ?')
+          .get(row.id, viewerId) as { choice: 'a' | 'b' } | undefined)
+      : undefined;
+    poll = {
+      question: row.poll_question,
+      optionA: row.poll_option_a,
+      optionB: row.poll_option_b,
+      votesA,
+      votesB,
+      myVote: myRow?.choice ?? null,
+    };
+  }
+  const startSec = Number(row.audio_start_sec);
+  const durSec = Number(row.audio_duration_sec);
   return {
     id: row.id,
     postType: row.post_type,
@@ -131,6 +191,20 @@ export function hydratePost(
     mediaGallery: parseMediaGallery(row.media_gallery, row.media_url, row.media_kind),
     location: row.location || '',
     isPinned: row.is_pinned === 1,
+    isArchived: row.is_archived === 1,
+    hideLikes: row.hide_likes === 1,
+    hideShares: row.hide_shares === 1,
+    commentsDisabled: row.comments_disabled === 1,
+    allowReuse: row.allow_reuse !== 0,
+    fitMode: (row.fit_mode === 'contain' ? 'contain' : 'cover') as 'cover' | 'contain',
+    promptText: row.prompt_text || '',
+    poll,
+    audioUrl: row.audio_url || '',
+    audioTitle: row.audio_title || '',
+    audioArtist: row.audio_artist || '',
+    audioCoverUrl: row.audio_cover || '',
+    audioStartSec: Number.isFinite(startSec) ? Math.max(0, startSec) : 0,
+    audioDurationSec: Number.isFinite(durSec) && durSec > 0 ? Math.min(60, Math.max(5, durSec)) : 15,
     sharesCount: row.shares_count,
     repostsCount: repostCountRow.cnt,
     likesCount: row.likes_count,
@@ -164,7 +238,7 @@ function parseJsonField<T>(raw: unknown): T | null {
 function sanitizeExternalAudioUrl(raw: unknown): string {
   const val = String(raw || '').trim();
   if (!val) return '';
-  if (val.startsWith('/uploads/') || val.startsWith('/api/media/mega/')) {
+  if (val.startsWith('/uploads/') || val.startsWith('/api/media/mega/') || val.startsWith('/api/media/')) {
     return val.slice(0, 500);
   }
   try {
@@ -173,6 +247,21 @@ function sanitizeExternalAudioUrl(raw: unknown): string {
     const host = parsed.hostname.toLowerCase();
     const allowedHosts = ['audio-ssl.itunes.apple.com', 'audio.itunes.apple.com', 'itunes.apple.com'];
     if (!allowedHosts.some((h) => host === h || host.endsWith(`.${h}`))) return '';
+    return parsed.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeExternalImageUrl(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (val.startsWith('/uploads/') || val.startsWith('/api/media/')) {
+    return val.slice(0, 500);
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:') return '';
     return parsed.toString().slice(0, 500);
   } catch {
     return '';
@@ -461,19 +550,19 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
 
   const user = db.prepare(`
     SELECT
-      u.id, u.username, u.display_name, u.bio, u.avatar_url, u.has_badge, u.is_private, u.created_at,
+      u.id, u.username, u.display_name, u.bio, u.avatar_url, u.has_badge, u.is_private, u.show_activity, u.last_active_at, u.created_at,
       u.website_url, u.profile_song_title, u.profile_song_artist, u.profile_song_url, u.profile_accent,
       (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = u.id) AS nantag_count,
       (SELECT COUNT(*) FROM nantags n WHERE n.following_id = u.id) AS nantaggers_count,
-      (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'post') AS posts_count,
-      (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'insight') AS insights_count,
+      (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'post' AND COALESCE(p.is_archived, 0) = 0) AS posts_count,
+      (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'insight' AND COALESCE(p.is_archived, 0) = 0) AS insights_count,
       (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged
     FROM users u
     WHERE LOWER(u.username) = ? AND u.is_banned = 0
   `).get(viewerId, targetUsername) as
     | {
         id: number; username: string; display_name: string; bio: string; avatar_url: string; has_badge: number;
-        is_private: number;
+        is_private: number; show_activity: number; last_active_at: number;
         website_url: string; profile_song_title: string; profile_song_artist: string; profile_song_url: string;
         profile_accent: string;
         created_at: number; nantag_count: number; nantaggers_count: number;
@@ -504,11 +593,17 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE p.user_id = ? AND ? = 1
+    WHERE p.user_id = ? AND ? = 1 AND COALESCE(p.is_archived, 0) = 0
     ORDER BY p.is_pinned DESC, p.created_at DESC
   `).all(viewerId, viewerId, viewerId, viewerId, user.id, canViewPosts ? 1 : 0) as Parameters<typeof hydratePost>[0][];
 
   const allItems = mediaRows.map((row) => hydratePost(row, viewerId));
+
+  const now = Date.now();
+  const isBotProfile = user.username.toLowerCase() === 'nano_ai' || user.username.toLowerCase() === 'nanobot';
+  const canSeeActivity = user.show_activity !== 0;
+  const isOnline = isBotProfile || (canSeeActivity && user.last_active_at > 0 && now - user.last_active_at < 120_000);
+  const lastActiveAt = isBotProfile ? now : canSeeActivity && user.last_active_at > 0 ? user.last_active_at : null;
 
   res.json({
     profile: {
@@ -521,6 +616,8 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
       profileAccent: sanitizeProfileAccent(user.profile_accent),
       badges: computeUserBadges(db, user.id, user.has_badge, user.created_at),
       isPrivate: user.is_private === 1,
+      isOnline,
+      lastActiveAt,
       websiteUrl: user.website_url || '',
       profileSongTitle: user.profile_song_title || '',
       profileSongArtist: user.profile_song_artist || '',
@@ -632,7 +729,11 @@ router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => 
   const rows = db
     .prepare(
       `
-      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.media_gallery, p.location, p.is_pinned, p.shares_count, p.created_at,
+      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.media_gallery, p.location, p.is_pinned,
+             p.audio_url, p.audio_title, p.audio_artist, p.audio_cover, p.audio_start_sec, p.audio_duration_sec,
+             p.is_archived, p.hide_likes, p.hide_shares, p.comments_disabled, p.allow_reuse, p.fit_mode,
+             p.prompt_text, p.poll_question, p.poll_option_a, p.poll_option_b,
+             p.shares_count, p.created_at,
              u.username, u.display_name, u.avatar_url, u.has_badge,
              (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
              (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
@@ -643,7 +744,7 @@ router.get('/users/:username/tagged', requireAuth, (req: AuthedRequest, res) => 
       FROM post_tags pt
       JOIN posts p ON p.id = pt.post_id
       JOIN users u ON u.id = p.user_id
-      WHERE pt.user_id = ? AND u.is_banned = 0
+      WHERE pt.user_id = ? AND u.is_banned = 0 AND COALESCE(p.is_archived, 0) = 0
         AND (u.id = ? OR u.is_private = 0 OR EXISTS (
           SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
         ))
@@ -672,7 +773,7 @@ router.get('/hashtags/trending', requireAuth, (req: AuthedRequest, res) => {
     JOIN post_hashtags ph ON ph.hashtag_id = h.id
     JOIN posts p ON p.id = ph.post_id
     JOIN users u ON u.id = p.user_id
-    WHERE p.created_at >= ? AND u.is_banned = 0
+    WHERE p.created_at >= ? AND u.is_banned = 0 AND COALESCE(p.is_archived, 0) = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -712,7 +813,7 @@ router.get('/hashtags/:tag/posts', requireAuth, (req: AuthedRequest, res) => {
     JOIN users u ON u.id = p.user_id
     JOIN post_hashtags ph ON ph.post_id = p.id
     JOIN hashtags h ON h.id = ph.hashtag_id
-    WHERE h.tag = ? AND u.is_banned = 0
+    WHERE h.tag = ? AND u.is_banned = 0 AND COALESCE(p.is_archived, 0) = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -985,7 +1086,7 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE p.post_type = 'post' AND u.is_banned = 0
+    WHERE p.post_type = 'post' AND u.is_banned = 0 AND COALESCE(p.is_archived, 0) = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1033,7 +1134,7 @@ router.get('/insights', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE p.post_type = 'insight' AND u.is_banned = 0
+    WHERE p.post_type = 'insight' AND u.is_banned = 0 AND COALESCE(p.is_archived, 0) = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1042,11 +1143,150 @@ router.get('/insights', requireAuth, (req: AuthedRequest, res) => {
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
            OR (b.blocker_id = u.id AND b.blocked_id = ?)
       )
+      AND NOT EXISTS (
+        SELECT 1 FROM post_feedback pf
+        WHERE pf.post_id = p.id AND pf.user_id = ? AND pf.status = 'not_interested'
+      )
     ORDER BY p.created_at DESC
     LIMIT 40
-  `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
+  `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
 
-  res.json({ insights: rows.map((row) => hydratePost(row, viewerId)) });
+  const insights = rows.map((row) => {
+    const base = hydratePost(row, viewerId);
+    const fb = db
+      .prepare('SELECT status FROM post_feedback WHERE post_id = ? AND user_id = ?')
+      .get(row.id, viewerId) as { status: 'interested' | 'not_interested' } | undefined;
+
+    const friendCommentRows = db
+      .prepare(`
+        SELECT c.user_id, u.username, u.display_name, u.avatar_url, c.body
+        FROM comments c
+        JOIN users u ON u.id = c.user_id
+        JOIN nantags n ON n.follower_id = ? AND n.following_id = u.id
+        WHERE c.post_id = ? AND u.is_banned = 0
+        ORDER BY c.created_at DESC
+        LIMIT 3
+      `)
+      .all(viewerId, row.id) as Array<{
+      user_id: number;
+      username: string;
+      display_name: string;
+      avatar_url: string;
+      body: string;
+    }>;
+
+    const friendLikeRows = db
+      .prepare(`
+        SELECT l.user_id, u.username, u.display_name, u.avatar_url
+        FROM likes l
+        JOIN users u ON u.id = l.user_id
+        JOIN nantags n ON n.follower_id = ? AND n.following_id = u.id
+        WHERE l.post_id = ? AND u.is_banned = 0
+        ORDER BY l.created_at DESC
+        LIMIT 3
+      `)
+      .all(viewerId, row.id) as Array<{
+      user_id: number;
+      username: string;
+      display_name: string;
+      avatar_url: string;
+    }>;
+
+    const seenFriends = new Set<number>();
+    const friendActivity: Array<{
+      userId: number;
+      username: string;
+      displayName: string;
+      avatarUrl: string;
+      text: string;
+      kind: 'comment' | 'like';
+    }> = [];
+    for (const c of friendCommentRows) {
+      if (seenFriends.has(c.user_id)) continue;
+      seenFriends.add(c.user_id);
+      friendActivity.push({
+        userId: c.user_id,
+        username: c.username,
+        displayName: c.display_name,
+        avatarUrl: c.avatar_url,
+        text: c.body.slice(0, 32),
+        kind: 'comment',
+      });
+    }
+    for (const l of friendLikeRows) {
+      if (friendActivity.length >= 3 || seenFriends.has(l.user_id)) continue;
+      seenFriends.add(l.user_id);
+      friendActivity.push({
+        userId: l.user_id,
+        username: l.username,
+        displayName: l.display_name,
+        avatarUrl: l.avatar_url,
+        text: '❤️',
+        kind: 'like',
+      });
+    }
+
+    return {
+      ...base,
+      feedbackStatus: fb?.status ?? null,
+      friendActivity,
+    };
+  });
+
+  res.json({ insights });
+});
+
+// POST /api/posts/:id/feedback — save "Interested" or "Not interested" preference
+router.post('/posts/:id/feedback', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const parsed = z
+    .object({ status: z.enum(['interested', 'not_interested', 'clear']) })
+    .safeParse(req.body);
+  if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Invalid feedback request.' });
+    return;
+  }
+  const db = getDb();
+  const exists = db.prepare('SELECT id FROM posts WHERE id = ?').get(postId);
+  if (!exists) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  if (parsed.data.status === 'clear') {
+    db.prepare('DELETE FROM post_feedback WHERE post_id = ? AND user_id = ?').run(postId, req.user!.id);
+    res.json({ feedbackStatus: null });
+    return;
+  }
+
+  db.prepare(`
+    INSERT INTO post_feedback (post_id, user_id, status, created_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(post_id, user_id) DO UPDATE SET status = excluded.status, created_at = excluded.created_at
+  `).run(postId, req.user!.id, parsed.data.status, Date.now());
+
+  res.json({ feedbackStatus: parsed.data.status });
+});
+
+// GET /api/posts/archived (Owner's archived posts & insights)
+router.get('/posts/archived', requireAuth, (req: AuthedRequest, res) => {
+  const viewerId = req.user!.id;
+  const rows = getDb().prepare(`
+    SELECT
+      p.*, u.username, u.display_name, u.avatar_url, u.has_badge,
+      (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
+      (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
+      (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS is_liked,
+      (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = p.user_id) AS is_nantagged,
+      (SELECT COUNT(*) FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS is_saved,
+      (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
+    FROM posts p
+    JOIN users u ON u.id = p.user_id
+    WHERE p.user_id = ? AND COALESCE(p.is_archived, 0) = 1 AND u.is_banned = 0
+    ORDER BY p.created_at DESC
+    LIMIT 100
+  `).all(viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
+  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
 // GET /api/posts/:id
@@ -1071,6 +1311,7 @@ router.get('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     FROM posts p
     JOIN users u ON u.id = p.user_id
     WHERE p.id = ? AND u.is_banned = 0
+      AND (COALESCE(p.is_archived, 0) = 0 OR p.user_id = ?)
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1079,7 +1320,7 @@ router.get('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
            OR (b.blocker_id = u.id AND b.blocked_id = ?)
       )
-  `).get(viewerId, viewerId, viewerId, viewerId, postId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0] | undefined;
+  `).get(viewerId, viewerId, viewerId, viewerId, postId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0] | undefined;
 
   if (!row) {
     res.status(404).json({ error: 'Post not found.' });
@@ -1169,6 +1410,8 @@ router.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     db.prepare('DELETE FROM saved_posts WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM post_hashtags WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM post_tags WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM post_poll_votes WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM reposts WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM notifications WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
   });
@@ -1234,6 +1477,7 @@ router.get('/saved-posts', requireAuth, (req: AuthedRequest, res) => {
     JOIN posts p ON p.id = sp.post_id
     JOIN users u ON u.id = p.user_id
     WHERE sp.user_id = ? AND u.is_banned = 0
+      AND (COALESCE(p.is_archived, 0) = 0 OR p.user_id = ?)
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1244,7 +1488,7 @@ router.get('/saved-posts', requireAuth, (req: AuthedRequest, res) => {
       )
     ORDER BY sp.created_at DESC
     LIMIT 100
-  `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
+  `).all(viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Parameters<typeof hydratePost>[0][];
   res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
 });
 
@@ -1265,7 +1509,7 @@ router.get('/explore', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
     FROM posts p
     JOIN users u ON u.id = p.user_id
-    WHERE u.is_banned = 0
+    WHERE u.is_banned = 0 AND COALESCE(p.is_archived, 0) = 0
       AND (u.id = ? OR u.is_private = 0 OR EXISTS (
         SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
       ))
@@ -1321,6 +1565,127 @@ router.post('/posts/:id/pin', requireAuth, (req: AuthedRequest, res) => {
   }
   db.prepare('UPDATE posts SET is_pinned = ? WHERE id = ?').run(nextPinned, postId);
   res.json({ isPinned: nextPinned === 1 });
+});
+
+// PATCH /api/posts/:id/settings — owner post controls (archive, hide counts, commenting, reuse, preview fit)
+router.patch('/posts/:id/settings', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const parsed = postSettingsSchema.safeParse(req.body);
+  if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Invalid post settings update.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare(
+      `SELECT id, user_id, is_archived, hide_likes, hide_shares, comments_disabled, allow_reuse, fit_mode
+       FROM posts WHERE id = ?`
+    )
+    .get(postId) as
+    | {
+        id: number;
+        user_id: number;
+        is_archived: number;
+        hide_likes: number;
+        hide_shares: number;
+        comments_disabled: number;
+        allow_reuse: number;
+        fit_mode: string;
+      }
+    | undefined;
+  if (!post || post.user_id !== req.user!.id) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  const nextArchived =
+    parsed.data.isArchived !== undefined ? (parsed.data.isArchived ? 1 : 0) : post.is_archived;
+  const nextHideLikes =
+    parsed.data.hideLikes !== undefined ? (parsed.data.hideLikes ? 1 : 0) : post.hide_likes;
+  const nextHideShares =
+    parsed.data.hideShares !== undefined ? (parsed.data.hideShares ? 1 : 0) : post.hide_shares;
+  const nextCommentsDisabled =
+    parsed.data.commentsDisabled !== undefined
+      ? parsed.data.commentsDisabled
+        ? 1
+        : 0
+      : post.comments_disabled;
+  const nextAllowReuse =
+    parsed.data.allowReuse !== undefined ? (parsed.data.allowReuse ? 1 : 0) : post.allow_reuse;
+  const nextFitMode =
+    parsed.data.fitMode !== undefined
+      ? parsed.data.fitMode
+      : post.fit_mode === 'contain'
+        ? 'contain'
+        : 'cover';
+
+  db.prepare(
+    `UPDATE posts
+     SET is_archived = ?, hide_likes = ?, hide_shares = ?, comments_disabled = ?, allow_reuse = ?, fit_mode = ?
+     WHERE id = ?`
+  ).run(nextArchived, nextHideLikes, nextHideShares, nextCommentsDisabled, nextAllowReuse, nextFitMode, postId);
+
+  res.json({
+    id: postId,
+    isArchived: nextArchived === 1,
+    hideLikes: nextHideLikes === 1,
+    hideShares: nextHideShares === 1,
+    commentsDisabled: nextCommentsDisabled === 1,
+    allowReuse: nextAllowReuse === 1,
+    fitMode: nextFitMode,
+  });
+});
+
+// POST /api/posts/:id/poll-vote — vote on a post's poll
+router.post('/posts/:id/poll-vote', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const parsed = postPollVoteSchema.safeParse(req.body);
+  if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Pick option A or B to vote.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare('SELECT id, user_id, poll_question, poll_option_a, poll_option_b, is_archived FROM posts WHERE id = ?')
+    .get(postId) as
+    | {
+        id: number;
+        user_id: number;
+        poll_question: string;
+        poll_option_a: string;
+        poll_option_b: string;
+        is_archived: number;
+      }
+    | undefined;
+  if (!post || !post.poll_question || (post.is_archived === 1 && post.user_id !== req.user!.id)) {
+    res.status(404).json({ error: 'Poll not found.' });
+    return;
+  }
+  if (!canViewAccount(db, req.user!.id, post.user_id)) {
+    res.status(404).json({ error: 'Poll not found.' });
+    return;
+  }
+
+  db.prepare(
+    `INSERT INTO post_poll_votes (post_id, user_id, choice, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(post_id, user_id) DO UPDATE SET choice = excluded.choice, created_at = excluded.created_at`
+  ).run(postId, req.user!.id, parsed.data.option, Date.now());
+
+  const counts = db
+    .prepare('SELECT choice, COUNT(*) AS cnt FROM post_poll_votes WHERE post_id = ? GROUP BY choice')
+    .all(postId) as Array<{ choice: 'a' | 'b'; cnt: number }>;
+
+  res.json({
+    poll: {
+      question: post.poll_question,
+      optionA: post.poll_option_a,
+      optionB: post.poll_option_b,
+      votesA: counts.find((c) => c.choice === 'a')?.cnt ?? 0,
+      votesB: counts.find((c) => c.choice === 'b')?.cnt ?? 0,
+      myVote: parsed.data.option,
+    },
+  });
 });
 
 // GET /api/posts/:id/analytics — Post Reach breakdown for post author
@@ -1386,12 +1751,63 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
   const now = Date.now();
 
   const filterUsed = String(req.body.filter || req.body.filterUsed || '').trim().slice(0, 50);
+  const hasPhotoSlide = mediaGallery.some((m) => m.kind === 'image');
+  const audioUrl = hasPhotoSlide ? sanitizeExternalAudioUrl(req.body.audioUrl) : '';
+  const audioTitle = audioUrl ? String(req.body.audioTitle || 'Selected track').trim().slice(0, 80) : '';
+  const audioArtist = audioUrl ? String(req.body.audioArtist || '').trim().slice(0, 80) : '';
+  const audioCoverUrl = audioUrl ? sanitizeExternalImageUrl(req.body.audioCoverUrl) : '';
+  const rawStart = Number(req.body.audioStartSec);
+  const rawDur = Number(req.body.audioDurationSec);
+  const audioStartSec = audioUrl && Number.isFinite(rawStart) ? Math.max(0, Math.min(600, rawStart)) : 0;
+  const audioDurationSec = audioUrl && Number.isFinite(rawDur) && rawDur > 0 ? Math.max(5, Math.min(60, rawDur)) : 15;
+  const fitMode = String(req.body.fitMode || '').trim() === 'contain' ? 'contain' : 'cover';
+  const promptText = String(req.body.promptText || '').trim().slice(0, 80);
+  const rawPoll = parseJsonField<{ question?: string; optionA?: string; optionB?: string }>(req.body.poll);
+  const pollQuestion = rawPoll?.question ? String(rawPoll.question).trim().slice(0, 120) : '';
+  const pollOptionA = rawPoll?.optionA ? String(rawPoll.optionA).trim().slice(0, 48) : '';
+  const pollOptionB = rawPoll?.optionB ? String(rawPoll.optionB).trim().slice(0, 48) : '';
+  const hasPoll = Boolean(pollQuestion && pollOptionA && pollOptionB);
+  const hideLikes = req.body.hideLikes === 'true' || req.body.hideLikes === true ? 1 : 0;
+  const hideShares = req.body.hideShares === 'true' || req.body.hideShares === true ? 1 : 0;
+  const commentsDisabled = req.body.commentsDisabled === 'true' || req.body.commentsDisabled === true ? 1 : 0;
+  const allowReuse = req.body.allowReuse === 'false' || req.body.allowReuse === false ? 0 : 1;
 
   const db = getDb();
   const info = db.prepare(`
-    INSERT INTO posts (user_id, post_type, caption, media_url, media_kind, media_type, filter_used, media_gallery, location, shares_count, created_at)
-    VALUES (?, 'post', ?, ?, ?, ?, ?, ?, ?, 0, ?)
-  `).run(req.user!.id, caption, mediaUrl, mediaKind, mediaKind, filterUsed, JSON.stringify(mediaGallery), location, now);
+    INSERT INTO posts (
+      user_id, post_type, caption, media_url, media_kind, media_type, filter_used, media_gallery, location,
+      audio_url, audio_title, audio_artist, audio_cover, audio_start_sec, audio_duration_sec,
+      hide_likes, hide_shares, comments_disabled, allow_reuse, fit_mode, prompt_text,
+      poll_question, poll_option_a, poll_option_b,
+      shares_count, created_at
+    )
+    VALUES (?, 'post', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(
+    req.user!.id,
+    caption,
+    mediaUrl,
+    mediaKind,
+    mediaKind,
+    filterUsed,
+    JSON.stringify(mediaGallery),
+    location,
+    audioUrl,
+    audioTitle,
+    audioArtist,
+    audioCoverUrl,
+    audioStartSec,
+    audioDurationSec,
+    hideLikes,
+    hideShares,
+    commentsDisabled,
+    allowReuse,
+    fitMode,
+    promptText,
+    hasPoll ? pollQuestion : '',
+    hasPoll ? pollOptionA : '',
+    hasPoll ? pollOptionB : '',
+    now
+  );
 
   const postId = Number(info.lastInsertRowid);
   syncPostHashtags(db, postId, caption);
@@ -1413,7 +1829,7 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
     action: 'post_created',
     actorUsername: req.user!.username,
     targetLabel: `post:${postId}`,
-    details: `${mediaGallery.length > 1 ? `FrameStack (${mediaGallery.length})` : mediaKind} post created.`,
+    details: `${mediaGallery.length > 1 ? `FrameStack (${mediaGallery.length})` : mediaKind} post created${audioUrl ? ' with music' : ''}.`,
     ipAddress: getClientIp(req),
   });
 
@@ -1427,6 +1843,29 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
       mediaGallery,
       location,
       isPinned: false,
+      isArchived: false,
+      hideLikes: hideLikes === 1,
+      hideShares: hideShares === 1,
+      commentsDisabled: commentsDisabled === 1,
+      allowReuse: allowReuse === 1,
+      fitMode,
+      promptText,
+      poll: hasPoll
+        ? {
+            question: pollQuestion,
+            optionA: pollOptionA,
+            optionB: pollOptionB,
+            votesA: 0,
+            votesB: 0,
+            myVote: null,
+          }
+        : null,
+      audioUrl,
+      audioTitle,
+      audioArtist,
+      audioCoverUrl,
+      audioStartSec,
+      audioDurationSec,
       sharesCount: 0,
       likesCount: 0,
       commentsCount: 0,
@@ -1587,9 +2026,15 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   const rows = db.prepare(`
-    SELECT c.id, c.post_id, c.body, c.created_at, u.id AS user_id, u.username, u.display_name, u.avatar_url, u.has_badge
+    SELECT c.id, c.post_id, c.parent_comment_id, c.body, c.created_at, c.edited_at,
+           u.id AS user_id, u.username, u.display_name, u.avatar_url, u.has_badge,
+           pu.username AS reply_to_username,
+           (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS likes_count,
+           EXISTS(SELECT 1 FROM comment_likes cl WHERE cl.comment_id = c.id AND cl.user_id = ?) AS is_liked
     FROM comments c
     JOIN users u ON u.id = c.user_id
+    LEFT JOIN comments pc ON pc.id = c.parent_comment_id
+    LEFT JOIN users pu ON pu.id = pc.user_id
     WHERE c.post_id = ? AND u.is_banned = 0
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
@@ -1597,18 +2042,35 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
            OR (b.blocker_id = u.id AND b.blocked_id = ?)
       )
     ORDER BY c.created_at ASC
-  `).all(postId, req.user!.id, req.user!.id) as Array<{
-    id: number; post_id: number; body: string; created_at: number;
-    user_id: number; username: string; display_name: string; avatar_url: string; has_badge: number;
+  `).all(req.user!.id, postId, req.user!.id, req.user!.id) as Array<{
+    id: number;
+    post_id: number;
+    parent_comment_id: number | null;
+    body: string;
+    created_at: number;
+    edited_at: number | null;
+    user_id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    reply_to_username: string | null;
+    likes_count: number;
+    is_liked: number;
   }>;
 
   res.json({
     comments: rows.map((r) => ({
       id: r.id,
       postId: r.post_id,
+      parentCommentId: r.parent_comment_id ?? null,
+      replyToUsername: r.reply_to_username ?? null,
       body: r.body,
       createdAt: r.created_at,
+      editedAt: r.edited_at ?? null,
       canDelete: r.user_id === req.user!.id || post.user_id === req.user!.id,
+      likesCount: Number(r.likes_count || 0),
+      isLiked: r.is_liked === 1,
       author: {
         id: r.user_id,
         username: r.username,
@@ -1707,9 +2169,112 @@ router.delete('/posts/:id/comments/:commentId', requireAuth, (req: AuthedRequest
     res.status(403).json({ error: 'You cannot delete this comment.' });
     return;
   }
-  db.prepare('DELETE FROM comments WHERE id = ?').run(commentId);
+
+  // Delete comment and any nested replies in this thread
+  const toDelete = new Set<number>([commentId]);
+  let frontier = [commentId];
+  const childStmt = db.prepare('SELECT id FROM comments WHERE parent_comment_id = ? AND post_id = ?');
+  while (frontier.length > 0) {
+    const nextFrontier: number[] = [];
+    for (const pid of frontier) {
+      const children = childStmt.all(pid, postId) as Array<{ id: number }>;
+      for (const ch of children) {
+        if (!toDelete.has(ch.id)) {
+          toDelete.add(ch.id);
+          nextFrontier.push(ch.id);
+        }
+      }
+    }
+    frontier = nextFrontier;
+  }
+  const delStmt = db.prepare('DELETE FROM comments WHERE id = ?');
+  for (const idToDel of toDelete) {
+    delStmt.run(idToDel);
+  }
+
   const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ?').get(postId) as { cnt: number };
-  res.json({ ok: true, commentsCount: cnt.cnt });
+  res.json({ ok: true, deletedIds: Array.from(toDelete), commentsCount: cnt.cnt });
+});
+
+// PATCH /api/posts/:id/comments/:commentId (comment author only)
+router.patch('/posts/:id/comments/:commentId', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const commentId = Number(req.params.commentId);
+  const bodySchema = z.object({ body: z.string().trim().min(1, 'Write a comment first.').max(500) });
+  const parsed = bodySchema.safeParse(req.body);
+  if (!Number.isInteger(postId) || postId <= 0 || !Number.isInteger(commentId) || commentId <= 0 || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Invalid request.' : parsed.error.issues[0]?.message });
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, user_id FROM comments WHERE id = ? AND post_id = ?')
+    .get(commentId, postId) as { id: number; user_id: number } | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Comment not found.' });
+    return;
+  }
+  if (row.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'You can only edit your own comment.' });
+    return;
+  }
+  const editedAt = Date.now();
+  db.prepare('UPDATE comments SET body = ?, content = ?, edited_at = ? WHERE id = ?').run(
+    parsed.data.body,
+    parsed.data.body,
+    editedAt,
+    commentId
+  );
+  res.json({ ok: true, body: parsed.data.body, editedAt });
+});
+
+// POST /api/comments/:commentId/like
+router.post('/comments/:commentId/like', requireAuth, (req: AuthedRequest, res) => {
+  const commentId = Number(req.params.commentId);
+  if (!Number.isInteger(commentId) || commentId <= 0) {
+    res.status(400).json({ error: 'Invalid comment ID.' });
+    return;
+  }
+  const db = getDb();
+  const comment = db
+    .prepare(
+      `SELECT c.id, c.post_id, c.user_id AS comment_author_id, c.body, p.user_id AS post_owner_id
+       FROM comments c
+       JOIN posts p ON p.id = c.post_id
+       WHERE c.id = ?`
+    )
+    .get(commentId) as
+    | { id: number; post_id: number; comment_author_id: number; body: string; post_owner_id: number }
+    | undefined;
+  if (!comment || !canViewAccount(db, req.user!.id, comment.post_owner_id)) {
+    res.status(404).json({ error: 'Comment not found.' });
+    return;
+  }
+  const existing = db
+    .prepare('SELECT 1 FROM comment_likes WHERE user_id = ? AND comment_id = ?')
+    .get(req.user!.id, commentId);
+  let isLiked = false;
+  if (existing) {
+    db.prepare('DELETE FROM comment_likes WHERE user_id = ? AND comment_id = ?').run(req.user!.id, commentId);
+  } else {
+    db.prepare('INSERT INTO comment_likes (user_id, comment_id, created_at) VALUES (?, ?, ?)').run(
+      req.user!.id,
+      commentId,
+      Date.now()
+    );
+    isLiked = true;
+    createAndPushNotification({
+      recipientId: comment.comment_author_id,
+      actorId: req.user!.id,
+      type: 'like',
+      title: `${req.user!.username} liked your comment`,
+      body: comment.body.slice(0, 100),
+      targetUrl: `/post/${comment.post_id}`,
+      postId: comment.post_id,
+    });
+  }
+  const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM comment_likes WHERE comment_id = ?').get(commentId) as { cnt: number };
+  res.json({ isLiked, likesCount: cnt.cnt });
 });
 
 // POST /api/posts/:id/comments
@@ -1722,41 +2287,88 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
   }
 
   const db = getDb();
-  const post = db.prepare('SELECT id, user_id, post_type FROM posts WHERE id = ?').get(postId) as
-    | { id: number; user_id: number; post_type: 'post' | 'insight' }
+  const post = db
+    .prepare('SELECT id, user_id, post_type, comments_disabled FROM posts WHERE id = ?')
+    .get(postId) as
+    | { id: number; user_id: number; post_type: 'post' | 'insight'; comments_disabled: number }
     | undefined;
   if (!post || !canViewAccount(db, req.user!.id, post.user_id)) {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
+  if (post.comments_disabled === 1) {
+    res.status(403).json({ error: 'Commenting is turned off for this post.' });
+    return;
+  }
+
+  let parentComment: { id: number; user_id: number; username: string } | undefined;
+  const parentCommentId = parsed.data.parentCommentId ?? null;
+  if (parentCommentId !== null) {
+    parentComment = db
+      .prepare(
+        `SELECT c.id, c.user_id, u.username
+         FROM comments c
+         JOIN users u ON u.id = c.user_id
+         WHERE c.id = ? AND c.post_id = ? AND u.is_banned = 0`
+      )
+      .get(parentCommentId, postId) as { id: number; user_id: number; username: string } | undefined;
+    if (!parentComment || isBlocked(db, req.user!.id, parentComment.user_id)) {
+      res.status(404).json({ error: 'Comment you are replying to was not found.' });
+      return;
+    }
+  }
 
   const now = Date.now();
   const targetType = post.post_type === 'insight' ? 'insight' : 'post';
-  const info = db.prepare('INSERT INTO comments (post_id, user_id, body, content, target_id, target_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-    postId,
-    req.user!.id,
-    parsed.data.body,
-    parsed.data.body,
-    postId,
-    targetType,
-    now
-  );
+  const info = db
+    .prepare(
+      'INSERT INTO comments (post_id, parent_comment_id, user_id, body, content, target_id, target_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    )
+    .run(
+      postId,
+      parentComment ? parentComment.id : null,
+      req.user!.id,
+      parsed.data.body,
+      parsed.data.body,
+      postId,
+      targetType,
+      now
+    );
 
-  createAndPushNotification({
-    recipientId: post.user_id,
-    actorId: req.user!.id,
-    type: 'comment',
-    title: `${req.user!.username} commented on your ${post.post_type === 'insight' ? 'Insight' : 'post'}`,
-    body: parsed.data.body.slice(0, 120),
-    targetUrl: `/post/${postId}`,
-    postId,
-  });
+  if (parentComment && parentComment.user_id !== req.user!.id) {
+    createAndPushNotification({
+      recipientId: parentComment.user_id,
+      actorId: req.user!.id,
+      type: 'comment',
+      title: `${req.user!.username} replied to your comment`,
+      body: parsed.data.body.slice(0, 120),
+      targetUrl: `/post/${postId}`,
+      postId,
+    });
+  }
+
+  if (post.user_id !== parentComment?.user_id) {
+    createAndPushNotification({
+      recipientId: post.user_id,
+      actorId: req.user!.id,
+      type: 'comment',
+      title: parentComment
+        ? `${req.user!.username} replied to a comment on your ${post.post_type === 'insight' ? 'Insight' : 'post'}`
+        : `${req.user!.username} commented on your ${post.post_type === 'insight' ? 'Insight' : 'post'}`,
+      body: parsed.data.body.slice(0, 120),
+      targetUrl: `/post/${postId}`,
+      postId,
+    });
+  }
+
+  const excludedIds = [post.user_id];
+  if (parentComment) excludedIds.push(parentComment.user_id);
   notifyMentionedUsers(db, extractMentions(parsed.data.body), { id: req.user!.id, username: req.user!.username }, {
-    contextLabel: 'in a comment',
+    contextLabel: parentComment ? 'in a reply' : 'in a comment',
     bodyPreview: parsed.data.body,
     targetUrl: `/post/${postId}`,
     postId,
-    excludeUserIds: [post.user_id],
+    excludeUserIds: excludedIds,
   });
 
   const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ?').get(postId) as { cnt: number };
@@ -1765,9 +2377,14 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     comment: {
       id: Number(info.lastInsertRowid),
       postId,
+      parentCommentId: parentComment ? parentComment.id : null,
+      replyToUsername: parentComment ? parentComment.username : null,
       body: parsed.data.body,
       createdAt: now,
+      editedAt: null,
       canDelete: true,
+      likesCount: 0,
+      isLiked: false,
       author: {
         id: req.user!.id,
         username: req.user!.username,

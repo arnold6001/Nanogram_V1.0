@@ -28,6 +28,8 @@ export interface AuthedRequest extends Request {
   sessionTokenHash?: string;
 }
 
+const lastActiveTouchCache = new Map<number, number>();
+
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
   if (!header || !header.startsWith('Bearer ')) return null;
@@ -135,6 +137,18 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
   };
   req.sessionRole = row.session_role;
   req.sessionTokenHash = tokenHash;
+
+  const now = Date.now();
+  const prevTouch = lastActiveTouchCache.get(row.id) || 0;
+  if (now - prevTouch >= 15_000) {
+    lastActiveTouchCache.set(row.id, now);
+    try {
+      db.prepare('UPDATE users SET last_active_at = ? WHERE id = ?').run(now, row.id);
+    } catch {
+      // ignore non-critical presence update failure
+    }
+  }
+
   next();
 }
 

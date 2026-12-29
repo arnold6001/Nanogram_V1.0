@@ -63,6 +63,27 @@ export interface PostItem {
   mediaGallery?: PostMediaSlide[];
   location?: string;
   isPinned?: boolean;
+  isArchived?: boolean;
+  hideLikes?: boolean;
+  hideShares?: boolean;
+  commentsDisabled?: boolean;
+  allowReuse?: boolean;
+  fitMode?: 'cover' | 'contain';
+  promptText?: string;
+  poll?: {
+    question: string;
+    optionA: string;
+    optionB: string;
+    votesA: number;
+    votesB: number;
+    myVote: 'a' | 'b' | null;
+  } | null;
+  audioUrl?: string;
+  audioTitle?: string;
+  audioArtist?: string;
+  audioCoverUrl?: string;
+  audioStartSec?: number;
+  audioDurationSec?: number;
   sharesCount: number;
   repostsCount?: number;
   likesCount: number;
@@ -70,6 +91,15 @@ export interface PostItem {
   isLiked: boolean;
   isReposted?: boolean;
   isSaved?: boolean;
+  feedbackStatus?: 'interested' | 'not_interested' | null;
+  friendActivity?: Array<{
+    userId: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    text: string;
+    kind: 'comment' | 'like';
+  }>;
   createdAt: number;
   taggedUsers?: PostTag[];
   author: {
@@ -86,9 +116,14 @@ export interface PostItem {
 export interface CommentItem {
   id: number;
   postId: number;
+  parentCommentId?: number | null;
+  replyToUsername?: string | null;
   body: string;
   createdAt: number;
+  editedAt?: number | null;
   canDelete?: boolean;
+  likesCount?: number;
+  isLiked?: boolean;
   author: {
     id: number;
     username: string;
@@ -255,6 +290,8 @@ export interface UserProfile {
   isNantagged: boolean;
   followStatus?: 'none' | 'pending' | 'following';
   isPrivate?: boolean;
+  isOnline?: boolean;
+  lastActiveAt?: number | null;
   canViewPosts?: boolean;
   websiteUrl?: string;
   profileSongTitle?: string;
@@ -277,6 +314,9 @@ export interface ConversationItem {
     displayName: string;
     avatarUrl: string;
     hasBadge?: boolean;
+    isOnline?: boolean;
+    lastActiveAt?: number | null;
+    isTyping?: boolean;
   };
   lastMessage: {
     id: number;

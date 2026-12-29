@@ -1,12 +1,49 @@
-import { useRef, useState, type FormEvent } from 'react';
-import { BarChart3, Bookmark, Check, ChevronLeft, ChevronRight, Flag, Heart, Link2, MapPin, MessageCircle, MoreHorizontal, Pencil, Pin, Repeat2, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from 'react';
+import {
+  Archive,
+  BarChart3,
+  Bookmark,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Eye,
+  Flag,
+  Heart,
+  HeartOff,
+  Link2,
+  MapPin,
+  Maximize2,
+  MessageCircle,
+  MessageCircleOff,
+  Minimize2,
+  MoreHorizontal,
+  Music,
+  Pencil,
+  Pin,
+  Play,
+  QrCode,
+  Repeat2,
+  Send,
+  Share2,
+  ShieldOff,
+  Sparkles,
+  Tag,
+  Trash2,
+  Volume2,
+  VolumeX,
+  X,
+  XCircle,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
+import { useGlobalSound } from '../lib/mediaSound';
 import type { CommentItem, PostItem } from '../types';
 import { Avatar } from './Avatar';
+import { CommentThreadList } from './CommentThread';
 import { MediaFrame } from './MediaFrame';
+import { PostQrModal } from './PostQrModal';
 import { applyMentionSelection, getActiveMentionQuery, MentionDropdown, RichText } from './RichText';
 import { ShareModal } from './ShareModal';
 import { UserListModal } from './UserListModal';
@@ -30,6 +67,8 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [replyingTo, setReplyingTo] = useState<{ id: number; username: string } | null>(null);
+  const [forceExpandParentId, setForceExpandParentId] = useState<number | null>(null);
   const [submittingComment, setSubmittingComment] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [nantagBusy, setNantagBusy] = useState(false);
@@ -50,6 +89,9 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [selectedCollection, setSelectedCollection] = useState('Saved');
   const [collectionNotice, setCollectionNotice] = useState('');
   const [slideIndex, setSlideIndex] = useState(0);
+  const [photoFitContain, setPhotoFitContain] = useState(post.fitMode === 'contain');
+  const [qrOpen, setQrOpen] = useState(false);
+  const [pollBusy, setPollBusy] = useState(false);
   const [reachOpen, setReachOpen] = useState(false);
   const [reachLoading, setReachLoading] = useState(false);
   const [reachStats, setReachStats] = useState<{
@@ -63,6 +105,15 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     engagementRate: number;
   } | null>(null);
   const lastTapRef = useRef<number>(0);
+  const mediaContainerRef = useRef<HTMLDivElement | null>(null);
+  const postVideoRef = useRef<HTMLVideoElement | null>(null);
+  const postAudioRef = useRef<HTMLAudioElement | null>(null);
+  const commentInputRef = useRef<HTMLInputElement | null>(null);
+  const ignoreVolumeChangeRef = useRef(false);
+  const [isMediaInView, setIsMediaInView] = useState(false);
+  const [isVideoPlaying, setIsVideoPlaying] = useState(false);
+  const [isAudioPlaying, setIsAudioPlaying] = useState(false);
+  const [globalSoundOn, setGlobalSound] = useGlobalSound();
 
   const isSelf = user?.id === post.author.id;
   const canDelete = isSelf || user?.role === 'admin';
@@ -72,6 +123,119 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       ? post.mediaGallery
       : [{ url: post.mediaUrl, kind: post.mediaKind }];
   const activeSlide = slides[Math.min(slideIndex, slides.length - 1)] || slides[0];
+  const isVideoSlide = activeSlide?.kind === 'video';
+  const hasPhotoAudio = Boolean(post.audioUrl) && !isVideoSlide;
+  const audioStartSec = Math.max(0, Number(post.audioStartSec || 0));
+  const audioEndSec = audioStartSec + Math.max(5, Number(post.audioDurationSec || 15));
+
+  useEffect(() => {
+    const el = mediaContainerRef.current;
+    if (!el || (!isVideoSlide && !hasPhotoAudio) || typeof IntersectionObserver === 'undefined') {
+      setIsMediaInView(false);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        setIsMediaInView(Boolean(entry && entry.isIntersecting && entry.intersectionRatio >= 0.55));
+      },
+      { threshold: [0, 0.55, 0.85] }
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isVideoSlide, hasPhotoAudio, activeSlide?.url]);
+
+  useEffect(() => {
+    const vid = postVideoRef.current;
+    if (!vid || !isVideoSlide) return;
+    ignoreVolumeChangeRef.current = true;
+    vid.muted = !globalSoundOn;
+    window.setTimeout(() => {
+      ignoreVolumeChangeRef.current = false;
+    }, 0);
+
+    if (isMediaInView) {
+      void vid.play().catch(() => {
+        if (!vid.muted) {
+          ignoreVolumeChangeRef.current = true;
+          vid.muted = true;
+          window.setTimeout(() => {
+            ignoreVolumeChangeRef.current = false;
+          }, 0);
+          void vid.play().catch(() => {});
+        }
+      });
+    } else {
+      vid.pause();
+    }
+  }, [isMediaInView, globalSoundOn, isVideoSlide, activeSlide?.url]);
+
+  useEffect(() => {
+    const audio = postAudioRef.current;
+    if (!audio || !hasPhotoAudio) {
+      if (audio) audio.pause();
+      setIsAudioPlaying(false);
+      return;
+    }
+    audio.muted = !globalSoundOn;
+    if (isMediaInView && globalSoundOn) {
+      try {
+        if (audio.currentTime < audioStartSec || audio.currentTime >= audioEndSec - 0.12) {
+          audio.currentTime = audioStartSec;
+        }
+      } catch {
+        // ignore seek before ready
+      }
+      void audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [isMediaInView, globalSoundOn, hasPhotoAudio, post.audioUrl, audioStartSec, audioEndSec]);
+
+  useEffect(() => {
+    setIsVideoPlaying(false);
+  }, [activeSlide?.url]);
+
+  useEffect(() => {
+    setPhotoFitContain(post.fitMode === 'contain');
+  }, [post.fitMode]);
+
+  const togglePostSound = () => {
+    const next = !globalSoundOn;
+    const vid = postVideoRef.current;
+    if (vid && isVideoSlide) {
+      ignoreVolumeChangeRef.current = true;
+      vid.muted = !next;
+      if (isMediaInView && vid.paused) {
+        void vid.play().catch(() => {});
+      }
+      window.setTimeout(() => {
+        ignoreVolumeChangeRef.current = false;
+      }, 0);
+    }
+    const audio = postAudioRef.current;
+    if (audio && hasPhotoAudio) {
+      audio.muted = !next;
+      if (next) {
+        try {
+          if (audio.currentTime < audioStartSec || audio.currentTime >= audioEndSec - 0.12) {
+            audio.currentTime = audioStartSec;
+          }
+        } catch {
+          // ignore
+        }
+        void audio.play().catch(() => {});
+      } else {
+        audio.pause();
+      }
+    }
+    setGlobalSound(next);
+  };
+
+  const handleVideoVolumeChange = (e: SyntheticEvent<HTMLVideoElement>) => {
+    if (ignoreVolumeChangeRef.current) return;
+    setGlobalSound(!e.currentTarget.muted);
+  };
   const commentMentionQuery = getActiveMentionQuery(commentText);
   const editMentionQuery = editing ? getActiveMentionQuery(captionDraft) : null;
 
@@ -130,6 +294,81 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     }
   };
 
+  const updatePostSettings = async (patch: {
+    isArchived?: boolean;
+    hideLikes?: boolean;
+    hideShares?: boolean;
+    commentsDisabled?: boolean;
+    allowReuse?: boolean;
+    fitMode?: 'cover' | 'contain';
+  }) => {
+    if (!isSelf || savingAction) return;
+    setSavingAction(true);
+    setActionError('');
+    try {
+      const res = await apiRequest<{
+        isArchived: boolean;
+        hideLikes: boolean;
+        hideShares: boolean;
+        commentsDisabled: boolean;
+        allowReuse: boolean;
+        fitMode: 'cover' | 'contain';
+      }>(`/api/posts/${post.id}/settings`, {
+        method: 'PATCH',
+        body: patch,
+      });
+      const updated = { ...post, ...res };
+      onUpdate(updated);
+      if (patch.fitMode) setPhotoFitContain(res.fitMode === 'contain');
+      if (patch.isArchived === true && !post.isArchived) {
+        onDelete?.(post.id);
+      }
+      setMenuOpen(false);
+    } catch (err) {
+      setActionError((err as Error).message || 'Could not update post settings.');
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const handlePollVote = async (option: 'a' | 'b') => {
+    if (pollBusy || !post.poll) return;
+    setPollBusy(true);
+    setActionError('');
+    try {
+      const res = await apiRequest<{ poll: NonNullable<PostItem['poll']> }>(
+        `/api/posts/${post.id}/poll-vote`,
+        {
+          method: 'POST',
+          body: { option },
+        }
+      );
+      onUpdate({ ...post, poll: res.poll });
+    } catch (err) {
+      setActionError((err as Error).message || 'Could not submit vote.');
+    } finally {
+      setPollBusy(false);
+    }
+  };
+
+  const shareExternally = async () => {
+    const shareUrl = `${window.location.origin}/post/${post.id}`;
+    setMenuOpen(false);
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Nanogram post by @${post.author.username}`,
+          text: post.caption || `Check out @${post.author.username} on Nanogram`,
+          url: shareUrl,
+        });
+        return;
+      } catch {
+        // user cancelled share sheet -> fall back silently or copy
+      }
+    }
+    copyPostLink();
+  };
+
   const openPostReach = async () => {
     setMenuOpen(false);
     setReachOpen(true);
@@ -165,6 +404,24 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     }
   };
 
+  useEffect(() => {
+    if (!defaultOpenComments || comments.length > 0 || loadingComments) return;
+    let cancelled = false;
+    setLoadingComments(true);
+    apiRequest<{ comments: CommentItem[] }>(`/api/posts/${post.id}/comments`)
+      .then((res) => {
+        if (!cancelled) setComments(res.comments);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingComments(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultOpenComments, post.id]);
+
   const toggleComments = async () => {
     const next = !commentsOpen;
     setCommentsOpen(next);
@@ -181,37 +438,36 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     }
   };
 
+  const startReply = (comment: CommentItem) => {
+    setReplyingTo({ id: comment.id, username: comment.author.username });
+    if (!commentsOpen) setCommentsOpen(true);
+    window.setTimeout(() => commentInputRef.current?.focus(), 40);
+  };
+
   const submitComment = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = commentText.trim();
     if (!trimmed || submittingComment) return;
     setSubmittingComment(true);
+    const parentId = replyingTo?.id ?? null;
     try {
       const res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
         `/api/posts/${post.id}/comments`,
-        { method: 'POST', body: { body: trimmed } }
+        {
+          method: 'POST',
+          body: parentId ? { body: trimmed, parentCommentId: parentId } : { body: trimmed },
+        }
       );
       setComments((prev) => [...prev, res.comment]);
+      if (parentId) setForceExpandParentId(parentId);
       setCommentText('');
+      setReplyingTo(null);
       if (!commentsOpen) setCommentsOpen(true);
       onUpdate({ ...post, commentsCount: res.commentsCount });
     } catch {
       // ignore
     } finally {
       setSubmittingComment(false);
-    }
-  };
-
-  const deleteComment = async (commentId: number) => {
-    try {
-      const res = await apiRequest<{ ok: boolean; commentsCount: number }>(
-        `/api/posts/${post.id}/comments/${commentId}`,
-        { method: 'DELETE' }
-      );
-      setComments((prev) => prev.filter((item) => item.id !== commentId));
-      onUpdate({ ...post, commentsCount: res.commentsCount });
-    } catch (err) {
-      setActionError((err as Error).message);
     }
   };
 
@@ -401,7 +657,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           <button
             type="button"
             onClick={() => {
-              setMenuOpen((open) => !open);
+              setMenuOpen(true);
               setConfirmDelete(false);
               setConfirmBlock(false);
             }}
@@ -410,129 +666,14 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           >
             <MoreHorizontal className="w-5 h-5" />
           </button>
-          {menuOpen && (
-            <div className="absolute right-0 top-9 z-20 min-w-48 ng-surface border ng-border rounded-xl shadow-lg p-1.5 space-y-0.5">
-              <button
-                type="button"
-                onClick={copyPostLink}
-                className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-              >
-                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Link2 className="w-3.5 h-3.5" />}
-                {copiedLink ? 'Link copied!' : 'Copy link'}
-              </button>
-              {isSelf && (
-                <>
-                  <button
-                    type="button"
-                    disabled={savingAction}
-                    onClick={() => void togglePinPost()}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <Pin className="w-3.5 h-3.5" /> {post.isPinned ? 'Unpin from profile' : 'Pin to profile'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void openPostReach()}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <BarChart3 className="w-3.5 h-3.5" /> View Post Reach
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setCaptionDraft(post.caption);
-                      setEditing(true);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <Pencil className="w-3.5 h-3.5" /> Edit caption
-                  </button>
-                </>
-              )}
-              {canDelete && (
-                confirmDelete ? (
-                  <div className="flex items-center gap-1 px-1.5 py-1">
-                    <button
-                      type="button"
-                      disabled={savingAction}
-                      onClick={() => void deletePost()}
-                      className="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
-                    >
-                      {savingAction ? 'Deleting…' : 'Confirm'}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingAction}
-                      onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-1.5 rounded-lg text-xs ng-muted hover:bg-black/5 dark:hover:bg-white/10"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={savingAction}
-                    onClick={() => setConfirmDelete(true)}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-rose-500/10 disabled:opacity-50"
-                    style={{ color: 'var(--ng-danger)' }}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Delete post
-                  </button>
-                )
-              )}
-              {!isSelf && (
-                <>
-                  {confirmBlock ? (
-                    <div className="flex items-center gap-1 px-1.5 py-1">
-                      <button
-                        type="button"
-                        disabled={savingAction}
-                        onClick={() => void blockAuthor()}
-                        className="flex-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
-                      >
-                        Block
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmBlock(false)}
-                        className="px-2 py-1.5 rounded-lg text-xs ng-muted hover:bg-black/5 dark:hover:bg-white/10"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={savingAction}
-                      onClick={() => setConfirmBlock(true)}
-                      className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50"
-                    >
-                      <ShieldOff className="w-3.5 h-3.5" /> Block @{post.author.username}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setReportOpen(true);
-                      setMenuOpen(false);
-                    }}
-                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <Flag className="w-3.5 h-3.5" /> Report account
-                  </button>
-                </>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
-      {/* Media with FrameStack carousel & double-tap heart animation */}
+      {/* Media with FrameStack carousel, trimmed photo audio, fit toggle & double-tap heart animation */}
       <div
+        ref={mediaContainerRef}
         className={
-          activeSlide.kind === 'video'
+          activeSlide.kind === 'video' || photoFitContain
             ? 'w-full bg-black overflow-hidden relative select-none flex items-center justify-center'
             : 'w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none'
         }
@@ -543,12 +684,119 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           src={activeSlide.url}
           kind={activeSlide.kind}
           alt={post.caption || post.author.displayName}
+          muted={!globalSoundOn}
+          videoRef={activeSlide.kind === 'video' ? postVideoRef : undefined}
+          onVolumeChange={activeSlide.kind === 'video' ? handleVideoVolumeChange : undefined}
+          onPlay={() => setIsVideoPlaying(true)}
+          onPause={() => setIsVideoPlaying(false)}
           className={
-            activeSlide.kind === 'video'
+            activeSlide.kind === 'video' || photoFitContain
               ? 'w-full h-auto max-h-[75vh] object-contain block'
               : 'w-full h-full object-cover'
           }
         />
+        {hasPhotoAudio && post.audioUrl && (
+          <audio
+            ref={postAudioRef}
+            src={post.audioUrl}
+            preload="metadata"
+            onLoadedMetadata={(e) => {
+              if (audioStartSec > 0) {
+                try {
+                  e.currentTarget.currentTime = audioStartSec;
+                } catch {
+                  // ignore
+                }
+              }
+            }}
+            onTimeUpdate={(e) => {
+              const el = e.currentTarget;
+              if (el.currentTime >= audioEndSec - 0.12) {
+                try {
+                  el.currentTime = audioStartSec;
+                } catch {
+                  // ignore
+                }
+              }
+            }}
+            onPlay={() => setIsAudioPlaying(true)}
+            onPause={() => setIsAudioPlaying(false)}
+            onEnded={(e) => {
+              const el = e.currentTarget;
+              try {
+                el.currentTime = audioStartSec;
+                if (isMediaInView && globalSoundOn) {
+                  void el.play().catch(() => {});
+                }
+              } catch {
+                // ignore
+              }
+            }}
+          />
+        )}
+        {activeSlide.kind === 'video' && !isVideoPlaying && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const vid = postVideoRef.current;
+              if (vid) {
+                void vid.play().catch(() => {});
+              }
+            }}
+            aria-label="Play video"
+            className="absolute inset-0 m-auto w-14 h-14 rounded-full bg-black/60 backdrop-blur-sm border border-white/25 text-white flex items-center justify-center shadow-2xl hover:scale-105 transition-transform z-10"
+          >
+            <Play className="w-6 h-6 fill-white ml-0.5" />
+          </button>
+        )}
+        {activeSlide.kind === 'video' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePostSound();
+            }}
+            aria-label={globalSoundOn ? 'Mute video' : 'Unmute video'}
+            aria-pressed={globalSoundOn}
+            className="absolute top-3 left-3 z-10 w-9 h-9 rounded-full bg-black/65 text-white flex items-center justify-center backdrop-blur-sm hover:bg-black/85 transition-colors"
+          >
+            {globalSoundOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </button>
+        )}
+        {hasPhotoAudio && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              togglePostSound();
+            }}
+            aria-label={globalSoundOn ? `Mute ${post.audioTitle || 'music'}` : `Listen to ${post.audioTitle || 'music'}`}
+            aria-pressed={globalSoundOn}
+            className="absolute top-3 left-3 z-10 h-8 pl-2 pr-2.5 max-w-[70%] rounded-full bg-black/70 text-white flex items-center gap-1.5 backdrop-blur-sm hover:bg-black/85 transition-colors text-[11px] font-semibold"
+          >
+            <Music className={`w-3.5 h-3.5 shrink-0 ${isAudioPlaying && globalSoundOn ? 'animate-pulse text-[#7db3ff]' : ''}`} />
+            <span className="truncate">
+              {post.audioTitle || 'Music'}
+              {post.audioArtist ? ` · ${post.audioArtist}` : ''}
+            </span>
+            {globalSoundOn ? <Volume2 className="w-3.5 h-3.5 shrink-0 ml-0.5" /> : <VolumeX className="w-3.5 h-3.5 shrink-0 ml-0.5 opacity-80" />}
+          </button>
+        )}
+        {activeSlide.kind !== 'video' && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPhotoFitContain((v) => !v);
+            }}
+            aria-label={photoFitContain ? 'Crop photo to frame' : 'Fit full photo'}
+            title={photoFitContain ? 'Fill frame' : 'Fit full photo'}
+            className={`absolute ${slides.length > 1 ? 'top-11' : 'top-3'} right-3 z-10 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center backdrop-blur-sm hover:bg-black/80 transition-colors`}
+          >
+            {photoFitContain ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+        )}
         {slides.length > 1 && (
           <>
             <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/65 text-white text-[11px] font-semibold font-mono-num">
@@ -636,8 +884,8 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         )}
       </div>
 
-      {/* Instagram-style Actions & Copy */}
-      <div className="px-4 pt-3 pb-3.5 space-y-2">
+      {/* Nanogram Actions & Copy */}
+      <div className="px-4 pt-3 pb-3.5 space-y-2.5">
         <div className="flex items-center gap-3.5 sm:gap-4">
           <button
             type="button"
@@ -647,7 +895,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
             aria-label={post.isLiked ? 'Unlike post' : 'Like post'}
           >
             <Heart className="w-[23px] h-[23px]" fill={post.isLiked ? 'currentColor' : 'none'} strokeWidth={1.9} />
-            {!preferences.hideLikeCounts && post.likesCount > 0 && (
+            {!(preferences.hideLikeCounts || post.hideLikes) && post.likesCount > 0 && (
               <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.likesCount)}</span>
             )}
           </button>
@@ -667,9 +915,16 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
 
           <button
             type="button"
-            disabled={repostBusy}
+            disabled={repostBusy || (post.allowReuse === false && !isSelf && !post.isReposted)}
             onClick={() => void handleRepost()}
-            className="min-h-[34px] inline-flex items-center gap-1.5 transition-transform active:scale-90 disabled:opacity-50"
+            title={
+              post.allowReuse === false && !isSelf && !post.isReposted
+                ? 'Reuse is turned off for this post'
+                : post.isReposted
+                  ? 'Remove repost'
+                  : 'Remix / Repost'
+            }
+            className="min-h-[34px] inline-flex items-center gap-1.5 transition-transform active:scale-90 disabled:opacity-40"
             style={{ color: post.isReposted ? '#22c55e' : 'var(--ng-text)' }}
             aria-label={post.isReposted ? 'Remove repost' : 'Repost'}
           >
@@ -687,7 +942,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
             aria-label="Share post"
           >
             <Send className="w-[21px] h-[21px]" strokeWidth={1.9} />
-            {!preferences.hideLikeCounts && post.sharesCount > 0 && (
+            {!(preferences.hideLikeCounts || post.hideShares) && post.sharesCount > 0 && (
               <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.sharesCount)}</span>
             )}
           </button>
@@ -737,7 +992,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           </div>
         )}
 
-        {!preferences.hideLikeCounts && (
+        {!(preferences.hideLikeCounts || post.hideLikes) ? (
           <div className="text-sm font-semibold font-mono-num flex items-center">
             <button
               type="button"
@@ -747,11 +1002,69 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
             >
               {formatCount(post.likesCount)} {post.likesCount === 1 ? 'like' : 'likes'}
             </button>
-            {post.sharesCount > 0 && (
+            {!(preferences.hideLikeCounts || post.hideShares) && post.sharesCount > 0 && (
               <span className="ng-muted font-normal ml-2">
                 · {formatCount(post.sharesCount)} {post.sharesCount === 1 ? 'share' : 'shares'}
               </span>
             )}
+          </div>
+        ) : (
+          <div className="text-xs ng-muted">
+            Like count hidden{post.hideLikes ? ' by creator' : ''}
+          </div>
+        )}
+
+        {post.promptText && (
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg ng-surface-alt border ng-border text-[11px] font-semibold">
+            <Sparkles className="w-3.5 h-3.5 text-[#5b9bff] shrink-0" />
+            <span>Prompt: {post.promptText}</span>
+          </div>
+        )}
+
+        {post.poll && (
+          <div className="p-3 rounded-2xl ng-surface-alt border ng-border space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold">{post.poll.question}</span>
+              <span className="text-[11px] ng-muted font-mono-num shrink-0">
+                {post.poll.votesA + post.poll.votesB}{' '}
+                {post.poll.votesA + post.poll.votesB === 1 ? 'vote' : 'votes'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {(['a', 'b'] as const).map((opt) => {
+                const poll = post.poll!;
+                const label = opt === 'a' ? poll.optionA : poll.optionB;
+                const votes = opt === 'a' ? poll.votesA : poll.votesB;
+                const total = poll.votesA + poll.votesB;
+                const pct = total > 0 ? Math.round((votes / total) * 100) : 0;
+                const picked = poll.myVote === opt;
+                return (
+                  <button
+                    key={opt}
+                    type="button"
+                    disabled={pollBusy}
+                    onClick={() => void handlePollVote(opt)}
+                    className={`relative overflow-hidden px-3 py-2 rounded-xl border text-left text-xs font-semibold transition-colors min-h-[38px] flex items-center justify-between gap-2 ${
+                      picked ? 'border-[#5b9bff]' : 'ng-border ng-surface hover:opacity-90'
+                    }`}
+                  >
+                    {poll.myVote && (
+                      <span
+                        className="absolute inset-y-0 left-0 transition-[width] duration-300"
+                        style={{
+                          width: `${pct}%`,
+                          backgroundColor: picked ? 'rgba(91,155,255,0.25)' : 'rgba(128,128,128,0.12)',
+                        }}
+                      />
+                    )}
+                    <span className="relative z-10 truncate">{label}</span>
+                    {poll.myVote && (
+                      <span className="relative z-10 text-[11px] font-mono-num shrink-0">{pct}%</span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -780,75 +1093,73 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         )}
 
         {commentsOpen && (
-          <div className="pt-2 space-y-2.5 max-h-52 overflow-y-auto pr-1">
-            {loadingComments ? (
-              <p className="text-xs ng-muted">Loading comments...</p>
-            ) : comments.length === 0 ? (
-              <p className="text-xs ng-muted">No comments yet. Say something nice.</p>
-            ) : (
-              comments
-                .filter((comment) => !matchesHiddenWords(comment.body))
-                .map((comment) => (
-                <div key={comment.id} className="flex items-start gap-2.5 text-xs">
-                  <Avatar src={comment.author.avatarUrl} name={comment.author.displayName} size="xs" />
-                  <div className="min-w-0 flex-1">
-                    <span className="inline-flex items-center gap-1 font-semibold mr-1.5 align-middle">
-                      <span>{comment.author.username}</span>
-                      {comment.author.hasBadge && <VerifiedBadge size="xs" />}
-                    </span>
-                    <span className="leading-relaxed">
-                      <RichText text={comment.body} onNavigate={onNavigate} />
-                    </span>
-                    <div className="text-[11px] ng-muted font-mono-num mt-0.5">
-                      {formatRelativeTime(comment.createdAt)}
-                    </div>
-                  </div>
-                  {comment.canDelete && (
-                    <button
-                      type="button"
-                      onClick={() => void deleteComment(comment.id)}
-                      aria-label="Delete comment"
-                      className="p-1 ng-muted hover:opacity-100 shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              ))
-            )}
+          <div className="pt-2">
+            <CommentThreadList
+              postId={post.id}
+              comments={comments}
+              loading={loadingComments}
+              maxHeightClass="max-h-64"
+              forceExpandParentId={forceExpandParentId}
+              matchesHiddenWords={matchesHiddenWords}
+              onReply={startReply}
+              onCommentsChange={setComments}
+              onCommentsCountChange={(count) => onUpdate({ ...post, commentsCount: count })}
+              onNavigate={onNavigate}
+              onError={setActionError}
+            />
           </div>
         )}
 
-        {/* Inline Instagram-style borderless comment bar with @mention autocomplete */}
-        <div className="space-y-1.5">
-          {commentMentionQuery !== null && (
-            <MentionDropdown
-              query={commentMentionQuery}
-              onSelect={(selected) => setCommentText((prev) => applyMentionSelection(prev, selected.username))}
-            />
-          )}
-          <form onSubmit={submitComment} className="pt-2.5 border-t ng-border flex items-center gap-2">
-            <input
-              type="text"
-              value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
-              placeholder="Add a comment..."
-              maxLength={500}
-              className="flex-1 bg-transparent text-sm outline-none py-1"
-              style={{ color: 'var(--ng-text)' }}
-            />
-            {commentText.trim() && (
-              <button
-                type="submit"
-                disabled={submittingComment}
-                className="text-xs font-semibold shrink-0 disabled:opacity-40"
-                style={{ color: 'var(--ng-brand-blue)' }}
-              >
-                Post
-              </button>
+        {/* Inline comment composer or disabled notice */}
+        {post.commentsDisabled ? (
+          <p className="pt-2.5 border-t ng-border text-xs ng-muted">Commenting is turned off for this post.</p>
+        ) : (
+          <div className="space-y-1.5">
+            {replyingTo && (
+              <div className="flex items-center justify-between px-2.5 py-1 rounded-lg ng-surface-alt border ng-border text-[11px]">
+                <span className="ng-muted">
+                  Replying to <strong style={{ color: 'var(--ng-text)' }}>@{replyingTo.username}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReplyingTo(null)}
+                  aria-label="Cancel reply"
+                  className="ng-muted hover:opacity-100 p-0.5"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
-          </form>
-        </div>
+            {commentMentionQuery !== null && (
+              <MentionDropdown
+                query={commentMentionQuery}
+                onSelect={(selected) => setCommentText((prev) => applyMentionSelection(prev, selected.username))}
+              />
+            )}
+            <form onSubmit={submitComment} className="pt-2.5 border-t ng-border flex items-center gap-2">
+              <input
+                ref={commentInputRef}
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : 'Add a comment...'}
+                maxLength={500}
+                className="flex-1 bg-transparent text-sm outline-none py-1"
+                style={{ color: 'var(--ng-text)' }}
+              />
+              {commentText.trim() && (
+                <button
+                  type="submit"
+                  disabled={submittingComment}
+                  className="text-xs font-semibold shrink-0 disabled:opacity-40"
+                  style={{ color: 'var(--ng-brand-blue)' }}
+                >
+                  {replyingTo ? 'Reply' : 'Post'}
+                </button>
+              )}
+            </form>
+          </div>
+        )}
       </div>
 
       {shareOpen && (
@@ -956,6 +1267,278 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           </div>
         </div>
       )}
+      {menuOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setMenuOpen(false)}
+        >
+          <div
+            className="w-full sm:max-w-md ng-surface border ng-border rounded-t-3xl sm:rounded-3xl p-4 pb-6 space-y-3.5 max-h-[85vh] overflow-y-auto shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto w-9 h-1 rounded-full bg-black/20 dark:bg-white/25" />
+
+            {/* Top 3 Quick Action Tiles: Save · Remix · QR code */}
+            <div className="grid grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                disabled={savingAction}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void toggleSaved();
+                }}
+                className="flex flex-col items-center justify-center gap-1.5 py-3.5 rounded-2xl ng-surface-alt border ng-border hover:opacity-85 transition-opacity min-h-[76px]"
+              >
+                <Bookmark
+                  className="w-5 h-5"
+                  fill={post.isSaved ? 'currentColor' : 'none'}
+                  style={{ color: post.isSaved ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
+                />
+                <span className="text-xs font-semibold">{post.isSaved ? 'Saved' : 'Save'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={repostBusy || (post.allowReuse === false && !isSelf && !post.isReposted)}
+                onClick={() => {
+                  setMenuOpen(false);
+                  void handleRepost();
+                }}
+                className="flex flex-col items-center justify-center gap-1.5 py-3.5 rounded-2xl ng-surface-alt border ng-border hover:opacity-85 transition-opacity disabled:opacity-40 min-h-[76px]"
+              >
+                <Repeat2
+                  className="w-5 h-5"
+                  style={{ color: post.isReposted ? '#22c55e' : 'var(--ng-text)' }}
+                />
+                <span className="text-xs font-semibold">{post.isReposted ? 'Remixed' : 'Remix'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setQrOpen(true);
+                }}
+                className="flex flex-col items-center justify-center gap-1.5 py-3.5 rounded-2xl ng-surface-alt border ng-border hover:opacity-85 transition-opacity min-h-[76px]"
+              >
+                <QrCode className="w-5 h-5" />
+                <span className="text-xs font-semibold">QR code</span>
+              </button>
+            </div>
+
+            {/* Action Rows */}
+            <div className="space-y-0.5 text-sm">
+              <button
+                type="button"
+                onClick={() => void shareExternally()}
+                className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+              >
+                <Share2 className="w-4 h-4 shrink-0" />
+                <span>Share externally</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={copyPostLink}
+                className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+              >
+                {copiedLink ? (
+                  <Check className="w-4 h-4 text-emerald-500 shrink-0" />
+                ) : (
+                  <Link2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{copiedLink ? 'Link copied!' : 'Copy link'}</span>
+              </button>
+
+              {isSelf && (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void updatePostSettings({ isArchived: !post.isArchived })}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <Archive className="w-4 h-4 shrink-0" />
+                    <span>{post.isArchived ? 'Unarchive post' : 'Archive'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void updatePostSettings({ hideLikes: !post.hideLikes })}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    {post.hideLikes ? <Eye className="w-4 h-4 shrink-0" /> : <HeartOff className="w-4 h-4 shrink-0" />}
+                    <span>{post.hideLikes ? 'Show like count' : 'Hide like count'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void updatePostSettings({ hideShares: !post.hideShares })}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    {post.hideShares ? <Eye className="w-4 h-4 shrink-0" /> : <Send className="w-4 h-4 shrink-0" />}
+                    <span>{post.hideShares ? 'Show share count' : 'Hide share count'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void updatePostSettings({ commentsDisabled: !post.commentsDisabled })}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    {post.commentsDisabled ? (
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <MessageCircleOff className="w-4 h-4 shrink-0" />
+                    )}
+                    <span>{post.commentsDisabled ? 'Turn on commenting' : 'Turn off commenting'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void togglePinPost()}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <Pin className="w-4 h-4 shrink-0" />
+                    <span>{post.isPinned ? 'Unpin from profile' : 'Pin to profile'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCaptionDraft(post.caption);
+                      setEditing(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <Pencil className="w-4 h-4 shrink-0" />
+                    <span>Edit</span>
+                  </button>
+
+                  {activeSlide.kind !== 'video' && (
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() =>
+                        void updatePostSettings({ fitMode: photoFitContain ? 'cover' : 'contain' })
+                      }
+                      className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                    >
+                      <Maximize2 className="w-4 h-4 shrink-0" />
+                      <span>
+                        Adjust preview ({photoFitContain ? 'Switch to Fill' : 'Switch to Fit'})
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => void openPostReach()}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <BarChart3 className="w-4 h-4 shrink-0" />
+                    <span>View Nanogram Reach</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void updatePostSettings({ allowReuse: !(post.allowReuse !== false) })}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <XCircle className="w-4 h-4 shrink-0" />
+                    <span>{post.allowReuse === false ? 'Allow reuse' : 'Turn off reuse'}</span>
+                  </button>
+                </>
+              )}
+
+              {canDelete && (
+                confirmDelete ? (
+                  <div className="flex items-center gap-2 px-2 py-2">
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() => void deletePost()}
+                      className="flex-1 px-3 py-2.5 rounded-xl text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      {savingAction ? 'Deleting…' : 'Confirm delete'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-3 py-2.5 rounded-xl text-xs ng-muted hover:bg-black/5 dark:hover:bg-white/10"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => setConfirmDelete(true)}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-rose-500/10 disabled:opacity-50 min-h-[44px]"
+                    style={{ color: 'var(--ng-danger)' }}
+                  >
+                    <Trash2 className="w-4 h-4 shrink-0" />
+                    <span>Delete</span>
+                  </button>
+                )
+              )}
+
+              {!isSelf && (
+                <>
+                  {confirmBlock ? (
+                    <div className="flex items-center gap-2 px-2 py-2">
+                      <button
+                        type="button"
+                        disabled={savingAction}
+                        onClick={() => void blockAuthor()}
+                        className="flex-1 px-3 py-2.5 rounded-xl text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50"
+                      >
+                        Block @{post.author.username}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmBlock(false)}
+                        className="px-3 py-2.5 rounded-xl text-xs ng-muted hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={savingAction}
+                      onClick={() => setConfirmBlock(true)}
+                      className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50 min-h-[44px]"
+                    >
+                      <ShieldOff className="w-4 h-4 shrink-0" />
+                      <span>Block @{post.author.username}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReportOpen(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <Flag className="w-4 h-4 shrink-0" />
+                    <span>Report account</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      {qrOpen && <PostQrModal post={post} onClose={() => setQrOpen(false)} />}
     </article>
   );
 }

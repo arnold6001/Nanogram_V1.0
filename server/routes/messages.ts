@@ -78,10 +78,20 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
     .map(({ peer_id }) => {
       if (isBlockedPair(db, viewerId, peer_id)) return null;
       const peer = db.prepare(`
-        SELECT id, username, display_name, avatar_url, has_badge, is_banned, role
+        SELECT id, username, display_name, avatar_url, has_badge, is_banned, role, show_activity, last_active_at
         FROM users WHERE id = ?
       `).get(peer_id) as
-        | { id: number; username: string; display_name: string; avatar_url: string; has_badge: number; is_banned: number; role: string }
+        | {
+            id: number;
+            username: string;
+            display_name: string;
+            avatar_url: string;
+            has_badge: number;
+            is_banned: number;
+            role: string;
+            show_activity: number;
+            last_active_at: number;
+          }
         | undefined;
       if (!peer || peer.is_banned === 1) return null;
 
@@ -106,6 +116,20 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
       `).get(viewerId, peer_id) as { peer_nickname: string } | undefined;
 
       const streakDays = computePairStreakDays(db, viewerId, peer_id);
+      const isBot = peer.username.toLowerCase() === 'nano_ai' || peer.username.toLowerCase() === 'nanobot';
+      const canSeeActivity = peer.show_activity !== 0;
+      const now = Date.now();
+      const isOnline = isBot || (canSeeActivity && peer.last_active_at > 0 && now - peer.last_active_at < 120_000);
+      const lastActiveAt = isBot ? now : canSeeActivity && peer.last_active_at > 0 ? peer.last_active_at : null;
+      const isTyping = Boolean(
+        db
+          .prepare(
+            `SELECT 1 FROM message_typing t
+             JOIN users u ON u.id = t.user_id AND u.show_activity = 1
+             WHERE t.user_id = ? AND t.peer_id = ? AND t.updated_at > ?`
+          )
+          .get(peer_id, viewerId, now - 8000)
+      );
 
       return {
         peer: {
@@ -114,6 +138,9 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
           displayName: peer.display_name,
           avatarUrl: peer.avatar_url,
           hasBadge: peer.has_badge === 1,
+          isOnline,
+          lastActiveAt,
+          isTyping,
         },
         lastMessage: {
           id: last.id,
@@ -185,10 +212,10 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
   const viewerId = req.user!.id;
 
   const peer = db.prepare(`
-    SELECT id, username, display_name, avatar_url, has_badge, show_activity
+    SELECT id, username, display_name, avatar_url, has_badge, show_activity, last_active_at
     FROM users WHERE id = ? AND is_banned = 0
   `).get(peerId) as {
-    id: number; username: string; display_name: string; avatar_url: string; has_badge: number; show_activity: number;
+    id: number; username: string; display_name: string; avatar_url: string; has_badge: number; show_activity: number; last_active_at: number;
   } | undefined;
 
   if (!peer || isBlockedPair(db, viewerId, peerId)) {
@@ -275,6 +302,11 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
   `).get(peerId, viewerId) as { peer_nickname: string } | undefined;
 
   const streakDays = computePairStreakDays(db, viewerId, peerId);
+  const now = Date.now();
+  const isBot = peer.username.toLowerCase() === 'nano_ai' || peer.username.toLowerCase() === 'nanobot';
+  const canSeeActivity = peer.show_activity !== 0;
+  const isOnline = isBot || (canSeeActivity && peer.last_active_at > 0 && now - peer.last_active_at < 120_000);
+  const lastActiveAt = isBot ? now : canSeeActivity && peer.last_active_at > 0 ? peer.last_active_at : null;
 
   res.json({
     peer: {
@@ -283,6 +315,9 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
       displayName: peer.display_name,
       avatarUrl: peer.avatar_url,
       hasBadge: peer.has_badge === 1,
+      isOnline,
+      lastActiveAt,
+      showActivity: canSeeActivity,
     },
     isPeerTyping: Boolean(typing),
     streakDays,

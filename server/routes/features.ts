@@ -94,9 +94,11 @@ router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
   }
   const db = getDb();
   const post = db
-    .prepare('SELECT id, user_id, caption FROM posts WHERE id = ?')
-    .get(postId) as { id: number; user_id: number; caption: string } | undefined;
-  if (!post) {
+    .prepare('SELECT id, user_id, caption, allow_reuse, is_archived FROM posts WHERE id = ?')
+    .get(postId) as
+    | { id: number; user_id: number; caption: string; allow_reuse: number; is_archived: number }
+    | undefined;
+  if (!post || (post.is_archived === 1 && post.user_id !== req.user!.id)) {
     res.status(404).json({ error: 'Post not found.' });
     return;
   }
@@ -111,6 +113,10 @@ router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
     db.prepare('DELETE FROM reposts WHERE user_id = ? AND post_id = ?').run(viewerId, postId);
     isReposted = false;
   } else {
+    if (post.allow_reuse === 0 && post.user_id !== viewerId) {
+      res.status(403).json({ error: 'Reuse is turned off for this post.' });
+      return;
+    }
     db.prepare('INSERT INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)').run(
       viewerId,
       postId,
@@ -164,7 +170,11 @@ router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) =>
   const rows = db
     .prepare(
       `
-      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.media_gallery, p.location, p.is_pinned, p.shares_count, p.created_at,
+      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.media_gallery, p.location, p.is_pinned,
+             p.audio_url, p.audio_title, p.audio_artist, p.audio_cover, p.audio_start_sec, p.audio_duration_sec,
+             p.is_archived, p.hide_likes, p.hide_shares, p.comments_disabled, p.allow_reuse, p.fit_mode,
+             p.prompt_text, p.poll_question, p.poll_option_a, p.poll_option_b,
+             p.shares_count, p.created_at,
              u.username, u.display_name, u.avatar_url, u.has_badge,
              (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
              (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
@@ -177,6 +187,7 @@ router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) =>
       JOIN users u ON u.id = p.user_id
       WHERE r.user_id = ?
         AND u.is_banned = 0
+        AND COALESCE(p.is_archived, 0) = 0
         AND NOT EXISTS (
           SELECT 1 FROM user_blocks b
           WHERE (b.blocker_id = ? AND b.blocked_id = p.user_id)

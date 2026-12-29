@@ -16,6 +16,7 @@ import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
 import type { ChronicleItem, ChronicleViewerEntry } from '../types';
 import { Avatar } from './Avatar';
+import { MediaFrame } from './MediaFrame';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface HiddenUserItem {
@@ -267,20 +268,13 @@ export function ChronicleActivitySheet({
                       : 'w-[68px] h-[108px] opacity-65 hover:opacity-90'
                   }`}
                 >
-                  {item.mediaKind === 'video' ? (
-                    <video
-                      src={item.mediaUrl}
-                      muted
-                      playsInline
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <img
-                      src={item.mediaUrl}
-                      alt={item.caption || 'Chronicle thumbnail'}
-                      className="w-full h-full object-cover"
-                    />
-                  )}
+                  <MediaFrame
+                    src={item.mediaUrl}
+                    kind={item.mediaKind}
+                    alt={item.caption || 'Chronicle thumbnail'}
+                    controls={false}
+                    className="w-full h-full object-cover"
+                  />
                   <div className="absolute inset-x-0 bottom-0 pt-6 pb-1.5 px-1.5 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex items-center justify-center gap-1 text-white">
                     <Users className={selected ? 'w-3.5 h-3.5' : 'w-3 h-3'} />
                     <span className={`font-mono-num font-bold ${selected ? 'text-xs' : 'text-[10px]'}`}>
