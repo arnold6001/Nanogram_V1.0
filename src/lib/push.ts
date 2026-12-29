@@ -6,6 +6,21 @@ export interface PushClientStatus {
   subscribed: boolean;
   medianApp?: boolean;
   medianNativePush?: boolean;
+  oneSignalExternalId?: string;
+}
+
+interface MedianOneSignalInfoPayload {
+  oneSignalId?: string;
+  oneSignalUserId?: string;
+  externalId?: string;
+  subscribed?: boolean;
+  optedIn?: boolean;
+  requiresUserPrivacyConsent?: boolean;
+  subscription?: {
+    id?: string | null;
+    token?: string | null;
+    optedIn?: boolean;
+  };
 }
 
 interface MedianOneSignalBridge {
@@ -13,6 +28,9 @@ interface MedianOneSignalBridge {
   logout?: () => void | Promise<unknown>;
   register?: () => void | Promise<unknown>;
   promptForPushNotifications?: () => void | Promise<unknown>;
+  userPrivacyConsent?: {
+    grant?: () => void | Promise<unknown>;
+  };
   Notifications?: {
     requestPermission?: (fallbackToSettings?: boolean) => Promise<boolean> | boolean;
     permission?: boolean;
@@ -21,34 +39,175 @@ interface MedianOneSignalBridge {
     pushSubscription?: {
       id?: string | null;
       optedIn?: boolean;
+      optIn?: () => void | Promise<unknown>;
+      optOut?: () => void | Promise<unknown>;
     };
   };
   externalUserId?: {
     set?: (params: { externalId: string }) => void | Promise<unknown>;
     remove?: () => void | Promise<unknown>;
   };
-  info?: (params?: { callback?: (data: { subscribed?: boolean; optedIn?: boolean; oneSignalUserId?: string }) => void }) =>
-    | Promise<{ subscribed?: boolean; optedIn?: boolean; oneSignalUserId?: string } | null>
-    | { subscribed?: boolean; optedIn?: boolean; oneSignalUserId?: string }
+  onesignalInfo?: (params?: { callback?: (data: MedianOneSignalInfoPayload) => void }) =>
+    | Promise<MedianOneSignalInfoPayload | null>
+    | MedianOneSignalInfoPayload
+    | void;
+  info?: (params?: { callback?: (data: MedianOneSignalInfoPayload) => void }) =>
+    | Promise<MedianOneSignalInfoPayload | null>
+    | MedianOneSignalInfoPayload
     | void;
 }
 
 interface MedianGlobal {
+  isNativeApp?: () => boolean;
   onesignal?: MedianOneSignalBridge;
   open?: {
     appSettings?: () => void;
   };
 }
 
+type PushWindow = Window & {
+  median?: MedianGlobal;
+  gonative?: MedianGlobal;
+  median_onesignal_info?: (data: MedianOneSignalInfoPayload) => void;
+  gonative_onesignal_info?: (data: MedianOneSignalInfoPayload) => void;
+  median_library_ready?: () => void;
+  gonative_library_ready?: () => void;
+  __ngMedianOsInfo?: MedianOneSignalInfoPayload | null;
+};
+
+let lastKnownUserId: number | null = null;
+let bridgeHooksInstalled = false;
+
 function getMedianBridge(): MedianGlobal | null {
   if (typeof window === 'undefined') return null;
-  const win = window as Window & { median?: MedianGlobal; gonative?: MedianGlobal };
+  const win = window as PushWindow;
   return win.median || win.gonative || null;
+}
+
+function isInfoOptedIn(info: MedianOneSignalInfoPayload | null | undefined): boolean {
+  if (!info || typeof info !== 'object') return false;
+  if (typeof info.subscription?.optedIn === 'boolean') return info.subscription.optedIn;
+  if (typeof info.optedIn === 'boolean') return info.optedIn;
+  if (typeof info.subscribed === 'boolean') return info.subscribed;
+  return Boolean(info.subscription?.id && info.subscription?.token);
+}
+
+function notifyPushStatusChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('ng:push-status-changed'));
+  }
+}
+
+function installMedianBridgeHooks(): void {
+  if (typeof window === 'undefined' || bridgeHooksInstalled) return;
+  bridgeHooksInstalled = true;
+  const win = window as PushWindow;
+
+  const prevOsInfo = win.median_onesignal_info;
+  const handleOsInfo = (data: MedianOneSignalInfoPayload) => {
+    win.__ngMedianOsInfo = data || null;
+    if (lastKnownUserId && (!data?.externalId || data.externalId !== String(lastKnownUserId))) {
+      applyMedianExternalId(lastKnownUserId);
+    }
+    notifyPushStatusChanged();
+    if (typeof prevOsInfo === 'function') {
+      try {
+        prevOsInfo(data);
+      } catch {
+        // ignore previous handler error
+      }
+    }
+  };
+  win.median_onesignal_info = handleOsInfo;
+  win.gonative_onesignal_info = handleOsInfo;
+
+  const prevReady = win.median_library_ready;
+  const handleReady = () => {
+    if (lastKnownUserId) {
+      applyMedianExternalId(lastKnownUserId);
+    }
+    notifyPushStatusChanged();
+    if (typeof prevReady === 'function') {
+      try {
+        prevReady();
+      } catch {
+        // ignore previous handler error
+      }
+    }
+  };
+  win.median_library_ready = handleReady;
+  win.gonative_library_ready = handleReady;
+}
+
+installMedianBridgeHooks();
+
+function applyMedianExternalId(userId: number | null): void {
+  const os = getMedianBridge()?.onesignal;
+  if (!os) return;
+  try {
+    if (userId && Number.isInteger(userId) && userId > 0) {
+      const id = String(userId);
+      if (typeof os.login === 'function') {
+        void os.login(id);
+      } else if (typeof os.externalUserId?.set === 'function') {
+        void os.externalUserId.set({ externalId: id });
+      }
+    } else if (typeof os.logout === 'function') {
+      void os.logout();
+    } else if (typeof os.externalUserId?.remove === 'function') {
+      void os.externalUserId.remove();
+    }
+  } catch {
+    // ignore bridge errors in older APK shells
+  }
+}
+
+async function readMedianOneSignalInfo(): Promise<MedianOneSignalInfoPayload | null> {
+  const os = getMedianBridge()?.onesignal;
+  const win = typeof window !== 'undefined' ? (window as PushWindow) : null;
+  if (!os) return win?.__ngMedianOsInfo || null;
+
+  const tryFn = async (
+    fn?: MedianOneSignalBridge['onesignalInfo']
+  ): Promise<MedianOneSignalInfoPayload | null> => {
+    if (typeof fn !== 'function') return null;
+    try {
+      const result = await Promise.race([
+        Promise.resolve(fn.call(os)),
+        new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 1500)),
+      ]);
+      if (result && typeof result === 'object') {
+        if (win) win.__ngMedianOsInfo = result;
+        return result;
+      }
+    } catch {
+      // ignore timeout/bridge error
+    }
+    return null;
+  };
+
+  const v5Info = await tryFn(os.onesignalInfo);
+  if (v5Info) return v5Info;
+
+  const legacyInfo = await tryFn(os.info);
+  if (legacyInfo) return legacyInfo;
+
+  return win?.__ngMedianOsInfo || null;
 }
 
 export function isMedianApp(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  if (getMedianBridge()) return true;
+  const bridge = getMedianBridge();
+  if (bridge) {
+    if (typeof bridge.isNativeApp === 'function') {
+      try {
+        if (bridge.isNativeApp()) return true;
+      } catch {
+        // ignore
+      }
+    }
+    return true;
+  }
   return /median|gonative/i.test(navigator.userAgent || '');
 }
 
@@ -79,46 +238,65 @@ export function openPushPermissionModal(): void {
 }
 
 export function syncMedianPushIdentity(userId: number | null): void {
-  const os = getMedianBridge()?.onesignal;
-  if (!os) return;
-  try {
-    if (userId && Number.isInteger(userId) && userId > 0) {
-      const id = String(userId);
-      if (typeof os.login === 'function') {
-        void os.login(id);
-      } else if (typeof os.externalUserId?.set === 'function') {
-        void os.externalUserId.set({ externalId: id });
+  installMedianBridgeHooks();
+  lastKnownUserId = userId;
+  applyMedianExternalId(userId);
+  // Retry once shortly after mount in case Median finishes injecting the bridge asynchronously
+  if (typeof window !== 'undefined' && userId) {
+    window.setTimeout(() => {
+      if (lastKnownUserId === userId) {
+        applyMedianExternalId(userId);
       }
-    } else if (typeof os.logout === 'function') {
-      void os.logout();
-    } else if (typeof os.externalUserId?.remove === 'function') {
-      void os.externalUserId.remove();
-    }
-  } catch {
-    // ignore bridge errors in older APK shells
+    }, 1500);
   }
 }
 
-export async function requestMedianNativePushPermission(): Promise<boolean> {
+export async function requestMedianNativePushPermission(
+  explicitUserId?: number | null
+): Promise<boolean> {
   const os = getMedianBridge()?.onesignal;
   if (!os) return false;
+
+  const targetUserId = explicitUserId ?? lastKnownUserId;
+  if (targetUserId) {
+    applyMedianExternalId(targetUserId);
+  }
+
+  let triggered = false;
+
   try {
-    if (typeof os.Notifications?.requestPermission === 'function') {
-      const granted = await os.Notifications.requestPermission(true);
-      return Boolean(granted);
-    }
-    if (typeof os.register === 'function') {
-      await os.register();
-      return true;
-    }
-    if (typeof os.promptForPushNotifications === 'function') {
-      await os.promptForPushNotifications();
-      return true;
+    if (typeof os.userPrivacyConsent?.grant === 'function') {
+      await os.userPrivacyConsent.grant();
     }
   } catch {
-    // ignore
+    // ignore optional privacy consent error
   }
-  return false;
+
+  try {
+    if (typeof os.register === 'function') {
+      await os.register();
+      triggered = true;
+    } else if (typeof os.Notifications?.requestPermission === 'function') {
+      const granted = await os.Notifications.requestPermission(true);
+      triggered = Boolean(granted);
+    } else if (typeof os.promptForPushNotifications === 'function') {
+      await os.promptForPushNotifications();
+      triggered = true;
+    }
+
+    if (typeof os.User?.pushSubscription?.optIn === 'function') {
+      await os.User.pushSubscription.optIn();
+    }
+  } catch {
+    // ignore bridge promise rejection
+  }
+
+  // Give Android a brief beat to settle the native permission dialog state
+  await new Promise((resolve) => window.setTimeout(resolve, 600));
+  const info = await readMedianOneSignalInfo();
+  const optedIn = isInfoOptedIn(info) || Boolean(os.User?.pushSubscription?.optedIn);
+  notifyPushStatusChanged();
+  return optedIn || triggered;
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
@@ -149,25 +327,18 @@ export async function getPushStatus(): Promise<PushClientStatus> {
   if (medianApp && medianNativePush) {
     try {
       const os = getMedianBridge()?.onesignal;
+      const info = await readMedianOneSignalInfo();
       const v5OptedIn = Boolean(os?.User?.pushSubscription?.optedIn);
-      const v5Perm = Boolean(os?.Notifications?.permission);
-      if (v5OptedIn || v5Perm) {
-        return {
-          supported: true,
-          permission: 'granted',
-          subscribed: v5OptedIn || v5Perm,
-          medianApp: true,
-          medianNativePush: true,
-        };
-      }
-      const info = await os?.info?.();
-      const subscribed = Boolean(info && (info.subscribed || info.optedIn));
+      const v5Perm = typeof os?.Notifications?.permission === 'boolean' ? os.Notifications.permission : false;
+      const subscribed = isInfoOptedIn(info) || v5OptedIn || v5Perm;
+
       return {
         supported: true,
         permission: subscribed ? 'granted' : 'default',
         subscribed,
         medianApp: true,
         medianNativePush: true,
+        oneSignalExternalId: info?.externalId || undefined,
       };
     } catch {
       return {
@@ -247,7 +418,30 @@ export async function syncExistingPushSubscription(): Promise<boolean> {
   }
 }
 
-export async function enablePushNotifications(): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function enablePushNotifications(
+  explicitUserId?: number | null
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  // Always handle Median native OneSignal push first so APK buttons never say "unsupported browser"
+  if (isMedianApp() && hasMedianOneSignal()) {
+    const ok = await requestMedianNativePushPermission(explicitUserId);
+    if (ok) {
+      return { ok: true };
+    }
+    return {
+      ok: false,
+      error:
+        'Android did not grant notification permission yet. Open phone App Settings → Nanogram → Notifications → Allow.',
+    };
+  }
+
+  if (isMedianApp() && !hasMedianOneSignal()) {
+    return {
+      ok: false,
+      error:
+        'This Median APK does not have OneSignal enabled yet. Enable the OneSignal plugin in Median.co, save, and rebuild the APK.',
+    };
+  }
+
   if (!isPushSupported()) {
     return { ok: false, error: 'Push notifications are not supported on this browser.' };
   }
@@ -300,6 +494,7 @@ export async function enablePushNotifications(): Promise<{ ok: true } | { ok: fa
       },
     });
 
+    notifyPushStatusChanged();
     return { ok: true };
   } catch (err) {
     return { ok: false, error: (err as Error).message || 'Failed to enable push notifications.' };
@@ -307,6 +502,22 @@ export async function enablePushNotifications(): Promise<{ ok: true } | { ok: fa
 }
 
 export async function disablePushNotifications(): Promise<void> {
+  if (isMedianApp() && hasMedianOneSignal()) {
+    const os = getMedianBridge()?.onesignal;
+    try {
+      if (typeof os?.User?.pushSubscription?.optOut === 'function') {
+        await os.User.pushSubscription.optOut();
+      }
+      if (typeof os?.logout === 'function') {
+        await os.logout();
+      }
+    } catch {
+      // ignore cleanup error
+    }
+    notifyPushStatusChanged();
+    return;
+  }
+
   if (!isPushSupported()) return;
   try {
     const registration = await navigator.serviceWorker.ready;
@@ -319,6 +530,7 @@ export async function disablePushNotifications(): Promise<void> {
       method: 'DELETE',
       body: endpoint ? { endpoint } : {},
     });
+    notifyPushStatusChanged();
   } catch {
     // ignore cleanup error
   }
@@ -413,4 +625,3 @@ export function updateAppBadge(count: number): void {
     // ignore unsupported Badging API errors
   }
 }
-

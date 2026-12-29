@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   EyeOff,
@@ -37,6 +37,11 @@ interface ChronicleActivitySheetProps {
   onOpenMessages?: (username: string) => void;
   onOpenViewerChronicle?: (userId: number) => void;
   onSyncViewCount?: (itemId: number, count: number) => void;
+  onSyncViewers?: (
+    itemId: number,
+    count: number,
+    avatars: Array<{ id: number; avatarUrl: string; displayName: string }>
+  ) => void;
 }
 
 export function ChronicleActivitySheet({
@@ -49,8 +54,15 @@ export function ChronicleActivitySheet({
   onOpenMessages,
   onOpenViewerChronicle,
   onSyncViewCount,
+  onSyncViewers,
 }: ChronicleActivitySheetProps) {
   const activeItem = items[activeIndex] ?? items[0];
+  const onSyncViewCountRef = useRef(onSyncViewCount);
+  const onSyncViewersRef = useRef(onSyncViewers);
+  useEffect(() => {
+    onSyncViewCountRef.current = onSyncViewCount;
+    onSyncViewersRef.current = onSyncViewers;
+  }, [onSyncViewCount, onSyncViewers]);
 
   const [viewers, setViewers] = useState<ChronicleViewerEntry[]>([]);
   const [viewsCount, setViewsCount] = useState<number>(activeItem?.viewsCount ?? 0);
@@ -73,26 +85,34 @@ export function ChronicleActivitySheet({
   const [hiddenUsers, setHiddenUsers] = useState<HiddenUserItem[]>([]);
   const [hiddenLoading, setHiddenLoading] = useState(false);
 
-  const loadViewers = useCallback(
-    async (chronicleId: number) => {
-      setLoading(true);
-      setError('');
-      setMenuViewerId(null);
-      try {
-        const res = await apiRequest<{ viewsCount: number; viewers: ChronicleViewerEntry[] }>(
-          `/api/chronicles/${chronicleId}/viewers`
-        );
-        setViewers(res.viewers || []);
-        setViewsCount(res.viewsCount ?? (res.viewers?.length || 0));
-        onSyncViewCount?.(chronicleId, res.viewsCount ?? (res.viewers?.length || 0));
-      } catch (err) {
-        setError((err as Error).message || 'Could not load viewers.');
-      } finally {
-        setLoading(false);
-      }
-    },
-    [onSyncViewCount]
-  );
+  const loadViewers = useCallback(async (chronicleId: number) => {
+    setLoading(true);
+    setError('');
+    setMenuViewerId(null);
+    try {
+      const res = await apiRequest<{ viewsCount: number; viewers: ChronicleViewerEntry[] }>(
+        `/api/chronicles/${chronicleId}/viewers`
+      );
+      const list = res.viewers || [];
+      const count = typeof res.viewsCount === 'number' ? res.viewsCount : list.length;
+      setViewers(list);
+      setViewsCount(count);
+      onSyncViewCountRef.current?.(chronicleId, count);
+      onSyncViewersRef.current?.(
+        chronicleId,
+        count,
+        list.slice(0, 3).map((v) => ({
+          id: v.id,
+          avatarUrl: v.avatarUrl || '',
+          displayName: v.displayName || v.username || 'Member',
+        }))
+      );
+    } catch (err) {
+      setError((err as Error).message || 'Could not load viewers.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (!activeItem) return;

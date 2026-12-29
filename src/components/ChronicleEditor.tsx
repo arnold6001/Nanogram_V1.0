@@ -159,11 +159,13 @@ export function ChronicleEditor({
   const [blur, setBlur] = useState(0);
   const [vignette, setVignette] = useState(0);
 
-  // Transform / Crop
+  // Transform / Crop & Duration
   const [rotation, setRotation] = useState(0);
   const [flipX, setFlipX] = useState(false);
   const [zoom, setZoom] = useState(1);
-  const [fitMode, setFitMode] = useState<'cover' | 'contain'>('cover');
+  const [fitMode, setFitMode] = useState<'cover' | 'contain'>('contain');
+  const [userPickedFit, setUserPickedFit] = useState(false);
+  const [durationSec, setDurationSec] = useState<number>(8);
 
   // Text overlays
   const [texts, setTexts] = useState<ChronicleTextOverlay[]>([]);
@@ -514,7 +516,6 @@ export function ChronicleEditor({
         rotation !== 0 ||
         flipX ||
         zoom !== 1 ||
-        fitMode === 'contain' ||
         vignette > 0 ||
         strokes.length > 0);
 
@@ -525,7 +526,9 @@ export function ChronicleEditor({
       rotation: isVideo ? rotation : 0,
       flipX: isVideo ? flipX : false,
       zoom: isVideo ? zoom : 1,
-      fitMode: isVideo ? fitMode : 'cover',
+      fitMode,
+      userPickedFit,
+      durationSec: isVideo ? undefined : durationSec,
       vignette: isVideo ? vignette : 0,
       texts,
       stickers,
@@ -1345,11 +1348,14 @@ export function ChronicleEditor({
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2 text-xs">
-                {(['cover', 'contain'] as const).map((m) => (
+                {(['contain', 'cover'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
-                    onClick={() => setFitMode(m)}
+                    onClick={() => {
+                      setFitMode(m);
+                      setUserPickedFit(true);
+                    }}
                     className={`py-2 rounded-xl border font-semibold ${
                       fitMode === m ? 'bg-white text-zinc-900 border-white' : 'border-white/20 text-white/75'
                     }`}
@@ -1365,6 +1371,27 @@ export function ChronicleEditor({
                 max={200}
                 onChange={(v) => setZoom(v / 100)}
               />
+              {!isVideo && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="text-[11px] font-semibold text-white/70">Display duration (up to 60s)</div>
+                  <div className="grid grid-cols-4 gap-1.5 text-xs">
+                    {[6, 15, 30, 60].map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setDurationSec(sec)}
+                        className={`py-1.5 rounded-lg border font-semibold font-mono-num ${
+                          durationSec === sec
+                            ? 'bg-white text-zinc-900 border-white'
+                            : 'border-white/20 text-white/75'
+                        }`}
+                      >
+                        {sec}s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

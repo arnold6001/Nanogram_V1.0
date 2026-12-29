@@ -9,6 +9,7 @@ import {
   initializeAuth,
   inMemoryPersistence,
   signInAnonymously,
+  signInWithCredential,
   signInWithPopup,
   type Auth,
   type UserCredential,
@@ -58,6 +59,8 @@ export const firebaseConfig = {
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID =
   appletFirebaseConfig.firestoreDatabaseId || '(default)';
+export const GOOGLE_OAUTH_CLIENT_ID =
+  (appletFirebaseConfig as { oAuthClientId?: string }).oAuthClientId || '';
 
 let app: FirebaseApp;
 let database: Database | null = null;
@@ -114,6 +117,32 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function getFirebaseAuth(): Auth {
   return auth;
+}
+
+export function isEmbeddedWebViewBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /median|gonative|;\s*wv\)/i.test(navigator.userAgent || '');
+}
+
+export function isMissingInitialStateError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : String(err || '');
+  const lower = msg.toLowerCase();
+  return (
+    code === 'auth/missing-initial-state' ||
+    code === 'auth/popup-blocked' ||
+    lower.includes('missing initial state') ||
+    lower.includes('sessionstorage')
+  );
+}
+
+export async function syncFirebaseGoogleCredential(googleIdToken: string): Promise<void> {
+  try {
+    const credential = GoogleAuthProvider.credential(googleIdToken);
+    await signInWithCredential(auth, credential);
+  } catch {
+    // Non-blocking: Nanogram backend session already verified the Google ID token directly
+  }
 }
 
 export function signInWithGooglePopup(): Promise<UserCredential> {

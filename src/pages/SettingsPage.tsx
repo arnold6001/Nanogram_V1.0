@@ -70,7 +70,6 @@ import {
   enablePushNotifications,
   fetchNotificationPrefs,
   getPushStatus,
-  requestMedianNativePushPermission,
   revokePushDevice,
   snoozeNotifications,
   syncExistingPushSubscription,
@@ -1144,17 +1143,20 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                       onClick={async () => {
                         setBusy(true);
                         clearFeedback();
-                        if (pushStatus.medianApp && pushStatus.medianNativePush) {
-                          const ok = await requestMedianNativePushPermission();
-                          if (ok) setNotice('Requested native Android notification permission.');
-                          else setError('Could not trigger native notification prompt.');
-                        } else if (pushStatus.subscribed) {
+                        if (pushStatus.subscribed) {
                           await disablePushNotifications();
                           setNotice('Push alerts turned off.');
                         } else {
                           const r = await enablePushNotifications();
-                          if (r.ok) setNotice('Push alerts enabled.');
-                          else setError(r.error);
+                          if (r.ok) {
+                            setNotice(
+                              pushStatus.medianNativePush
+                                ? 'Native Android alerts enabled.'
+                                : 'Push alerts enabled.'
+                            );
+                          } else {
+                            setError(r.error);
+                          }
                         }
                         setPushStatus(await getPushStatus());
                         fetchNotificationPrefs()

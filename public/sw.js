@@ -249,7 +249,7 @@ self.addEventListener('push', (event) => {
     silent: Boolean(payload.silent),
     requireInteraction: false,
     timestamp: payload.timestamp || Date.now(),
-    vibrate: payload.silent ? undefined : [140, 60, 140],
+    vibrate: payload.silent ? undefined : [180, 70, 180],
     actions,
     data: {
       url: payload.url || '/notifications',

@@ -2521,6 +2521,21 @@ router.post(
   }
 );
 
+function recordChronicleView(
+  db: ReturnType<typeof getDb>,
+  chronicleId: number,
+  ownerId: number,
+  viewerId: number,
+  now = Date.now()
+): void {
+  if (ownerId === viewerId) return;
+  db.prepare(`
+    INSERT INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(chronicle_id, viewer_id) DO UPDATE SET viewed_at = excluded.viewed_at
+  `).run(chronicleId, viewerId, now);
+}
+
 // POST /api/chronicles/:id/poll/vote — Vote or switch vote on an interactive Chronicle poll sticker
 router.post('/chronicles/:id/poll/vote', requireAuth, (req: AuthedRequest, res) => {
   const chronicleId = Number(req.params.id);
@@ -2550,11 +2565,13 @@ router.post('/chronicles/:id/poll/vote', requireAuth, (req: AuthedRequest, res) 
     return;
   }
 
+  const now = Date.now();
+  recordChronicleView(db, chronicleId, chronicle.user_id, req.user!.id, now);
   db.prepare(
     `INSERT INTO chronicle_poll_votes (chronicle_id, user_id, choice, created_at)
      VALUES (?, ?, ?, ?)
      ON CONFLICT(chronicle_id, user_id) DO UPDATE SET choice = excluded.choice, created_at = excluded.created_at`
-  ).run(chronicleId, req.user!.id, choice, Date.now());
+  ).run(chronicleId, req.user!.id, choice, now);
 
   res.json({ poll: getChroniclePoll(db, chronicleId, req.user!.id) });
 });
@@ -2589,11 +2606,13 @@ router.post('/chronicles/:id/react', requireAuth, (req: AuthedRequest, res) => {
   if (existing && existing.emoji === emoji) {
     db.prepare('DELETE FROM chronicle_reactions WHERE chronicle_id = ? AND user_id = ?').run(chronicleId, req.user!.id);
   } else {
+    const now = Date.now();
+    recordChronicleView(db, chronicleId, chronicle.user_id, req.user!.id, now);
     db.prepare(`
       INSERT INTO chronicle_reactions (chronicle_id, user_id, emoji, created_at)
       VALUES (?, ?, ?, ?)
       ON CONFLICT(chronicle_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at
-    `).run(chronicleId, req.user!.id, emoji, Date.now());
+    `).run(chronicleId, req.user!.id, emoji, now);
 
     createAndPushNotification({
       recipientId: chronicle.user_id,
@@ -2690,6 +2709,7 @@ router.post('/chronicles/:id/comments', requireAuth, (req: AuthedRequest, res) =
   }
 
   const now = Date.now();
+  recordChronicleView(db, chronicleId, chronicle.user_id, req.user!.id, now);
   const info = db.prepare(`
     INSERT INTO chronicle_comments (chronicle_id, user_id, body, created_at)
     VALUES (?, ?, ?, ?)
@@ -2844,13 +2864,7 @@ router.post('/chronicles/:id/view', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Chronicle not found.' });
     return;
   }
-  if (row.user_id !== req.user!.id) {
-    db.prepare(`
-      INSERT INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
-      VALUES (?, ?, ?)
-      ON CONFLICT(chronicle_id, viewer_id) DO UPDATE SET viewed_at = excluded.viewed_at
-    `).run(chronicleId, req.user!.id, Date.now());
-  }
+  recordChronicleView(db, chronicleId, row.user_id, req.user!.id);
   const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM chronicle_views WHERE chronicle_id = ?').get(chronicleId) as {
     cnt: number;
   };

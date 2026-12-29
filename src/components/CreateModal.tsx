@@ -596,7 +596,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                 } ${taggingMode ? 'cursor-crosshair' : ''} bg-black/10`}
               >
                 {isVideo ? (
-                  <video src={previewUrl} controls={!taggingMode} className="w-full h-full object-cover" />
+                  <video src={previewUrl} controls={!taggingMode} className="w-full h-full object-contain bg-black" />
                 ) : (
                   <img src={previewUrl} alt="Upload preview" className="w-full h-full object-cover" />
                 )}

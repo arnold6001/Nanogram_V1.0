@@ -676,12 +676,22 @@ router.post('/test', requireAuth, async (req: AuthedRequest, res) => {
   const now = Date.now();
   const userId = req.user!.id;
 
+  // Replace previous test alert rows so repeated tests never spam the inbox
+  db.prepare(`
+    DELETE FROM notifications
+    WHERE recipient_id = ? AND type = 'system' AND title = 'Push notifications active'
+  `).run(userId);
+
   const info = db
     .prepare(`
       INSERT INTO notifications (recipient_id, actor_id, type, title, body, target_url, created_at)
-      VALUES (?, ?, 'system', 'Push notifications active', 'You will receive alerts for messages, likes, comments, and Nantags.', '/notifications', ?)
+      VALUES (?, NULL, 'system', 'Push notifications active', 'You will receive alerts for messages, likes, comments, and Nantags.', '/notifications', ?)
     `)
-    .run(userId, userId, now);
+    .run(userId, now);
+
+  const reqOrigin = typeof req.headers.origin === 'string' && req.headers.origin.startsWith('https://')
+    ? req.headers.origin
+    : undefined;
 
   const result = await dispatchWebPush(userId, {
     notificationId: Number(info.lastInsertRowid),
@@ -689,7 +699,13 @@ router.post('/test', requireAuth, async (req: AuthedRequest, res) => {
     title: 'Nanogram',
     body: 'Push notifications are live on this device.',
     url: '/notifications',
+    baseUrl: reqOrigin,
   });
+
+  // Don't leave a misleading "Push notifications active" row if delivery failed
+  if (result.sent === 0 && (result.failed > 0 || Boolean(result.lastError))) {
+    db.prepare('DELETE FROM notifications WHERE id = ?').run(Number(info.lastInsertRowid));
+  }
 
   const subsCount = db
     .prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?')

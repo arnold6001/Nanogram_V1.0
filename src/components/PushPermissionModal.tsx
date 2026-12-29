@@ -19,8 +19,6 @@ import {
   getPushStatus,
   isIosNonStandalone,
   openMedianAppSettings,
-  requestMedianNativePushPermission,
-  syncMedianPushIdentity,
   triggerTestPushNotification,
   type PushClientStatus,
 } from '../lib/push';
@@ -131,20 +129,7 @@ export function PushPermissionModal({ userId }: PushPermissionModalProps) {
     setError('');
     setTestFeedback('');
 
-    if (status.medianApp && status.medianNativePush) {
-      syncMedianPushIdentity(userId);
-      const granted = await requestMedianNativePushPermission();
-      const updated = await refreshStatus();
-      if (granted || updated.subscribed) {
-        setSuccess(true);
-      } else {
-        setError('Permission was not granted. You can enable it anytime in your phone notification settings.');
-      }
-      setBusy(false);
-      return;
-    }
-
-    const result = await enablePushNotifications();
+    const result = await enablePushNotifications(userId);
     await refreshStatus();
     if (result.ok) {
       setSuccess(true);
@@ -274,7 +259,15 @@ export function PushPermissionModal({ userId }: PushPermissionModalProps) {
           {showSuccess ? (
             <>
               {testFeedback && (
-                <p className="text-xs text-center ng-muted bg-black/5 dark:bg-white/5 rounded-xl px-3 py-2">
+                <p
+                  className={`text-xs text-center rounded-xl px-3 py-2 break-words leading-relaxed ${
+                    /401|403|404|500|rejected|failed|not subscribed|no android|could not|looks like/i.test(
+                      testFeedback
+                    )
+                      ? 'border border-rose-500/35 bg-rose-500/12 text-rose-200'
+                      : 'ng-muted bg-black/5 dark:bg-white/5'
+                  }`}
+                >
                   {testFeedback}
                 </p>
               )}

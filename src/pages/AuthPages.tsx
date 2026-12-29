@@ -12,7 +12,15 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { formatGoogleAuthError, signInWithGooglePopup } from '../lib/firebase';
+import { GoogleIdentityButton } from '../components/GoogleIdentityButton';
+import {
+  formatGoogleAuthError,
+  GOOGLE_OAUTH_CLIENT_ID,
+  isEmbeddedWebViewBrowser,
+  isMissingInitialStateError,
+  signInWithGooglePopup,
+  syncFirebaseGoogleCredential,
+} from '../lib/firebase';
 import type { AuthUser } from '../types';
 import nightStreetImg from '../assets/images/insight_night_street_1797926374871.jpg';
 import tokyoCafeImg from '../assets/images/feed_tokyo_cafe_1797926375871.jpg';
@@ -103,6 +111,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
+  const [showGisFallback, setShowGisFallback] = useState(false);
 
   const passwordStrength = useMemo(() => getPasswordStrength(password), [password]);
   const passwordsMismatch = mode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
@@ -169,29 +178,55 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     }
   };
 
+  const completeGoogleTokenLogin = async (idToken: string, syncFirebaseCredential = false) => {
+    setError('');
+    setGoogleBusy(true);
+    try {
+      const res = await apiRequest<{ token: string; user: AuthUser; isNewUser?: boolean }>(
+        '/api/auth/google',
+        {
+          method: 'POST',
+          body: { idToken },
+        }
+      );
+      if (syncFirebaseCredential) {
+        void syncFirebaseGoogleCredential(idToken);
+      }
+      signIn(res.token, res.user);
+      onNavigate(res.isNewUser ? `/profile/${encodeURIComponent(res.user.username)}` : '/');
+    } catch (err) {
+      setError(formatGoogleAuthError(err));
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
   const handleGoogleAuth = () => {
     if (busy || googleBusy) return;
     setError('');
     setStatusMessage('');
+    if (isEmbeddedWebViewBrowser()) {
+      setError(
+        'Google blocks OAuth popups inside embedded Android WebView apps (like Median). Sign in with your email, username, or phone below — or open Nanogram in Chrome.'
+      );
+      return;
+    }
     setGoogleBusy(true);
     // Start popup synchronously inside the click gesture so browsers allow it
     signInWithGooglePopup()
       .then(async (cred) => {
         const idToken = await cred.user.getIdToken();
-        const res = await apiRequest<{ token: string; user: AuthUser; isNewUser?: boolean }>(
-          '/api/auth/google',
-          {
-            method: 'POST',
-            body: { idToken },
-          }
-        );
-        signIn(res.token, res.user);
-        onNavigate(res.isNewUser ? `/profile/${encodeURIComponent(res.user.username)}` : '/');
+        await completeGoogleTokenLogin(idToken, false);
       })
       .catch((err) => {
-        setError(formatGoogleAuthError(err));
-      })
-      .finally(() => {
+        if (isMissingInitialStateError(err) && GOOGLE_OAUTH_CLIENT_ID) {
+          setShowGisFallback(true);
+          setError(
+            'Your browser blocked cross-site popup storage. Use the direct Google button below (no popup storage needed) or sign in with email, username, or phone.'
+          );
+        } else {
+          setError(formatGoogleAuthError(err));
+        }
         setGoogleBusy(false);
       });
   };
@@ -485,6 +520,19 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                           : 'Continue with Google'}
                     </span>
                   </button>
+                  {showGisFallback && GOOGLE_OAUTH_CLIENT_ID && (
+                    <div className="rounded-xl border border-white/15 bg-white/5 p-2.5 space-y-2">
+                      <p className="text-[11px] text-center text-white/75">
+                        Direct Google Sign-In (works in partitioned mobile browsers)
+                      </p>
+                      <GoogleIdentityButton
+                        text={mode === 'register' ? 'signup_with' : 'continue_with'}
+                        disabled={busy || googleBusy}
+                        onCredential={(cred) => void completeGoogleTokenLogin(cred, true)}
+                        onError={(msg) => setError(msg)}
+                      />
+                    </div>
+                  )}
                   <div className="flex items-center gap-3">
                     <div className="h-px flex-1 bg-white/15" />
                     <span className="text-[11px] font-medium tracking-wider text-white/55">

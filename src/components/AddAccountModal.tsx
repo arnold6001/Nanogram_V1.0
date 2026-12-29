@@ -2,7 +2,15 @@ import { useState, type FormEvent } from 'react';
 import { Eye, EyeOff, Loader2, UserPlus, LogIn, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import { formatGoogleAuthError, signInWithGooglePopup } from '../lib/firebase';
+import { GoogleIdentityButton } from './GoogleIdentityButton';
+import {
+  formatGoogleAuthError,
+  GOOGLE_OAUTH_CLIENT_ID,
+  isEmbeddedWebViewBrowser,
+  isMissingInitialStateError,
+  signInWithGooglePopup,
+  syncFirebaseGoogleCredential,
+} from '../lib/firebase';
 import type { AuthUser, LinkedAccountItem } from '../types';
 
 interface AddAccountModalProps {
@@ -30,6 +38,7 @@ export function AddAccountModal({ open, onClose, onSuccess }: AddAccountModalPro
   const [password, setPassword] = useState('');
 
   const [googleLoading, setGoogleLoading] = useState(false);
+  const [showGisFallback, setShowGisFallback] = useState(false);
 
   if (!open) return null;
 
@@ -40,32 +49,58 @@ export function AddAccountModal({ open, onClose, onSuccess }: AddAccountModalPro
     onClose();
   };
 
+  const completeGoogleLink = async (idToken: string, syncFirebaseCredential = false) => {
+    setError('');
+    setGoogleLoading(true);
+    try {
+      const res = await apiRequest<{
+        switched: boolean;
+        token?: string;
+        user?: AuthUser;
+        accounts: LinkedAccountItem[];
+      }>('/api/auth/linked-accounts/google', {
+        method: 'POST',
+        body: { idToken, switchNow: true },
+      });
+      if (syncFirebaseCredential) {
+        void syncFirebaseGoogleCredential(idToken);
+      }
+      if (res.switched && res.token && res.user) {
+        signIn(res.token, res.user);
+      }
+      onSuccess(res);
+      resetAndClose();
+    } catch (err) {
+      setError(formatGoogleAuthError(err));
+    } finally {
+      setGoogleLoading(false);
+    }
+  };
+
   const handleGoogleLink = () => {
     if (loading || googleLoading) return;
     setError('');
+    if (isEmbeddedWebViewBrowser()) {
+      setError(
+        'Google blocks OAuth popups inside embedded Android WebView apps (like Median). Link your profile with email/username below or open Nanogram in Chrome.'
+      );
+      return;
+    }
     setGoogleLoading(true);
     signInWithGooglePopup()
       .then(async (cred) => {
         const idToken = await cred.user.getIdToken();
-        const res = await apiRequest<{
-          switched: boolean;
-          token?: string;
-          user?: AuthUser;
-          accounts: LinkedAccountItem[];
-        }>('/api/auth/linked-accounts/google', {
-          method: 'POST',
-          body: { idToken, switchNow: true },
-        });
-        if (res.switched && res.token && res.user) {
-          signIn(res.token, res.user);
-        }
-        onSuccess(res);
-        resetAndClose();
+        await completeGoogleLink(idToken, false);
       })
       .catch((err) => {
-        setError(formatGoogleAuthError(err));
-      })
-      .finally(() => {
+        if (isMissingInitialStateError(err) && GOOGLE_OAUTH_CLIENT_ID) {
+          setShowGisFallback(true);
+          setError(
+            'Your browser blocked cross-site popup storage. Use the direct Google button below or sign in with email/username.'
+          );
+        } else {
+          setError(formatGoogleAuthError(err));
+        }
         setGoogleLoading(false);
       });
   };
@@ -222,6 +257,15 @@ export function AddAccountModal({ open, onClose, onSuccess }: AddAccountModalPro
           )}
           <span>{googleLoading ? 'Connecting to Google...' : 'Continue with Google'}</span>
         </button>
+
+        {showGisFallback && GOOGLE_OAUTH_CLIENT_ID && (
+          <GoogleIdentityButton
+            text="continue_with"
+            disabled={loading || googleLoading}
+            onCredential={(cred) => void completeGoogleLink(cred, true)}
+            onError={(msg) => setError(msg)}
+          />
+        )}
 
         <div className="flex items-center gap-3">
           <div className="h-px flex-1 bg-current opacity-15" />

@@ -303,6 +303,25 @@ function initializeSchema(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_chronicle_views_chronicle ON chronicle_views(chronicle_id, viewed_at DESC);
 
+    INSERT OR IGNORE INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
+    SELECT cr.chronicle_id, cr.user_id, cr.created_at
+    FROM chronicle_reactions cr
+    JOIN chronicles c ON c.id = cr.chronicle_id
+    WHERE cr.user_id != c.user_id;
+
+    INSERT OR IGNORE INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
+    SELECT cc.chronicle_id, cc.user_id, MIN(cc.created_at)
+    FROM chronicle_comments cc
+    JOIN chronicles c ON c.id = cc.chronicle_id
+    WHERE cc.user_id != c.user_id
+    GROUP BY cc.chronicle_id, cc.user_id;
+
+    INSERT OR IGNORE INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
+    SELECT cpv.chronicle_id, cpv.user_id, cpv.created_at
+    FROM chronicle_poll_votes cpv
+    JOIN chronicles c ON c.id = cpv.chronicle_id
+    WHERE cpv.user_id != c.user_id;
+
     CREATE TABLE IF NOT EXISTS chronicle_hidden_users (
       owner_id INTEGER NOT NULL,
       hidden_user_id INTEGER NOT NULL,

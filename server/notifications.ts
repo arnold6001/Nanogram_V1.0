@@ -84,6 +84,26 @@ export function getVapidStatus(): { ready: boolean; source: 'env' | 'auto' } {
   return { ready: true, source: hasEnvKeys ? 'env' : 'auto' };
 }
 
+const DEFAULT_PUBLIC_ORIGIN = 'https://ais-pre-x23m4o4ve6o3q6xbfwmamn-936765075917.europe-west2.run.app';
+const DEFAULT_ONESIGNAL_APP_ID = 'd0e6e090-5122-4ed3-a4e1-e897273d0b32';
+
+function readOneSignalConfig(): { appId: string; apiKey: string; configured: boolean } {
+  const appId = (process.env.ONESIGNAL_APP_ID || DEFAULT_ONESIGNAL_APP_ID)
+    .trim()
+    .replace(/^['"]|['"]$/g, '');
+  const apiKey = (process.env.ONESIGNAL_REST_API_KEY || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/^(?:key|basic|bearer)\s+/i, '')
+    .trim();
+  return { appId, apiKey, configured: Boolean(appId && apiKey) };
+}
+
+export function getOneSignalStatus(): { configured: boolean; hasAppId: boolean; hasRestKey: boolean } {
+  const cfg = readOneSignalConfig();
+  return { configured: cfg.configured, hasAppId: Boolean(cfg.appId), hasRestKey: Boolean(cfg.apiKey) };
+}
+
 export async function dispatchWebPush(
   recipientId: number,
   payload: {
@@ -94,6 +114,7 @@ export async function dispatchWebPush(
     body: string;
     url: string;
     silent?: boolean;
+    baseUrl?: string;
   }
 ): Promise<{ sent: number; failed: number; lastError?: string }> {
   ensureVapidConfigured();
@@ -158,14 +179,18 @@ export async function dispatchWebPush(
     .prepare('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?')
     .all(recipientId) as Array<{ id: number; endpoint: string; p256dh: string; auth: string }>;
 
-  const oneSignalAppId = (
-    process.env.ONESIGNAL_APP_ID || 'd0e6e090-5122-4ed3-a4e1-e897273d0b32'
-  ).trim();
-  const oneSignalApiKey = (process.env.ONESIGNAL_REST_API_KEY || '').trim();
-  const hasOneSignal = Boolean(oneSignalAppId && oneSignalApiKey);
+  const osConfig = readOneSignalConfig();
+  const oneSignalAppId = osConfig.appId;
+  const rawOneSignalApiKey = osConfig.apiKey;
+  const hasOneSignal = osConfig.configured;
 
   if (subs.length === 0 && !hasOneSignal) {
-    return { sent: 0, failed: 0, lastError: 'No active push subscription found for this account.' };
+    return {
+      sent: 0,
+      failed: 0,
+      lastError:
+        'ONESIGNAL_REST_API_KEY is not active on this server yet. Save a fresh App API Key in AI Studio Secrets, tap Apply changes, and republish.',
+    };
   }
 
   let actorAvatar = '/pwa-192x192.png';
@@ -290,59 +315,132 @@ export async function dispatchWebPush(
 
   // Optional native Android/iOS push via OneSignal (for Median.co APKs configured with OneSignal)
   if (hasOneSignal) {
-    try {
-      const baseUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
-      const safePath = payload.url && payload.url.startsWith('/') ? payload.url : '/notifications';
-      const launchUrl = baseUrl.startsWith('https://') ? `${baseUrl}${safePath}` : undefined;
-      const largeIcon = actorAvatar.startsWith('https://')
-        ? actorAvatar
-        : baseUrl.startsWith('https://') && actorAvatar.startsWith('/')
-          ? `${baseUrl}${actorAvatar}`
-          : undefined;
+    const looksLikeUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+      rawOneSignalApiKey
+    );
+    const looksLikeFirebaseKey = rawOneSignalApiKey.startsWith('AIza');
+    const looksLikePublicKey = rawOneSignalApiKey.includes('BEGIN PUBLIC KEY');
 
-      const authHeader = oneSignalApiKey.startsWith('os_v2_')
-        ? `Key ${oneSignalApiKey}`
-        : `Basic ${oneSignalApiKey}`;
+    if (looksLikeUuid) {
+      failed += 1;
+      lastError =
+        'ONESIGNAL_REST_API_KEY looks like an App ID, not an API key. Open OneSignal → Settings → API keys and IDs → Add Key, save it in AI Studio Secrets, tap Apply changes, and republish.';
+    } else if (looksLikePublicKey) {
+      failed += 1;
+      lastError =
+        'ONESIGNAL_REST_API_KEY contains the Identity Verification Public Key instead of an App API Key. In OneSignal → API keys and IDs, tap "+ Add key" under API Keys (starts with os_v2_), save it as ONESIGNAL_REST_API_KEY, and also turn Token Identity Verification OFF.';
+    } else if (looksLikeFirebaseKey) {
+      failed += 1;
+      lastError =
+        'ONESIGNAL_REST_API_KEY looks like a Firebase Web key. Copy an App API Key from OneSignal → Settings → API keys and IDs → Add Key, save it in AI Studio Secrets, tap Apply changes, and republish.';
+    } else {
+      try {
+        const rawBaseUrl = (payload.baseUrl || process.env.APP_URL || DEFAULT_PUBLIC_ORIGIN)
+          .trim()
+          .replace(/\/+$/, '');
+        const baseUrl = rawBaseUrl.startsWith('https://') ? rawBaseUrl : DEFAULT_PUBLIC_ORIGIN;
+        const safePath = payload.url && payload.url.startsWith('/') ? payload.url : '/notifications';
+        const launchUrl = `${baseUrl}${safePath}`;
+        const largeIcon = actorAvatar.startsWith('https://')
+          ? actorAvatar
+          : actorAvatar.startsWith('/')
+            ? `${baseUrl}${actorAvatar}`
+            : undefined;
+        const groupSummary = isDm
+          ? '$[notif_count] new messages'
+          : '$[notif_count] new notifications';
 
-      const osRes = await fetch('https://api.onesignal.com/notifications', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: authHeader,
-        },
-        body: JSON.stringify({
+        const oneSignalChannelId = (process.env.ONESIGNAL_ANDROID_CHANNEL_ID || '')
+          .trim()
+          .replace(/^['"]|['"]$/g, '');
+
+        const osBody = JSON.stringify({
           app_id: oneSignalAppId,
           target_channel: 'push',
           include_aliases: { external_id: [String(recipientId)] },
           headings: { en: displayTitle },
           contents: { en: displayBody },
+          ...(isGroupMessage ? { subtitle: { en: 'Group chat' } } : {}),
           priority: 10,
-          ...(launchUrl ? { data: { targetUrl: launchUrl, url: launchUrl } } : {}),
-          ...(largeIcon ? { large_icon: largeIcon } : {}),
+          ttl: 86400,
+          android_visibility: 1,
+          android_accent_color: 'FF4F6EF7',
+          ...(payload.silent ? {} : { android_sound: 'default' }),
+          ...(oneSignalChannelId ? { android_channel_id: oneSignalChannelId } : {}),
+          huawei_msg_type: 'notification',
           android_group: groupTag,
-        }),
-      });
-      if (osRes.ok) {
-        const osJson = (await osRes.json().catch(() => null)) as {
-          id?: string;
-          errors?: unknown;
-        } | null;
-        if (osJson && osJson.id) {
-          sent += 1;
-        } else if (osJson?.errors) {
-          failed += 1;
-          lastError = `OneSignal: ${JSON.stringify(osJson.errors).slice(0, 140)}`;
-        } else {
-          sent += 1;
+          android_group_message: { en: groupSummary },
+          thread_id: groupTag,
+          ios_interruption_level: payload.silent ? 'passive' : 'active',
+          mutable_content: true,
+          ...(largeIcon ? { large_icon: largeIcon } : {}),
+          data: {
+            targetUrl: launchUrl,
+            url: launchUrl,
+            type: payload.type,
+            ...(payload.notificationId ? { notificationId: payload.notificationId } : {}),
+          },
+        });
+
+        const primaryScheme = rawOneSignalApiKey.startsWith('os_v2_') ? 'Key' : 'Basic';
+        const alternateScheme = primaryScheme === 'Key' ? 'Basic' : 'Key';
+
+        let osRes = await fetch('https://api.onesignal.com/notifications', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `${primaryScheme} ${rawOneSignalApiKey}`,
+          },
+          body: osBody,
+        });
+
+        if (osRes.status === 401) {
+          osRes = await fetch('https://api.onesignal.com/notifications', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `${alternateScheme} ${rawOneSignalApiKey}`,
+            },
+            body: osBody,
+          });
         }
-      } else {
-        const errText = await osRes.text().catch(() => '');
+
+        if (osRes.ok) {
+          const osJson = (await osRes.json().catch(() => null)) as {
+            id?: string;
+            recipients?: number;
+            errors?: unknown;
+          } | null;
+          if (osJson && osJson.id) {
+            if (typeof osJson.recipients === 'number' && osJson.recipients === 0) {
+              failed += 1;
+              lastError =
+                'OneSignal key worked, but no Android device is subscribed to this account yet. In Median.co enable OneSignal, rebuild & open the APK, and allow notifications.';
+            } else {
+              sent += 1;
+            }
+          } else if (osJson?.errors) {
+            const errStr = JSON.stringify(osJson.errors).slice(0, 140);
+            failed += 1;
+            lastError = errStr.toLowerCase().includes('not subscribed')
+              ? 'OneSignal key worked, but this account has no subscribed Android device yet. Open the rebuilt Median APK and allow notifications.'
+              : `OneSignal: ${errStr}`;
+          } else {
+            sent += 1;
+          }
+        } else if (osRes.status === 401) {
+          failed += 1;
+          lastError =
+            'OneSignal rejected ONESIGNAL_REST_API_KEY (401). Create a fresh App API Key in OneSignal → Settings → API keys and IDs → Add Key, update the secret in AI Studio, tap Apply changes, and republish.';
+        } else {
+          const errText = await osRes.text().catch(() => '');
+          failed += 1;
+          lastError = `OneSignal returned ${osRes.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+        }
+      } catch (err) {
         failed += 1;
-        lastError = `OneSignal returned ${osRes.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+        lastError = (err as Error).message || 'OneSignal push failed.';
       }
-    } catch (err) {
-      failed += 1;
-      lastError = (err as Error).message || 'OneSignal push failed.';
     }
   }
 

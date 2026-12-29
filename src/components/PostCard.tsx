@@ -531,7 +531,11 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
 
       {/* Media with FrameStack carousel & double-tap heart animation */}
       <div
-        className="w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none"
+        className={
+          activeSlide.kind === 'video'
+            ? 'w-full bg-black overflow-hidden relative select-none flex items-center justify-center'
+            : 'w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none'
+        }
         onClick={handleMediaDoubleTap}
       >
         <MediaFrame
@@ -539,6 +543,11 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
           src={activeSlide.url}
           kind={activeSlide.kind}
           alt={post.caption || post.author.displayName}
+          className={
+            activeSlide.kind === 'video'
+              ? 'w-full h-auto max-h-[75vh] object-contain block'
+              : 'w-full h-full object-cover'
+          }
         />
         {slides.length > 1 && (
           <>

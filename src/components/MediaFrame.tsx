@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type Ref, type SyntheticEvent } from 'react';
 import { Film, ImageIcon } from 'lucide-react';
 import { isSafeUrl } from '../lib/format';
 
@@ -11,6 +11,10 @@ interface MediaFrameProps {
   muted?: boolean;
   loop?: boolean;
   controls?: boolean;
+  videoRef?: Ref<HTMLVideoElement>;
+  onLoadedMetadata?: (e: SyntheticEvent<HTMLVideoElement>) => void;
+  onTimeUpdate?: (e: SyntheticEvent<HTMLVideoElement>) => void;
+  onEnded?: () => void;
 }
 
 export function MediaFrame({
@@ -22,6 +26,10 @@ export function MediaFrame({
   muted = true,
   loop = true,
   controls = true,
+  videoRef,
+  onLoadedMetadata,
+  onTimeUpdate,
+  onEnded,
 }: MediaFrameProps) {
   const [failed, setFailed] = useState(false);
 
@@ -43,6 +51,7 @@ export function MediaFrame({
   if (kind === 'video') {
     return (
       <video
+        ref={videoRef}
         src={src}
         className={className}
         autoPlay={autoPlay}
@@ -50,6 +59,9 @@ export function MediaFrame({
         loop={loop}
         controls={controls}
         playsInline
+        onLoadedMetadata={onLoadedMetadata}
+        onTimeUpdate={onTimeUpdate}
+        onEnded={onEnded}
         onError={() => setFailed(true)}
       />
     );

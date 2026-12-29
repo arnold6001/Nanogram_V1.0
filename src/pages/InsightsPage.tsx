@@ -362,18 +362,20 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
       {visibleInsights.map((item) => (
         <section
           key={item.id}
-          className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-zinc-950 border-0 lg:border ng-border"
+          className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-black border-0 lg:border ng-border"
         >
-          <MediaFrame
-            src={item.mediaUrl}
-            kind={item.mediaKind}
-            alt={item.caption || item.author.displayName}
-            className="w-full h-full object-cover"
-            autoPlay
-            muted={soundEnabledId !== item.id}
-            loop
-            controls={item.mediaKind === 'video'}
-          />
+          <div className={item.mediaKind === 'video' ? 'w-full h-full pt-12 pb-20 flex items-center justify-center bg-black' : 'w-full h-full bg-black'}>
+            <MediaFrame
+              src={item.mediaUrl}
+              kind={item.mediaKind}
+              alt={item.caption || item.author.displayName}
+              className="w-full h-full object-contain bg-black"
+              autoPlay
+              muted={soundEnabledId !== item.id}
+              loop
+              controls={item.mediaKind === 'video'}
+            />
+          </div>
 
           {item.mediaKind === 'video' && (
             <button
@@ -388,8 +390,8 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           )}
 
           {/* Bottom Scrim + Author / Caption */}
-          <div className="absolute inset-x-0 bottom-0 p-5 pr-20 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white space-y-2.5">
-            <div className="flex items-center gap-2.5">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 p-5 pr-20 bg-gradient-to-t from-black/85 via-black/45 to-transparent text-white space-y-2.5">
+            <div className="flex items-center gap-2.5 pointer-events-auto">
               <button
                 type="button"
                 onClick={() => onNavigate(`/profile/${item.author.username}`)}

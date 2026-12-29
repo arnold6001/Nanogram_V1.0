@@ -7,9 +7,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Gem,
   MapPin,
+  Maximize2,
   MessageCircle,
+  Minimize2,
   MoreVertical,
   Music,
   Pause,
@@ -56,7 +59,8 @@ interface ChronicleViewerProps {
   isHighlightViewer?: boolean;
 }
 
-const SLIDE_DURATION_MS = 6000;
+const SLIDE_DURATION_MS = 8000;
+const MAX_CHRONICLE_DURATION_MS = 60000;
 const REACTION_EMOJIS = ['❤️', '🔥', '😂', '😮', '👏', '😢'] as const;
 
 function getFontFamily(style: ChronicleTextOverlay['fontStyle']): string {
@@ -124,13 +128,29 @@ export function ChronicleViewer({
   const [quickSentNotice, setQuickSentNotice] = useState('');
   const [burst, setBurst] = useState<{ key: number; emoji: string } | null>(null);
 
+  const [liveViewerStats, setLiveViewerStats] = useState<
+    Record<
+      number,
+      { count: number; avatars: Array<{ id: number; avatarUrl: string; displayName: string }> }
+    >
+  >({});
+
+  const [videoDurationMs, setVideoDurationMs] = useState<number | null>(null);
+  const [fitOverride, setFitOverride] = useState<'contain' | 'cover' | null>(null);
+
   const elapsedRef = useRef(0);
   const lastTickRef = useRef(Date.now());
   const commentsScrollRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const recordedViewsRef = useRef<Set<number>>(new Set());
+  const onUpdateItemRef = useRef(onUpdateItem);
   const touchStartYRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
+
+  useEffect(() => {
+    onUpdateItemRef.current = onUpdateItem;
+  }, [onUpdateItem]);
 
   const currentGroup = groups[groupIndex];
   const currentItem = currentGroup?.items[itemIndex];
@@ -190,6 +210,8 @@ export function ChronicleViewer({
     elapsedRef.current = 0;
     lastTickRef.current = Date.now();
     setProgress(0);
+    setVideoDurationMs(null);
+    setFitOverride(null);
     setComments([]);
     setCommentText('');
     setFeedbackError('');
@@ -207,10 +229,38 @@ export function ChronicleViewer({
       method: 'POST',
     })
       .then(() => {
-        onUpdateItem?.(currentGroup.user.id, currentItem.id, { hasViewed: true });
+        onUpdateItemRef.current?.(currentGroup.user.id, currentItem.id, { hasViewed: true });
       })
       .catch(() => {});
-  }, [currentItem?.id, currentGroup?.user.id, isOwner, isHighlightViewer, onUpdateItem]);
+  }, [currentItem?.id, currentGroup?.user.id, isOwner, isHighlightViewer]);
+
+  // Refresh live viewer count & avatars automatically when the owner views their Chronicle
+  useEffect(() => {
+    if (!currentItem || !currentGroup || !isOwner) return;
+    let cancelled = false;
+    const targetId = currentItem.id;
+    const ownerUserId = currentGroup.user.id;
+    apiRequest<{
+      viewsCount: number;
+      viewers: Array<{ id: number; avatarUrl: string; displayName: string; username: string }>;
+    }>(`/api/chronicles/${targetId}/viewers`)
+      .then((res) => {
+        if (cancelled) return;
+        const list = res.viewers || [];
+        const count = typeof res.viewsCount === 'number' ? res.viewsCount : list.length;
+        const avatars = list.slice(0, 3).map((v) => ({
+          id: v.id,
+          avatarUrl: v.avatarUrl || '',
+          displayName: v.displayName || v.username || 'Member',
+        }));
+        setLiveViewerStats((prev) => ({ ...prev, [targetId]: { count, avatars } }));
+        onUpdateItemRef.current?.(ownerUserId, targetId, { viewsCount: count, viewerAvatars: avatars });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentItem?.id, currentGroup?.user.id, isOwner]);
 
   // Load people list when Send or Mention sheet is open
   useEffect(() => {
@@ -249,34 +299,73 @@ export function ChronicleViewer({
     };
   }, [currentItem?.id, currentItem?.audioUrl]);
 
-  // Sync play/pause state to active audio track
+  // Sync play/pause state to active audio and video elements
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio) return;
-    if (isPaused) {
-      audio.pause();
-    } else {
-      void audio.play().catch(() => {});
+    if (audio) {
+      if (isPaused) audio.pause();
+      else void audio.play().catch(() => {});
     }
-  }, [isPaused]);
+    const video = videoRef.current;
+    if (video) {
+      if (isPaused) video.pause();
+      else void video.play().catch(() => {});
+    }
+  }, [isPaused, currentItem?.id]);
+
+  // Compute slide playback duration (supports videos & timed photo Chronicles up to 60 seconds)
+  const metaForTiming = currentItem?.editorMeta;
+  const trimStartSec =
+    currentItem?.mediaKind === 'video' && typeof metaForTiming?.trimStartSec === 'number'
+      ? Math.max(0, metaForTiming.trimStartSec)
+      : 0;
+  const trimEndSec =
+    currentItem?.mediaKind === 'video' &&
+    typeof metaForTiming?.trimEndSec === 'number' &&
+    metaForTiming.trimEndSec > trimStartSec
+      ? metaForTiming.trimEndSec
+      : null;
+
+  const targetDurationMs = (() => {
+    if (trimEndSec !== null) {
+      return Math.min(MAX_CHRONICLE_DURATION_MS, Math.max(2000, (trimEndSec - trimStartSec) * 1000));
+    }
+    if (currentItem?.mediaKind === 'video' && videoDurationMs) {
+      return Math.min(MAX_CHRONICLE_DURATION_MS, Math.max(2000, videoDurationMs));
+    }
+    if (typeof metaForTiming?.durationSec === 'number' && metaForTiming.durationSec > 0) {
+      return Math.min(MAX_CHRONICLE_DURATION_MS, Math.max(3000, metaForTiming.durationSec * 1000));
+    }
+    if (currentItem?.mediaKind === 'video') {
+      return MAX_CHRONICLE_DURATION_MS;
+    }
+    return currentItem?.audioUrl ? 15000 : SLIDE_DURATION_MS;
+  })();
 
   // Progress timer that pauses cleanly while typing, viewing comments, or manually paused
   useEffect(() => {
     if (isPaused) return;
-    const meta = currentItem?.editorMeta;
-    const trimmedMs =
-      currentItem?.mediaKind === 'video' &&
-      typeof meta?.trimStartSec === 'number' &&
-      typeof meta?.trimEndSec === 'number' &&
-      meta.trimEndSec > meta.trimStartSec
-        ? Math.min(60000, Math.max(2000, (meta.trimEndSec - meta.trimStartSec) * 1000))
-        : SLIDE_DURATION_MS;
     lastTickRef.current = Date.now();
     const timer = window.setInterval(() => {
+      const video = currentItem?.mediaKind === 'video' ? videoRef.current : null;
+      if (video && Number.isFinite(video.duration) && video.duration > 0) {
+        const effectiveStart = trimStartSec;
+        const effectiveElapsedMs = Math.max(0, (video.currentTime - effectiveStart) * 1000);
+        elapsedRef.current = effectiveElapsedMs;
+        lastTickRef.current = Date.now();
+        const pct = Math.min(100, (effectiveElapsedMs / targetDurationMs) * 100);
+        setProgress(pct);
+        if (pct >= 100 || (trimEndSec !== null && video.currentTime >= trimEndSec)) {
+          window.clearInterval(timer);
+          goNext();
+        }
+        return;
+      }
+
       const now = Date.now();
       elapsedRef.current += now - lastTickRef.current;
       lastTickRef.current = now;
-      const pct = Math.min(100, (elapsedRef.current / trimmedMs) * 100);
+      const pct = Math.min(100, (elapsedRef.current / targetDurationMs) * 100);
       setProgress(pct);
       if (pct >= 100) {
         window.clearInterval(timer);
@@ -285,7 +374,7 @@ export function ChronicleViewer({
     }, 60);
 
     return () => window.clearInterval(timer);
-  }, [groupIndex, itemIndex, isPaused, goNext, currentItem]);
+  }, [groupIndex, itemIndex, isPaused, goNext, currentItem?.id, currentItem?.mediaKind, targetDurationMs, trimStartSec, trimEndSec]);
 
   // Keyboard shortcuts (ignore arrow keys while typing)
   useEffect(() => {
@@ -585,13 +674,17 @@ export function ChronicleViewer({
   const shareText = currentItem.caption
     ? `Check out my Chronicle on Nanogram: "${currentItem.caption}"`
     : `Check out @${currentGroup.user.username}'s Chronicle on Nanogram!`;
-  const ownerViewerAvatars = currentItem.viewerAvatars ?? [];
-  const ownerViewsCount = currentItem.viewsCount ?? 0;
+  const liveStats = currentItem ? liveViewerStats[currentItem.id] : undefined;
+  const ownerViewerAvatars = liveStats?.avatars ?? currentItem.viewerAvatars ?? [];
+  const ownerViewsCount = liveStats?.count ?? currentItem.viewsCount ?? 0;
 
   const breakdown = currentItem.reactionBreakdown ?? [];
   const commentsCount = currentItem.commentsCount ?? 0;
   const meta = currentItem.editorMeta ?? null;
   const applyLiveVisuals = Boolean(meta && !meta.bakedImage);
+  const defaultFitMode: 'contain' | 'cover' =
+    meta?.userPickedFit && meta?.fitMode === 'cover' ? 'cover' : 'contain';
+  const activeFitMode = fitOverride ?? defaultFitMode;
   const poll = currentItem.poll ?? null;
   const totalVotes = poll ? poll.votesA + poll.votesB : 0;
   const pctA = poll && totalVotes > 0 ? Math.round((poll.votesA / totalVotes) * 100) : 0;
@@ -694,6 +787,20 @@ export function ChronicleViewer({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {isOwner && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActivityOpen(true);
+                  }}
+                  aria-label={`${ownerViewsCount} ${ownerViewsCount === 1 ? 'viewer' : 'viewers'}`}
+                  className="h-9 px-2.5 rounded-full bg-white/15 text-white text-xs font-semibold font-mono-num flex items-center gap-1.5 hover:bg-white/25 shrink-0"
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>{ownerViewsCount}</span>
+                </button>
+              )}
               {currentItem.audience === 'close_friends' && (
                 <span className="px-2 py-1 rounded-full bg-emerald-500/90 text-white text-[10px] font-bold flex items-center gap-1">
                   <Star className="w-3 h-3 fill-white" />
@@ -717,6 +824,22 @@ export function ChronicleViewer({
                   {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setFitOverride(activeFitMode === 'contain' ? 'cover' : 'contain');
+                }}
+                aria-label={activeFitMode === 'contain' ? 'Fill screen' : 'Fit whole media'}
+                title={activeFitMode === 'contain' ? 'Fill screen' : 'Fit whole media'}
+                className="w-9 h-9 rounded-full bg-white/15 text-white flex items-center justify-center hover:bg-white/25 shrink-0"
+              >
+                {activeFitMode === 'contain' ? (
+                  <Maximize2 className="w-4 h-4" />
+                ) : (
+                  <Minimize2 className="w-4 h-4" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={(e) => {
@@ -745,7 +868,7 @@ export function ChronicleViewer({
 
         {/* Media Surface + Overlays */}
         <div
-          className="flex-1 w-full h-full relative overflow-hidden"
+          className="flex-1 w-full h-full relative overflow-hidden bg-black"
           onClick={handleMediaTap}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -765,12 +888,35 @@ export function ChronicleViewer({
               src={currentItem.mediaUrl}
               kind={currentItem.mediaKind}
               alt={currentItem.caption || currentGroup.user.displayName}
-              className={`w-full h-full ${
-                applyLiveVisuals && meta?.fitMode === 'contain' ? 'object-contain' : 'object-cover'
-              }`}
+              className={`w-full h-full ${activeFitMode === 'contain' ? 'object-contain' : 'object-cover'}`}
               autoPlay
               muted={isMuted}
+              loop={trimEndSec !== null || (videoDurationMs !== null && videoDurationMs >= MAX_CHRONICLE_DURATION_MS)}
               controls={false}
+              videoRef={videoRef}
+              onLoadedMetadata={(e) => {
+                const vid = e.currentTarget;
+                if (trimStartSec > 0 && vid.currentTime < trimStartSec) {
+                  try {
+                    vid.currentTime = trimStartSec;
+                  } catch {
+                    // ignore seek error before buffer
+                  }
+                }
+                if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                  const rawEnd = trimEndSec ?? vid.duration;
+                  const clippedMs = Math.min(
+                    MAX_CHRONICLE_DURATION_MS,
+                    Math.max(2000, (rawEnd - trimStartSec) * 1000)
+                  );
+                  setVideoDurationMs(clippedMs);
+                }
+              }}
+              onEnded={() => {
+                if (trimEndSec === null) {
+                  goNext();
+                }
+              }}
             />
           </div>
 
@@ -1054,8 +1200,8 @@ export function ChronicleViewer({
                     <Users className="w-6 h-6" />
                   )}
                 </div>
-                <span className="text-[10.5px] font-medium leading-none">
-                  {ownerViewsCount > 0 ? `Activity (${ownerViewsCount})` : 'Activity'}
+                <span className="text-[10.5px] font-medium leading-none font-mono-num">
+                  Activity · {ownerViewsCount}
                 </span>
               </button>
 
@@ -1618,8 +1764,12 @@ export function ChronicleViewer({
               setItemIndex(0);
             }
           }}
-          onSyncViewCount={(id, count) => {
-            onUpdateItem?.(currentGroup.user.id, id, { viewsCount: count });
+          onSyncViewers={(id, count, avatars) => {
+            setLiveViewerStats((prev) => ({ ...prev, [id]: { count, avatars } }));
+            onUpdateItemRef.current?.(currentGroup.user.id, id, {
+              viewsCount: count,
+              viewerAvatars: avatars,
+            });
           }}
         />
       )}

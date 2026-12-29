@@ -69,38 +69,48 @@ const googleAuthSchema = z.object({
 });
 
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
-let cachedFirebaseProjectId: string | null = null;
+let cachedOAuthCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+let cachedFirebaseConfig: { projectId: string; oAuthClientId: string } | null = null;
 
-function getFirebaseProjectId(): string {
-  if (cachedFirebaseProjectId !== null) return cachedFirebaseProjectId;
+function getFirebaseAppletConfig(): { projectId: string; oAuthClientId: string } {
+  if (cachedFirebaseConfig !== null) return cachedFirebaseConfig;
   try {
     const fbCfg = JSON.parse(
       fs.readFileSync(path.join(ROOT_DIR, 'firebase-applet-config.json'), 'utf8')
-    ) as { projectId?: string };
-    if (fbCfg.projectId) {
-      cachedFirebaseProjectId = fbCfg.projectId;
-      return fbCfg.projectId;
-    }
+    ) as { projectId?: string; oAuthClientId?: string };
+    const projectId = (
+      fbCfg.projectId ||
+      process.env.FIREBASE_PROJECT_ID ||
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      'poised-moonlight-w3zd3'
+    ).trim();
+    const oAuthClientId = (fbCfg.oAuthClientId || '').trim();
+    cachedFirebaseConfig = { projectId, oAuthClientId };
+    return cachedFirebaseConfig;
   } catch {
-    // fall through to env / provisioned default
+    const projectId = (
+      process.env.FIREBASE_PROJECT_ID ||
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      'poised-moonlight-w3zd3'
+    ).trim();
+    cachedFirebaseConfig = { projectId, oAuthClientId: '' };
+    return cachedFirebaseConfig;
   }
-  const envId = (
-    process.env.FIREBASE_PROJECT_ID ||
-    process.env.VITE_FIREBASE_PROJECT_ID ||
-    ''
-  ).trim();
-  cachedFirebaseProjectId = envId || 'poised-moonlight-w3zd3';
-  return cachedFirebaseProjectId;
 }
 
-async function getGooglePublicCerts(): Promise<Record<string, string>> {
+function getFirebaseProjectId(): string {
+  return getFirebaseAppletConfig().projectId;
+}
+
+async function fetchCertMap(
+  url: string,
+  current: { certs: Record<string, string>; expiresAt: number } | null
+): Promise<{ certs: Record<string, string>; expiresAt: number }> {
   const now = Date.now();
-  if (cachedGoogleCerts && now < cachedGoogleCerts.expiresAt) {
-    return cachedGoogleCerts.certs;
+  if (current && now < current.expiresAt) {
+    return current;
   }
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
+  const resp = await fetch(url);
   if (!resp.ok) {
     throw new Error('Unable to verify Google credentials right now.');
   }
@@ -108,8 +118,23 @@ async function getGooglePublicCerts(): Promise<Record<string, string>> {
   const cc = resp.headers.get('cache-control') || '';
   const maxAgeMatch = cc.match(/max-age=(\d+)/i);
   const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
-  cachedGoogleCerts = { certs, expiresAt: now + ttlMs };
-  return certs;
+  return { certs, expiresAt: now + ttlMs };
+}
+
+async function getGooglePublicCerts(): Promise<Record<string, string>> {
+  cachedGoogleCerts = await fetchCertMap(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    cachedGoogleCerts
+  );
+  return cachedGoogleCerts.certs;
+}
+
+async function getGoogleOAuthCerts(): Promise<Record<string, string>> {
+  cachedOAuthCerts = await fetchCertMap(
+    'https://www.googleapis.com/oauth2/v1/certs',
+    cachedOAuthCerts
+  );
+  return cachedOAuthCerts.certs;
 }
 
 interface VerifiedGoogleToken {
@@ -120,7 +145,7 @@ interface VerifiedGoogleToken {
 }
 
 async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoogleToken> {
-  const projectId = getFirebaseProjectId();
+  const { projectId, oAuthClientId } = getFirebaseAppletConfig();
   if (!projectId) {
     throw new Error('Firebase project is not configured on this server.');
   }
@@ -156,7 +181,13 @@ async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoo
   if (header.alg !== 'RS256' || !header.kid) {
     throw new Error('Unsupported Google token algorithm.');
   }
-  const certs = await getGooglePublicCerts();
+
+  const isDirectGoogleOAuth =
+    payload.iss === 'https://accounts.google.com' || payload.iss === 'accounts.google.com';
+
+  const certs = isDirectGoogleOAuth
+    ? await getGoogleOAuthCerts()
+    : await getGooglePublicCerts();
   const certPem = certs[header.kid];
   if (!certPem) {
     throw new Error('Google signing certificate not found.');
@@ -168,21 +199,29 @@ async function verifyFirebaseGoogleIdToken(idToken: string): Promise<VerifiedGoo
   if (!isValidSig) {
     throw new Error('Google token signature verification failed.');
   }
+
   const nowSec = Math.floor(Date.now() / 1000);
-  if (payload.aud !== projectId) {
-    throw new Error('Google token audience mismatch.');
+  if (isDirectGoogleOAuth) {
+    if (!oAuthClientId || payload.aud !== oAuthClientId) {
+      throw new Error('Google token audience mismatch.');
+    }
+  } else {
+    if (payload.aud !== projectId) {
+      throw new Error('Google token audience mismatch.');
+    }
+    if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
+      throw new Error('Google token issuer mismatch.');
+    }
+    if (payload.firebase?.sign_in_provider && payload.firebase.sign_in_provider !== 'google.com') {
+      throw new Error('Please sign in with a Google account.');
+    }
   }
-  if (payload.iss !== `https://securetoken.google.com/${projectId}`) {
-    throw new Error('Google token issuer mismatch.');
-  }
+
   if (!payload.exp || payload.exp <= nowSec || !payload.iat || payload.iat > nowSec + 300) {
     throw new Error('Google sign-in session expired. Please try again.');
   }
   if (!payload.sub) {
     throw new Error('Invalid Google sign-in session.');
-  }
-  if (payload.firebase?.sign_in_provider && payload.firebase.sign_in_provider !== 'google.com') {
-    throw new Error('Please sign in with a Google account.');
   }
   const rawEmail = (payload.email || payload.firebase?.identities?.email?.[0] || '').trim().toLowerCase();
   if (!rawEmail) {

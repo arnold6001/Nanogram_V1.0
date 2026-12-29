@@ -152,6 +152,8 @@ export interface ChronicleEditorMeta {
   flipX?: boolean;
   zoom?: number;
   fitMode?: 'cover' | 'contain';
+  userPickedFit?: boolean;
+  durationSec?: number;
   vignette?: number;
   texts?: ChronicleTextOverlay[];
   stickers?: ChronicleStickerOverlay[];

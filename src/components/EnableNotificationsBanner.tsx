@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { BellOff, BellRing, Share, X } from 'lucide-react';
 import {
+  canOpenMedianAppSettings,
   enablePushNotifications,
   getPushStatus,
   isIosNonStandalone,
+  openMedianAppSettings,
   openPushPermissionModal,
-  requestMedianNativePushPermission,
   type PushClientStatus,
 } from '../lib/push';
 
@@ -39,13 +40,18 @@ export function EnableNotificationsBanner({
 
   useEffect(() => {
     let active = true;
-    void getPushStatus().then((s) => {
-      if (!active) return;
-      setStatus(s);
-      onStatusChange?.(s);
-    });
+    const sync = () => {
+      void getPushStatus().then((s) => {
+        if (!active) return;
+        setStatus(s);
+        onStatusChange?.(s);
+      });
+    };
+    sync();
+    window.addEventListener('ng:push-status-changed', sync);
     return () => {
       active = false;
+      window.removeEventListener('ng:push-status-changed', sync);
     };
   }, [onStatusChange]);
 
@@ -64,25 +70,16 @@ export function EnableNotificationsBanner({
     setBusy(true);
     setError('');
     setMessage('');
-    if (status?.medianApp && status.medianNativePush) {
-      const ok = await requestMedianNativePushPermission();
-      const updated = await getPushStatus();
-      setStatus(updated);
-      onStatusChange?.(updated);
-      if (ok) {
-        setMessage('Native Android alerts enabled.');
-      } else {
-        setError('Could not open notification permission prompt.');
-      }
-      setBusy(false);
-      return;
-    }
     const result = await enablePushNotifications();
     const updated = await getPushStatus();
     setStatus(updated);
     onStatusChange?.(updated);
     if (result.ok) {
-      setMessage('Background alerts enabled on this device.');
+      setMessage(
+        updated.medianNativePush
+          ? 'Native Android alerts enabled.'
+          : 'Background alerts enabled on this device.'
+      );
     } else {
       setError(result.error);
     }
@@ -227,7 +224,20 @@ export function EnableNotificationsBanner({
         <p className="text-xs ng-muted mt-0.5 leading-snug">
           Get instant DMs with inline quick-reply, likes, comments, and Nantags even when Nanogram is closed.
         </p>
-        {error && <p className="text-xs text-red-400 mt-1">{error}</p>}
+        {error && (
+          <div className="mt-1 space-y-1">
+            <p className="text-xs text-red-400">{error}</p>
+            {status.medianApp && canOpenMedianAppSettings() && (
+              <button
+                type="button"
+                onClick={() => openMedianAppSettings()}
+                className="text-xs font-semibold text-[#5b9bff] underline"
+              >
+                Open phone app settings
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <div className="flex items-center gap-1 shrink-0">
         <button

@@ -210,13 +210,20 @@ export function NotificationsPage({
 
   useEffect(() => {
     void loadAll();
-    void getPushStatus().then(setPushStatus);
+    const syncPush = () => {
+      void getPushStatus().then(setPushStatus);
+    };
+    syncPush();
+    window.addEventListener('ng:push-status-changed', syncPush);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void loadAll();
       }
     }, 15000);
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('ng:push-status-changed', syncPush);
+    };
   }, [loadAll]);
 
   const mutedSet = useMemo(() => new Set(mutedActorIds), [mutedActorIds]);
@@ -389,10 +396,19 @@ export function NotificationsPage({
 
   const handleEnablePush = async () => {
     setPushBusy(true);
+    setError('');
     const result = await enablePushNotifications();
-    setPushStatus(await getPushStatus());
-    if (result.ok) showNotice('Device alerts enabled.');
-    else setError(result.error);
+    const nextStatus = await getPushStatus();
+    setPushStatus(nextStatus);
+    if (result.ok) {
+      showNotice(
+        nextStatus.medianNativePush
+          ? 'Native Android alerts enabled.'
+          : 'Device alerts enabled.'
+      );
+    } else {
+      setError(result.error);
+    }
     setPushBusy(false);
   };
 
@@ -663,8 +679,11 @@ export function NotificationsPage({
     <div className="max-w-xl mx-auto min-h-screen pb-28">
       {/* Top Bar matching reference */}
       <header
-        className="sticky top-0 z-30 h-[56px] px-2.5 flex items-center justify-between backdrop-blur-md"
-        style={{ backgroundColor: 'var(--ng-bg)' }}
+        className="sticky top-0 z-30 min-h-[56px] px-2.5 flex items-center justify-between backdrop-blur-md"
+        style={{
+          backgroundColor: 'var(--ng-bg)',
+          paddingTop: 'env(safe-area-inset-top, 0px)',
+        }}
       >
         <div className="flex items-center gap-2 min-w-0">
           <button
