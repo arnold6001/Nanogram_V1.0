@@ -90,6 +90,7 @@ export const UPLOAD_SUBDIRS = {
   posts: path.join(UPLOADS_DIR, 'posts'),
   chronicles: path.join(UPLOADS_DIR, 'chronicles'),
   insights: path.join(UPLOADS_DIR, 'insights'),
+  audio: path.join(UPLOADS_DIR, 'audio'),
 } as const;
 
 export function ensureDirectories(): void {

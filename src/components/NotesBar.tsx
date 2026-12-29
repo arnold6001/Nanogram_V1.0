@@ -14,7 +14,9 @@ import {
   Palette,
   Pause,
   Play,
+  Scissors,
   Search,
+  Send,
   Star,
   Trash2,
   Users,
@@ -31,6 +33,7 @@ import {
 import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { toPlayableAudioUrl } from '../lib/audio';
 
 type NoteAudience = 'friends' | 'close_friends' | 'inner_circle';
 type NoteStyle = 'bubble' | 'glow' | 'minimal' | 'neon';
@@ -60,6 +63,8 @@ interface CloudStatusNote {
   songUrl: string;
   songCoverUrl: string;
   songLyrics: string;
+  clipStartSec?: number;
+  clipLengthSec?: number;
   noteTheme: NoteTheme;
   location: string;
   stickerId: string;
@@ -258,6 +263,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const [notes, setNotes] = useState<CloudStatusNote[]>([]);
   const [composerOpen, setComposerOpen] = useState(false);
   const [songPickerOpen, setSongPickerOpen] = useState(false);
+  const [openTrimmerOnPick, setOpenTrimmerOnPick] = useState(false);
   const [activeTray, setActiveTray] = useState<ActiveTray>('none');
 
   // Note draft state
@@ -283,10 +289,16 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const [selectedNote, setSelectedNote] = useState<CloudStatusNote | null>(null);
   const [copiedLyrics, setCopiedLyrics] = useState(false);
   const [floatingReaction, setFloatingReaction] = useState<string | null>(null);
+  const [noteReplyText, setNoteReplyText] = useState('');
+  const [noteReplySending, setNoteReplySending] = useState(false);
+  const [noteReplyStatus, setNoteReplyStatus] = useState('');
+  const [noteReplyError, setNoteReplyError] = useState('');
 
   // Shared audio streaming player state
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const bubbleInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const activeClipRef = useRef<{ startSec: number; endSec: number } | null>(null);
+  const intentionalStopRef = useRef(false);
   const [playingId, setPlayingId] = useState<string | null>(null);
   const [audioCurrentTime, setAudioCurrentTime] = useState(0);
   const [audioDuration, setAudioDuration] = useState(30);
@@ -298,35 +310,73 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const isInbox = variant === 'inbox';
 
   const stopAudio = () => {
+    intentionalStopRef.current = true;
+    activeClipRef.current = null;
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.src = '';
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
     }
     setPlayingId(null);
     setAudioCurrentTime(0);
     setAudioError('');
   };
 
-  const toggleStream = (id: string, url: string, startAtSec?: number) => {
-    if (!url) return;
+  const toggleStream = (id: string, url: string, startAtSec?: number, clipLenSec?: number) => {
+    const playableUrl = toPlayableAudioUrl(url);
+    if (!playableUrl) return;
     setAudioError('');
+    intentionalStopRef.current = false;
+
+    const clipStart = Math.max(0, Number(startAtSec) || 0);
+    const clipLen = Number(clipLenSec);
+    activeClipRef.current =
+      Number.isFinite(clipLen) && clipLen > 0
+        ? { startSec: clipStart, endSec: clipStart + clipLen }
+        : null;
+
     if (!audioRef.current) {
       audioRef.current = new Audio();
-      audioRef.current.preload = 'metadata';
+      audioRef.current.preload = 'auto';
       audioRef.current.addEventListener('timeupdate', () => {
-        setAudioCurrentTime(audioRef.current?.currentTime || 0);
+        const el = audioRef.current;
+        if (!el) return;
+        const now = el.currentTime || 0;
+        const clip = activeClipRef.current;
+        if (clip && now >= clip.endSec - 0.12 && !el.paused) {
+          try {
+            el.currentTime = clip.startSec;
+            setAudioCurrentTime(clip.startSec);
+            return;
+          } catch {
+            // ignore seek glitch
+          }
+        }
+        setAudioCurrentTime(now);
       });
       audioRef.current.addEventListener('loadedmetadata', () => {
         const dur = audioRef.current?.duration;
-        if (dur && Number.isFinite(dur)) setAudioDuration(dur);
+        if (dur && Number.isFinite(dur) && dur > 0) setAudioDuration(dur);
       });
       audioRef.current.addEventListener('ended', () => {
+        const el = audioRef.current;
+        const clip = activeClipRef.current;
+        if (el && clip) {
+          try {
+            el.currentTime = clip.startSec;
+            void el.play().catch(() => setPlayingId(null));
+            return;
+          } catch {
+            // fall through
+          }
+        }
         setPlayingId(null);
         setAudioCurrentTime(0);
       });
       audioRef.current.addEventListener('error', () => {
+        if (intentionalStopRef.current || !audioRef.current?.getAttribute('src')) return;
         setPlayingId(null);
-        setAudioError('Could not stream this audio preview right now.');
+        setAudioError('Could not play this audio track right now.');
       });
     }
 
@@ -339,29 +389,42 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
       return;
     }
 
-    if (audio.src !== url) {
-      audio.src = url;
-      setAudioCurrentTime(startAtSec || 0);
+    const resolvedTarget = new URL(playableUrl, window.location.origin).href;
+    const isNewSource = audio.src !== resolvedTarget;
+    if (isNewSource) {
+      audio.src = playableUrl;
+      setAudioCurrentTime(clipStart);
       setAudioDuration(30);
     }
 
-    const seekTarget = typeof startAtSec === 'number' && startAtSec > 0 ? startAtSec : undefined;
+    const applySeek = () => {
+      if (clipStart <= 0 && !isNewSource) return;
+      try {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30;
+        const boundedStart = Math.min(clipStart, Math.max(0, dur - 1));
+        audio.currentTime = boundedStart;
+        setAudioCurrentTime(boundedStart);
+      } catch {
+        // ignore seek before metadata settles
+      }
+    };
+
+    if (clipStart > 0 && isNewSource) {
+      audio.addEventListener('loadedmetadata', applySeek, { once: true });
+    }
+
     audio
       .play()
       .then(() => {
-        if (seekTarget !== undefined) {
-          try {
-            audio.currentTime = seekTarget;
-            setAudioCurrentTime(seekTarget);
-          } catch {
-            // ignore seek failure before metadata settles
-          }
-        }
+        applySeek();
         setPlayingId(id);
       })
-      .catch(() => {
+      .catch((err: unknown) => {
         setPlayingId(null);
-        setAudioError('Tap play again to start audio streaming.');
+        const name = err instanceof DOMException ? err.name : '';
+        if (name !== 'NotAllowedError') {
+          setAudioError('Could not play this audio track right now.');
+        }
       });
   };
 
@@ -370,6 +433,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     if (audioRef.current) {
       try {
         audioRef.current.currentTime = timeSec;
+        if (activeClipRef.current) {
+          const len = Math.max(5, activeClipRef.current.endSec - activeClipRef.current.startSec);
+          activeClipRef.current = { startSec: timeSec, endSec: timeSec + len };
+        }
       } catch {
         // ignore if audio not ready
       }
@@ -407,6 +474,14 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           bubbleColor: string;
           musicTitle: string;
           musicArtist: string;
+          musicUrl?: string;
+          musicCoverUrl?: string;
+          musicLyrics?: string;
+          location?: string;
+          stickerId?: string;
+          noteStyle?: string;
+          clipStartSec?: number;
+          clipLengthSec?: number;
           audience: 'public' | 'inner_circle';
           updatedAt: number;
           username: string;
@@ -426,14 +501,16 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           text: r.text || '',
           songTitle: r.musicTitle || '',
           songArtist: r.musicArtist || '',
-          songUrl: '',
-          songCoverUrl: '',
-          songLyrics: '',
+          songUrl: r.musicUrl || '',
+          songCoverUrl: r.musicCoverUrl || '',
+          songLyrics: r.musicLyrics || '',
+          clipStartSec: r.clipStartSec || 0,
+          clipLengthSec: r.clipLengthSec || 30,
           noteTheme: (r.bubbleColor as NoteTheme) || 'obsidian',
-          location: '',
-          stickerId: '',
+          location: r.location || '',
+          stickerId: r.stickerId || '',
           audience: r.audience === 'inner_circle' ? 'inner_circle' : 'friends',
-          noteStyle: 'bubble',
+          noteStyle: (r.noteStyle as NoteStyle) || 'bubble',
           updatedAtMs: r.updatedAt || Date.now(),
         }))
       );
@@ -473,6 +550,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     setGifFilter('');
     setActiveTray('none');
     setSongPickerOpen(false);
+    setOpenTrimmerOnPick(false);
     setMood(myNote?.mood || '');
     setText(myNote?.text || '');
     setNoteTheme(myNote?.noteTheme || 'obsidian');
@@ -488,6 +566,8 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
         artist: myNote.songArtist,
         coverUrl: myNote.songCoverUrl,
         previewUrl: myNote.songUrl,
+        clipStartSec: myNote.clipStartSec || 0,
+        clipLengthSec: myNote.clipLengthSec || 15,
       });
     } else {
       setSelectedSong(null);
@@ -499,6 +579,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const closeComposer = () => {
     stopAudio();
     setSongPickerOpen(false);
+    setOpenTrimmerOnPick(false);
     setActiveTray('none');
     setComposerOpen(false);
   };
@@ -508,8 +589,11 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     setAudioError('');
     setCopiedLyrics(false);
     setFloatingReaction(null);
+    setNoteReplyText('');
+    setNoteReplyStatus('');
+    setNoteReplyError('');
     if (note.songUrl) {
-      toggleStream(`note:${note.id}`, note.songUrl);
+      toggleStream(`note:${note.id}`, note.songUrl, note.clipStartSec || 0, note.clipLengthSec || 30);
     } else {
       stopAudio();
     }
@@ -583,6 +667,14 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           bubbleColor: customBubbleColor || noteTheme,
           musicTitle: selectedSong?.title || '',
           musicArtist: selectedSong?.artist || '',
+          musicUrl: selectedSong?.previewUrl || '',
+          musicCoverUrl: selectedSong?.coverUrl || '',
+          musicLyrics: songLyrics.trim(),
+          location: location.trim(),
+          stickerId,
+          noteStyle,
+          clipStartSec: selectedSong?.clipStartSec || 0,
+          clipLengthSec: selectedSong?.clipLengthSec || 30,
           audience: audience === 'inner_circle' || audience === 'close_friends' ? 'inner_circle' : 'public',
         },
       });
@@ -654,6 +746,54 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const triggerReaction = (emoji: string) => {
     setFloatingReaction(emoji);
     window.setTimeout(() => setFloatingReaction(null), 950);
+    if (selectedNote && selectedNote.userId !== user?.id) {
+      const noteContext = selectedNote.songTitle
+        ? ` (${selectedNote.songTitle})`
+        : selectedNote.text
+          ? ` ("${selectedNote.text.slice(0, 32)}")`
+          : '';
+      void apiRequest('/api/messages', {
+        method: 'POST',
+        body: {
+          receiverId: selectedNote.userId,
+          body: `${emoji} Reacted to your Note${noteContext}`,
+        },
+      })
+        .then(() => {
+          setNoteReplyStatus(`Sent ${emoji} reaction to @${selectedNote.username}`);
+          setNoteReplyError('');
+        })
+        .catch(() => {});
+    }
+  };
+
+  const handleSendNoteReply = async () => {
+    if (!selectedNote || !user || selectedNote.userId === user.id) return;
+    const trimmed = noteReplyText.trim();
+    if (!trimmed || noteReplySending) return;
+    setNoteReplySending(true);
+    setNoteReplyError('');
+    setNoteReplyStatus('');
+    try {
+      const noteLabel = selectedNote.songTitle
+        ? `🎵 ${selectedNote.songTitle}`
+        : selectedNote.text
+          ? `"${selectedNote.text.slice(0, 42)}"`
+          : 'your Note';
+      await apiRequest('/api/messages', {
+        method: 'POST',
+        body: {
+          receiverId: selectedNote.userId,
+          body: `💬 Replied to your Note (${noteLabel}): ${trimmed}`,
+        },
+      });
+      setNoteReplyText('');
+      setNoteReplyStatus(`Reply sent to @${selectedNote.username}!`);
+    } catch (err) {
+      setNoteReplyError(err instanceof Error ? err.message : 'Could not send reply right now.');
+    } finally {
+      setNoteReplySending(false);
+    }
   };
 
   const renderBubbleContent = (note: CloudStatusNote, isPlaying: boolean) => {
@@ -784,7 +924,14 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                 {myNote?.songUrl ? (
                   <button
                     type="button"
-                    onClick={() => toggleStream(`note:${myNote.id}`, myNote.songUrl)}
+                    onClick={() =>
+                      toggleStream(
+                        `note:${myNote.id}`,
+                        myNote.songUrl,
+                        myNote.clipStartSec || 0,
+                        myNote.clipLengthSec || 30
+                      )
+                    }
                     aria-label={playingId === `note:${myNote.id}` ? 'Pause your song' : 'Play your song'}
                     className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2 shadow-md"
                     style={{
@@ -891,7 +1038,14 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                     {note.songUrl ? (
                       <button
                         type="button"
-                        onClick={() => toggleStream(`note:${note.id}`, note.songUrl)}
+                        onClick={() =>
+                          toggleStream(
+                            `note:${note.id}`,
+                            note.songUrl,
+                            note.clipStartSec || 0,
+                            note.clipLengthSec || 30
+                          )
+                        }
                         aria-label={isPlaying ? `Pause ${note.songTitle}` : `Play ${note.songTitle}`}
                         className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2 shadow-md"
                         style={{
@@ -1031,7 +1185,8 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                               toggleStream(
                                 `preview:${selectedSong.id}`,
                                 selectedSong.previewUrl,
-                                selectedSong.clipStartSec
+                                selectedSong.clipStartSec || 0,
+                                selectedSong.clipLengthSec || 15
                               )
                             }
                             aria-label="Preview selected song"
@@ -1127,6 +1282,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                       type="button"
                       onClick={() => {
                         setActiveTray('none');
+                        setOpenTrimmerOnPick(false);
                         setSongPickerOpen(true);
                       }}
                       aria-label="Add song and lyrics"
@@ -1172,8 +1328,24 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   <div className="flex flex-wrap items-center justify-center gap-1.5 mt-4 min-h-[24px]">
                     {selectedSong && (
                       <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-pink-500/15 border border-pink-400/30 text-[11px] font-medium text-pink-100">
-                        <Music className="w-3 h-3 text-pink-400" />
-                        <span className="max-w-[140px] truncate">{selectedSong.title}</span>
+                        <Music className="w-3 h-3 text-pink-400 shrink-0" />
+                        <span className="max-w-[120px] truncate">{selectedSong.title}</span>
+                        <span className="text-[10px] text-pink-200/75 font-mono-num">
+                          {formatAudioTime(selectedSong.clipStartSec || 0)}–
+                          {formatAudioTime((selectedSong.clipStartSec || 0) + (selectedSong.clipLengthSec || 15))}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTray('none');
+                            setOpenTrimmerOnPick(true);
+                            setSongPickerOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-[10px] font-semibold"
+                        >
+                          <Scissors className="w-2.5 h-2.5" />
+                          <span>Trim</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1425,12 +1597,12 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   }
                   className="inline-flex items-center gap-2 text-sm font-medium text-white/90 hover:text-white transition-colors"
                 >
-                  {audience === 'close_friends' ? (
+                  {audience === 'close_friends' || audience === 'inner_circle' ? (
                     <>
                       <span className="w-5 h-5 rounded-full bg-emerald-500 flex items-center justify-center">
                         <Star className="w-3 h-3 text-white fill-white" />
                       </span>
-                      <span>Close friends</span>
+                      <span>Inner Circle</span>
                     </>
                   ) : (
                     <>
@@ -1459,20 +1631,26 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
         </div>
       )}
 
-      {/* Instagram-style Full Add Song Bottom Sheet */}
+      {/* Full Add Song & Clip Trimmer Bottom Sheet */}
       <SongPickerSheet
         open={composerOpen && songPickerOpen}
         initialSong={selectedSong}
         initialLyrics={songLyrics}
+        initialOpenTrimmer={openTrimmerOnPick}
         playingId={playingId}
         audioCurrentTime={audioCurrentTime}
-        onClose={() => setSongPickerOpen(false)}
+        audioDuration={audioDuration}
+        onClose={() => {
+          setOpenTrimmerOnPick(false);
+          setSongPickerOpen(false);
+        }}
         onToggleStream={toggleStream}
         onStopAudio={stopAudio}
         onSeekPreview={seekPreview}
         onConfirmSong={(track, lyrics) => {
           setSelectedSong(track);
           setSongLyrics(lyrics);
+          setOpenTrimmerOnPick(false);
           setSongPickerOpen(false);
           window.setTimeout(() => bubbleInputRef.current?.focus(), 80);
         }}
@@ -1529,10 +1707,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <span className="text-sm font-bold truncate">{selectedNote.displayName}</span>
-                    {selectedNote.audience === 'close_friends' && (
+                    {(selectedNote.audience === 'close_friends' || selectedNote.audience === 'inner_circle') && (
                       <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 text-[9px] font-bold">
                         <Star className="w-2.5 h-2.5 fill-current" />
-                        Close
+                        Circle
                       </span>
                     )}
                   </div>
@@ -1608,8 +1786,14 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                       <EqualizerBars playing={activeViewerPlaying} color="var(--ng-brand-blue)" />
                       <span className="truncate">{selectedNote.songTitle || 'Shared song'}</span>
                     </div>
-                    <div className="text-xs ng-muted truncate">
-                      {selectedNote.songArtist || 'Playing preview'}
+                    <div className="text-xs ng-muted truncate flex items-center gap-1.5">
+                      <span className="truncate">{selectedNote.songArtist || 'Playing preview'}</span>
+                      {((selectedNote.clipStartSec || 0) > 0 || (selectedNote.clipLengthSec || 30) < 30) && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono-num shrink-0">
+                          {formatAudioTime(selectedNote.clipStartSec || 0)}–
+                          {formatAudioTime((selectedNote.clipStartSec || 0) + (selectedNote.clipLengthSec || 15))}
+                        </span>
+                      )}
                     </div>
                   </div>
                   <button
@@ -1626,7 +1810,14 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={() => toggleStream(`note:${selectedNote.id}`, selectedNote.songUrl)}
+                    onClick={() =>
+                      toggleStream(
+                        `note:${selectedNote.id}`,
+                        selectedNote.songUrl,
+                        selectedNote.clipStartSec || 0,
+                        selectedNote.clipLengthSec || 30
+                      )
+                    }
                     aria-label={activeViewerPlaying ? 'Pause song' : 'Play song'}
                     className="w-10 h-10 rounded-full ng-btn-primary flex items-center justify-center shrink-0 shadow-md"
                   >
@@ -1723,6 +1914,43 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
               ))}
             </div>
 
+            {/* Inline DM Reply Bar */}
+            {selectedNote.userId !== user?.id && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void handleSendNoteReply();
+                }}
+                className="space-y-1.5"
+              >
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={noteReplyText}
+                    onChange={(e) => setNoteReplyText(e.target.value)}
+                    placeholder={`Reply to @${selectedNote.username}…`}
+                    maxLength={500}
+                    className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!noteReplyText.trim() || noteReplySending}
+                    aria-label="Send reply to note"
+                    className="px-3.5 py-2.5 rounded-xl ng-btn-primary text-xs font-semibold inline-flex items-center gap-1 shrink-0 disabled:opacity-45"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{noteReplySending ? 'Sending…' : 'Send'}</span>
+                  </button>
+                </div>
+                {noteReplyStatus && (
+                  <p className="text-[11px] text-emerald-400 text-center">{noteReplyStatus}</p>
+                )}
+                {noteReplyError && (
+                  <p className="text-[11px] text-rose-400 text-center">{noteReplyError}</p>
+                )}
+              </form>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               {selectedNote.userId !== user?.id && onReplyInMessages ? (
                 <button
@@ -1732,10 +1960,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                     closeNoteViewer();
                     onReplyInMessages(uname);
                   }}
-                  className="px-4 py-2.5 rounded-xl ng-btn-primary text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px]"
+                  className="px-4 py-2.5 rounded-xl ng-surface-alt border ng-border text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[40px]"
                 >
                   <MessageCircle className="w-3.5 h-3.5" />
-                  <span>Reply</span>
+                  <span>Open chat</span>
                 </button>
               ) : (
                 <button

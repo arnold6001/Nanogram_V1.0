@@ -8,6 +8,7 @@ import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
 import { isNanoBotUserId, triggerNanoBotReply } from '../nanoAi.ts';
 import { getClientIp, resolveSafeUploadPath } from '../security.ts';
+import { computePairStreakDays } from '../badges.ts';
 import { deleteMegaFileByUrl, isMegaMediaUrl, saveUploadedMedia } from '../megaStorage.ts';
 import { getMediaKindFromMime, uploadMessageMedia } from '../uploads.ts';
 
@@ -24,7 +25,15 @@ const sendMessageSchema = z.object({
     z.string().url(),
   ]).optional(),
   mediaKind: z.enum(['image', 'video', 'audio']).optional(),
+  viewOnce: z.boolean().optional().default(false),
+  isWhisper: z.boolean().optional().default(false),
 }).refine((value) => Boolean(value.mediaUrl) === Boolean(value.mediaKind));
+
+const threadPrefsSchema = z.object({
+  themeId: z.enum(['berry', 'ocean', 'emerald', 'classic', 'sunset', 'obsidian']).optional(),
+  peerNickname: z.string().trim().max(40).optional(),
+  whisperMode: z.boolean().optional(),
+});
 
 const editMessageSchema = z.object({
   body: z.string().trim().min(1).max(1000),
@@ -77,20 +86,26 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
       if (!peer || peer.is_banned === 1) return null;
 
       const last = db.prepare(`
-        SELECT id, sender_id, body, shared_post_id, media_kind, unsent_at, created_at
+        SELECT id, sender_id, body, shared_post_id, media_kind, view_once, is_whisper, unsent_at, created_at
         FROM messages
         WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
         ORDER BY created_at DESC
         LIMIT 1
       `).get(viewerId, peer_id, peer_id, viewerId) as {
         id: number; sender_id: number; body: string; shared_post_id: number | null;
-        media_kind: 'image' | 'video' | 'audio' | null; unsent_at: number | null; created_at: number;
+        media_kind: 'image' | 'video' | 'audio' | null; view_once: number; is_whisper: number; unsent_at: number | null; created_at: number;
       };
 
       const unread = db.prepare(`
         SELECT COUNT(*) AS cnt FROM messages
         WHERE sender_id = ? AND receiver_id = ? AND read_at IS NULL AND unsent_at IS NULL
       `).get(peer_id, viewerId) as { cnt: number };
+
+      const pref = db.prepare(`
+        SELECT peer_nickname FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+      `).get(viewerId, peer_id) as { peer_nickname: string } | undefined;
+
+      const streakDays = computePairStreakDays(db, viewerId, peer_id);
 
       return {
         peer: {
@@ -105,16 +120,22 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
           fromSelf: last.sender_id === viewerId,
           body: last.unsent_at
             ? 'Message unsent'
-            : last.body || (last.shared_post_id
-              ? 'Shared a post'
-              : last.media_kind === 'audio'
-                ? 'Voice message'
-                : last.media_kind
-                  ? `Sent a ${last.media_kind}`
-                  : ''),
+            : last.is_whisper === 1
+              ? 'Whisper message'
+              : last.body || (last.shared_post_id
+                ? 'Shared a post'
+                : last.view_once === 1 && last.media_kind
+                  ? `Sent a view-once ${last.media_kind === 'video' ? 'video' : 'photo'}`
+                  : last.media_kind === 'audio'
+                    ? 'Voice message'
+                    : last.media_kind
+                      ? `Sent a ${last.media_kind === 'image' ? 'photo' : last.media_kind}`
+                      : ''),
           createdAt: last.created_at,
         },
         unreadCount: unread.cnt,
+        streakDays,
+        peerNickname: pref?.peer_nickname || '',
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
@@ -185,7 +206,8 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
   const rows = db.prepare(`
     SELECT
       m.id, m.sender_id, m.receiver_id, m.body, m.shared_post_id, m.created_at,
-      m.edited_at, m.unsent_at, m.reply_to_id, m.media_url, m.media_kind, m.read_at,
+      m.edited_at, m.unsent_at, m.reply_to_id, m.media_url, m.media_kind, m.view_once, m.viewed_once_at,
+      m.is_whisper, m.whisper_revealed_at, m.read_at,
       reply.body AS reply_body, reply.sender_id AS reply_sender_id, reply.unsent_at AS reply_unsent_at,
       p.post_type AS shared_post_type,
       p.caption AS shared_caption,
@@ -218,6 +240,10 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     reply_to_id: number | null;
     media_url: string | null;
     media_kind: 'image' | 'video' | 'audio' | null;
+    view_once: number;
+    viewed_once_at: number | null;
+    is_whisper: number;
+    whisper_revealed_at: number | null;
     read_at: number | null;
     reply_body: string | null;
     reply_sender_id: number | null;
@@ -239,6 +265,17 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     WHERE t.user_id = ? AND t.peer_id = ? AND t.updated_at > ?
   `).get(peerId, viewerId, Date.now() - 8000);
 
+  const myPref = db.prepare(`
+    SELECT theme_id, peer_nickname, whisper_mode
+    FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+  `).get(viewerId, peerId) as { theme_id: string; peer_nickname: string; whisper_mode: number } | undefined;
+
+  const peerPref = db.prepare(`
+    SELECT peer_nickname FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+  `).get(peerId, viewerId) as { peer_nickname: string } | undefined;
+
+  const streakDays = computePairStreakDays(db, viewerId, peerId);
+
   res.json({
     peer: {
       id: peer.id,
@@ -248,6 +285,13 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
       hasBadge: peer.has_badge === 1,
     },
     isPeerTyping: Boolean(typing),
+    streakDays,
+    threadPrefs: {
+      themeId: myPref?.theme_id || 'berry',
+      peerNickname: myPref?.peer_nickname || '',
+      myNickname: peerPref?.peer_nickname || '',
+      whisperMode: myPref?.whisper_mode === 1,
+    },
     messages: rows.map((r) => ({
       id: r.id,
       fromSelf: r.sender_id === viewerId,
@@ -263,8 +307,12 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
             fromSelf: r.reply_sender_id === viewerId,
           }
         : null,
-      mediaUrl: r.media_url,
+      mediaUrl: r.view_once === 1 ? null : r.media_url,
       mediaKind: r.media_kind,
+      viewOnce: r.view_once === 1,
+      viewedOnceAt: r.viewed_once_at ?? null,
+      isWhisper: r.is_whisper === 1,
+      whisperRevealedAt: r.whisper_revealed_at ?? null,
       reactions: reactionRows
         .filter((reaction) => reaction.message_id === r.id)
         .reduce<Array<{ emoji: string; count: number; reactedByMe: boolean }>>((items, reaction) => {
@@ -295,6 +343,55 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
+// PATCH /api/messages/thread/:peerId/prefs — update custom chat theme, nickname, or whisper mode
+router.patch('/thread/:peerId/prefs', requireAuth, (req: AuthedRequest, res) => {
+  const peerId = Number(req.params.peerId);
+  const parsed = threadPrefsSchema.safeParse(req.body);
+  if (!Number.isInteger(peerId) || peerId <= 0 || !parsed.success || peerId === req.user!.id) {
+    res.status(400).json({ error: 'Invalid chat preference update.' });
+    return;
+  }
+
+  const db = getDb();
+  const viewerId = req.user!.id;
+  if (isBlockedPair(db, viewerId, peerId)) {
+    res.status(404).json({ error: 'Conversation unavailable.' });
+    return;
+  }
+
+  const existing = db.prepare(`
+    SELECT theme_id, peer_nickname, whisper_mode
+    FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+  `).get(viewerId, peerId) as { theme_id: string; peer_nickname: string; whisper_mode: number } | undefined;
+
+  const nextTheme = parsed.data.themeId ?? existing?.theme_id ?? 'berry';
+  const nextNick = parsed.data.peerNickname !== undefined ? parsed.data.peerNickname : existing?.peer_nickname ?? '';
+  const nextWhisper = parsed.data.whisperMode !== undefined ? (parsed.data.whisperMode ? 1 : 0) : existing?.whisper_mode ?? 0;
+
+  db.prepare(`
+    INSERT INTO dm_thread_prefs (owner_user_id, peer_id, theme_id, peer_nickname, whisper_mode, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(owner_user_id, peer_id) DO UPDATE SET
+      theme_id = excluded.theme_id,
+      peer_nickname = excluded.peer_nickname,
+      whisper_mode = excluded.whisper_mode,
+      updated_at = excluded.updated_at
+  `).run(viewerId, peerId, nextTheme, nextNick, nextWhisper, Date.now());
+
+  const peerPref = db.prepare(`
+    SELECT peer_nickname FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+  `).get(peerId, viewerId) as { peer_nickname: string } | undefined;
+
+  res.json({
+    threadPrefs: {
+      themeId: nextTheme,
+      peerNickname: nextNick,
+      myNickname: peerPref?.peer_nickname || '',
+      whisperMode: nextWhisper === 1,
+    },
+  });
+});
+
 // POST /api/messages
 router.post('/', requireAuth, (req: AuthedRequest, res) => {
   const parsed = sendMessageSchema.safeParse(req.body);
@@ -303,7 +400,8 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  const { receiverId, body, sharedPostId, replyToId, mediaUrl, mediaKind } = parsed.data;
+  const { receiverId, body, sharedPostId, replyToId, mediaUrl, mediaKind, viewOnce, isWhisper } = parsed.data;
+  const isViewOnce = Boolean(viewOnce && mediaUrl && (mediaKind === 'image' || mediaKind === 'video'));
   if (!body && !sharedPostId && !mediaUrl) {
     res.status(400).json({ error: 'Write a message or attach media or a post to share.' });
     return;
@@ -380,9 +478,9 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
 
   const now = Date.now();
   const info = db.prepare(`
-    INSERT INTO messages (sender_id, receiver_id, body, shared_post_id, reply_to_id, media_url, media_kind, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(req.user!.id, receiverId, body, sharedPostId || null, replyTo?.id || null, mediaUrl || null, mediaKind || null, now);
+    INSERT INTO messages (sender_id, receiver_id, body, shared_post_id, reply_to_id, media_url, media_kind, view_once, is_whisper, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(req.user!.id, receiverId, body, sharedPostId || null, replyTo?.id || null, mediaUrl || null, mediaKind || null, isViewOnce ? 1 : 0, isWhisper ? 1 : 0, now);
 
   if (sharedPostId) {
     recordActivityLog({
@@ -396,15 +494,19 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
     });
   }
 
-  const notifBody = body
-    ? body.slice(0, 120)
-    : sharedPost
-      ? `Shared a ${sharedPost.postType === 'insight' ? 'Insight' : 'post'} with you`
-      : mediaKind === 'audio'
-        ? 'Sent you a voice message'
-        : mediaUrl
-          ? 'Sent you media'
-          : 'Sent you a message';
+  const notifBody = isWhisper
+    ? 'Sent a whisper message'
+    : body
+      ? body.slice(0, 120)
+      : sharedPost
+        ? `Shared a ${sharedPost.postType === 'insight' ? 'Insight' : 'post'} with you`
+        : isViewOnce
+          ? `Sent you a view-once ${mediaKind === 'video' ? 'video' : 'photo'}`
+          : mediaKind === 'audio'
+            ? 'Sent you a voice message'
+            : mediaUrl
+              ? 'Sent you media'
+              : 'Sent you a message';
 
   const messageId = Number(info.lastInsertRowid);
   const recipientIsNanoBot = isNanoBotUserId(receiverId);
@@ -445,11 +547,85 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
       replyTo: replyTo
         ? { id: replyTo.id, body: replyTo.body, fromSelf: replyTo.sender_id === req.user!.id }
         : null,
-      mediaUrl: mediaUrl || null,
+      mediaUrl: isViewOnce ? null : mediaUrl || null,
       mediaKind: mediaKind || null,
+      viewOnce: isViewOnce,
+      viewedOnceAt: null,
+      isWhisper: Boolean(isWhisper),
+      whisperRevealedAt: null,
       reactions: [],
       sharedPost,
     },
+  });
+});
+
+// POST /api/messages/:messageId/view-once — unlock and expire a view-once photo/video atomically
+router.post('/:messageId/view-once', requireAuth, (req: AuthedRequest, res) => {
+  const messageId = Number(req.params.messageId);
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    res.status(400).json({ error: 'Invalid message ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const message = db.prepare(`
+    SELECT id, sender_id, receiver_id, media_url, media_kind, view_once, viewed_once_at, unsent_at
+    FROM messages WHERE id = ?
+  `).get(messageId) as
+    | {
+        id: number;
+        sender_id: number;
+        receiver_id: number;
+        media_url: string | null;
+        media_kind: 'image' | 'video' | 'audio' | null;
+        view_once: number;
+        viewed_once_at: number | null;
+        unsent_at: number | null;
+      }
+    | undefined;
+
+  if (
+    !message ||
+    message.unsent_at ||
+    (message.sender_id !== viewerId && message.receiver_id !== viewerId) ||
+    isBlockedPair(db, message.sender_id, message.receiver_id)
+  ) {
+    res.status(404).json({ error: 'Message not found.' });
+    return;
+  }
+
+  if (message.view_once !== 1 || !message.media_url) {
+    res.status(400).json({ error: 'This message is not a view-once media item.' });
+    return;
+  }
+
+  if (message.sender_id === viewerId) {
+    res.status(403).json({ error: 'Only the recipient can open a View Once item.' });
+    return;
+  }
+
+  if (message.viewed_once_at !== null) {
+    res.status(410).json({ error: 'This view-once media has already expired.', expired: true });
+    return;
+  }
+
+  const now = Date.now();
+  const updated = db.prepare(`
+    UPDATE messages
+    SET viewed_once_at = ?, read_at = COALESCE(read_at, ?)
+    WHERE id = ? AND viewed_once_at IS NULL
+  `).run(now, now, messageId);
+
+  if (updated.changes === 0) {
+    res.status(410).json({ error: 'This view-once media has already expired.', expired: true });
+    return;
+  }
+
+  res.json({
+    mediaUrl: message.media_url,
+    mediaKind: message.media_kind,
+    viewedOnceAt: now,
   });
 });
 
@@ -598,6 +774,96 @@ router.post('/typing/:peerId', requireAuth, (req: AuthedRequest, res) => {
     db.prepare('DELETE FROM message_typing WHERE user_id = ? AND peer_id = ?').run(req.user!.id, peerId);
   }
   res.status(204).end();
+});
+
+// POST /api/messages/:messageId/whisper-reveal — mark whisper message revealed by recipient
+router.post('/:messageId/whisper-reveal', requireAuth, (req: AuthedRequest, res) => {
+  const messageId = Number(req.params.messageId);
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    res.status(400).json({ error: 'Invalid message ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const msg = db.prepare(`
+    SELECT id, sender_id, receiver_id, is_whisper, whisper_revealed_at, unsent_at
+    FROM messages WHERE id = ?
+  `).get(messageId) as
+    | { id: number; sender_id: number; receiver_id: number; is_whisper: number; whisper_revealed_at: number | null; unsent_at: number | null }
+    | undefined;
+
+  if (
+    !msg ||
+    msg.unsent_at ||
+    msg.is_whisper !== 1 ||
+    (msg.sender_id !== viewerId && msg.receiver_id !== viewerId) ||
+    isBlockedPair(db, msg.sender_id, msg.receiver_id)
+  ) {
+    res.status(404).json({ error: 'Whisper message not found.' });
+    return;
+  }
+
+  const now = Date.now();
+  const revealedAt = msg.whisper_revealed_at ?? now;
+  db.prepare(`
+    UPDATE messages
+    SET whisper_revealed_at = COALESCE(whisper_revealed_at, ?),
+        read_at = COALESCE(read_at, ?)
+    WHERE id = ?
+  `).run(now, now, messageId);
+
+  res.json({ id: messageId, whisperRevealedAt: revealedAt });
+});
+
+// POST /api/messages/thread/:peerId/whisper-clear — auto-delete whisper messages when leaving chat
+router.post('/thread/:peerId/whisper-clear', requireAuth, (req: AuthedRequest, res) => {
+  const peerId = Number(req.params.peerId);
+  if (!Number.isInteger(peerId) || peerId <= 0) {
+    res.status(400).json({ error: 'Invalid peer ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const whisperMsgs = db.prepare(`
+    SELECT id, media_url FROM messages
+    WHERE is_whisper = 1
+      AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
+  `).all(viewerId, peerId, peerId, viewerId) as Array<{ id: number; media_url: string | null }>;
+
+  if (whisperMsgs.length === 0) {
+    res.json({ clearedCount: 0 });
+    return;
+  }
+
+  const ids = whisperMsgs.map((m) => m.id);
+  db.transaction(() => {
+    db.prepare(`DELETE FROM message_reactions WHERE message_id IN (${ids.map(() => '?').join(',')})`).run(...ids);
+    db.prepare(`DELETE FROM messages WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);
+  })();
+
+  for (const m of whisperMsgs) {
+    if (!m.media_url) continue;
+    const rem = db.prepare('SELECT COUNT(*) AS cnt FROM messages WHERE media_url = ?').get(m.media_url) as { cnt: number };
+    if (rem.cnt === 0) {
+      if (isMegaMediaUrl(m.media_url)) {
+        void deleteMegaFileByUrl(m.media_url);
+      } else {
+        const filename = m.media_url.split('/').pop() || '';
+        const mediaPath = resolveSafeUploadPath(UPLOAD_SUBDIRS.messages, filename);
+        if (mediaPath) {
+          try {
+            fs.unlinkSync(mediaPath);
+          } catch {
+            // ignore missing file
+          }
+        }
+      }
+    }
+  }
+
+  res.json({ clearedCount: whisperMsgs.length });
 });
 
 export default router;

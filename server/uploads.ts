@@ -44,10 +44,18 @@ function normalizeMime(rawMime: string): string {
   return String(rawMime || '').split(';', 1)[0].trim().toLowerCase();
 }
 
-function createUploader(bucket: UploadBucket, allowVideo: boolean, maxBytes: number, allowAudio = false) {
-  const allowedMimes = allowVideo
-    ? { ...IMAGE_MIME_EXT, ...VIDEO_MIME_EXT, ...(allowAudio ? AUDIO_MIME_EXT : {}) }
-    : IMAGE_MIME_EXT;
+function createUploader(
+  bucket: UploadBucket,
+  allowVideo: boolean,
+  maxBytes: number,
+  allowAudio = false,
+  audioOnly = false
+) {
+  const allowedMimes = audioOnly
+    ? { ...AUDIO_MIME_EXT }
+    : allowVideo
+      ? { ...IMAGE_MIME_EXT, ...VIDEO_MIME_EXT, ...(allowAudio ? AUDIO_MIME_EXT : {}) }
+      : IMAGE_MIME_EXT;
 
   const storage = multer.diskStorage({
     destination: (_req, _file, cb) => {
@@ -57,8 +65,14 @@ function createUploader(bucket: UploadBucket, allowVideo: boolean, maxBytes: num
     filename: (_req, file, cb) => {
       const mime = normalizeMime(file.mimetype);
       let ext = allowedMimes[mime];
-      if (!ext && allowAudio && (file.originalname || '').startsWith('voice-message')) {
+      if (!ext && (allowAudio || audioOnly) && (file.originalname || '').startsWith('voice-message')) {
         ext = '.webm';
+      }
+      if (!ext && audioOnly) {
+        const origExt = path.extname(file.originalname || '').toLowerCase();
+        if (['.mp3', '.m4a', '.aac', '.ogg', '.wav', '.webm', '.flac'].includes(origExt)) {
+          ext = origExt;
+        }
       }
       if (!ext) {
         cb(new Error('Unsupported file format'), '');
@@ -74,16 +88,25 @@ function createUploader(bucket: UploadBucket, allowVideo: boolean, maxBytes: num
     limits: { fileSize: maxBytes },
     fileFilter: (_req, file, cb) => {
       const mime = normalizeMime(file.mimetype);
-      if (allowedMimes[mime] || (allowAudio && (mime === 'application/octet-stream' || !mime) && (file.originalname || '').startsWith('voice-message'))) {
+      const origExt = path.extname(file.originalname || '').toLowerCase();
+      const hasValidAudioExt =
+        audioOnly && ['.mp3', '.m4a', '.aac', '.ogg', '.wav', '.webm', '.flac'].includes(origExt);
+      if (
+        allowedMimes[mime] ||
+        hasValidAudioExt ||
+        (allowAudio && (mime === 'application/octet-stream' || !mime) && (file.originalname || '').startsWith('voice-message'))
+      ) {
         cb(null, true);
       } else {
         cb(
           new Error(
-            allowAudio
-              ? 'Only images, videos (MP4/WEBM/MOV), and voice/audio files (WEBM/M4A/MP3/OGG/WAV/AAC) are allowed.'
-              : allowVideo
-                ? 'Only JPG, PNG, WEBP, GIF images and MP4, WEBM, MOV videos are allowed.'
-                : 'Only JPG, PNG, WEBP, or GIF images are allowed.'
+            audioOnly
+              ? 'Only audio files (MP3, M4A, AAC, OGG, WAV, WEBM, FLAC) are allowed.'
+              : allowAudio
+                ? 'Only images, videos (MP4/WEBM/MOV), and voice/audio files (WEBM/M4A/MP3/OGG/WAV/AAC) are allowed.'
+                : allowVideo
+                  ? 'Only JPG, PNG, WEBP, GIF images and MP4, WEBM, MOV videos are allowed.'
+                  : 'Only JPG, PNG, WEBP, or GIF images are allowed.'
           )
         );
       }
@@ -96,6 +119,7 @@ export const uploadMessageMedia = createUploader('messages', true, 50 * 1024 * 1
 export const uploadPostMedia = createUploader('posts', true, 50 * 1024 * 1024);
 export const uploadChronicleMedia = createUploader('chronicles', true, 40 * 1024 * 1024);
 export const uploadInsightMedia = createUploader('insights', true, 80 * 1024 * 1024);
+export const uploadAudioTrack = createUploader('audio', false, 20 * 1024 * 1024, true, true);
 
 export function getMediaKindFromMime(mime: string): 'image' | 'video' | 'audio' {
   if (mime.startsWith('video/')) return 'video';

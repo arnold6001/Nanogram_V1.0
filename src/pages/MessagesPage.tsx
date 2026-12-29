@@ -7,10 +7,18 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
   Globe2,
   Heart,
   Home,
+  ImageOff,
   ImagePlus,
+  KeyRound,
+  Lock,
+  Maximize2,
   MessageCircle,
   Mic,
   Palette,
@@ -18,32 +26,45 @@ import {
   Phone,
   Plus,
   PlusSquare,
+  Radio,
   Reply,
   Search,
   Send,
   Settings,
+  Share2,
   Smile,
   SmilePlus,
   Sparkles,
   SquarePen,
   Trash2,
+  Users,
   Video,
   X,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { ChatCallModal } from '../components/ChatCallModal';
+import { CreateGroupModal } from '../components/CreateGroupModal';
+import { GroupChatPanel } from '../components/GroupChatPanel';
 import { MediaFrame } from '../components/MediaFrame';
 import { NotesBar } from '../components/NotesBar';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
-import type { ConversationItem, DirectMessage, UserSummary } from '../types';
+import type {
+  ConversationItem,
+  DirectMessage,
+  GroupChatSummary,
+  PulseRoom,
+  PulseRoomMember,
+  PulseRoomMessage,
+  UserSummary,
+} from '../types';
 
 const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
 const QUICK_STICKERS = ['😂', '❤️', '🔥', '🥹', '🙌', '😍', '🤝', '💯', '🎉', '😎', '🙏', '✨'];
 
-type ChatThemeId = 'berry' | 'ocean' | 'emerald' | 'classic';
+type ChatThemeId = 'berry' | 'ocean' | 'emerald' | 'classic' | 'sunset' | 'obsidian';
 const CHAT_THEMES: Record<ChatThemeId, { label: string; bubble: string; swatch: string }> = {
   berry: {
     label: 'Midnight Berry',
@@ -65,6 +86,16 @@ const CHAT_THEMES: Record<ChatThemeId, { label: string; bubble: string; swatch: 
     bubble: 'linear-gradient(135deg, #0095f6 0%, #3b82f6 100%)',
     swatch: '#0095f6',
   },
+  sunset: {
+    label: 'Sunset Flare',
+    bubble: 'linear-gradient(135deg, #f97316 0%, #ec4899 55%, #db2777 100%)',
+    swatch: '#f97316',
+  },
+  obsidian: {
+    label: 'Obsidian Noir',
+    bubble: 'linear-gradient(135deg, #27272a 0%, #09090b 100%)',
+    swatch: '#71717a',
+  },
 };
 
 function formatChatDivider(ts: number): string {
@@ -84,6 +115,8 @@ function formatChatDivider(ts: number): string {
 interface MessagesPageProps {
   initialPeerId?: number | null;
   initialPeerUsername?: string | null;
+  initialGroupId?: number | null;
+  initialRoomId?: number | null;
   onNavigate: (path: string) => void;
   onOpenCreate?: () => void;
   unreadNotificationsCount?: number;
@@ -92,6 +125,8 @@ interface MessagesPageProps {
 export function MessagesPage({
   initialPeerId = null,
   initialPeerUsername = null,
+  initialGroupId = null,
+  initialRoomId = null,
   onNavigate,
   onOpenCreate,
   unreadNotificationsCount = 0,
@@ -115,6 +150,57 @@ export function MessagesPage({
   const [replyTarget, setReplyTarget] = useState<DirectMessage | null>(null);
   const [editingMessage, setEditingMessage] = useState<DirectMessage | null>(null);
   const [attachment, setAttachment] = useState<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' } | null>(null);
+  const [attachmentViewOnce, setAttachmentViewOnce] = useState(false);
+  const [lightboxMedia, setLightboxMedia] = useState<{
+    url: string;
+    kind: 'image' | 'video';
+    senderName: string;
+    isViewOnce: boolean;
+  } | null>(null);
+  const [viewOnceOpeningId, setViewOnceOpeningId] = useState<number | null>(null);
+  const [brokenMediaIds, setBrokenMediaIds] = useState<Record<number, boolean>>({});
+  const [inboxTab, setInboxTab] = useState<'chats' | 'groups' | 'rooms'>('chats');
+  const [groupInboxFilter, setGroupInboxFilter] = useState<'all' | 'unread' | 'admin'>('all');
+  const [groups, setGroups] = useState<GroupChatSummary[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(false);
+  const [activeGroup, setActiveGroup] = useState<GroupChatSummary | null>(null);
+  const [createGroupOpen, setCreateGroupOpen] = useState(false);
+  const [joinCodeOpen, setJoinCodeOpen] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [joiningGroup, setJoiningGroup] = useState(false);
+  const [activeGroupCall, setActiveGroupCall] = useState<{ kind: 'audio' | 'video'; group: GroupChatSummary } | null>(null);
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false);
+  const [threadSearchQuery, setThreadSearchQuery] = useState('');
+  const [pulseRooms, setPulseRooms] = useState<PulseRoom[]>([]);
+  const [pulseRoomsLoading, setPulseRoomsLoading] = useState(false);
+  const [pulseFilter, setPulseFilter] = useState<'all' | 'joined' | 'mine'>('all');
+  const [activePulseRoom, setActivePulseRoom] = useState<PulseRoom | null>(null);
+  const [pulseMessages, setPulseMessages] = useState<PulseRoomMessage[]>([]);
+  const [pulseMessagesLoading, setPulseMessagesLoading] = useState(false);
+  const [pulseDraft, setPulseDraft] = useState('');
+  const [pulseAttachment, setPulseAttachment] = useState<{ mediaUrl: string; mediaKind: 'image' | 'video' } | null>(null);
+  const [pulseUploading, setPulseUploading] = useState(false);
+  const [pulseSearchOpen, setPulseSearchOpen] = useState(false);
+  const [pulseSearchQuery, setPulseSearchQuery] = useState('');
+  const [pulseMembersOpen, setPulseMembersOpen] = useState(false);
+  const [pulseMembers, setPulseMembers] = useState<PulseRoomMember[]>([]);
+  const [pulseMembersLoading, setPulseMembersLoading] = useState(false);
+  const [editRoomOpen, setEditRoomOpen] = useState(false);
+  const [editRoomTitle, setEditRoomTitle] = useState('');
+  const [editRoomDesc, setEditRoomDesc] = useState('');
+  const [editRoomColor, setEditRoomColor] = useState('#2563eb');
+  const [savingRoom, setSavingRoom] = useState(false);
+  const [copiedRoomLink, setCopiedRoomLink] = useState(false);
+  const [confirmDeletePulseMsgId, setConfirmDeletePulseMsgId] = useState<number | null>(null);
+  const [copiedBroadcastId, setCopiedBroadcastId] = useState<number | null>(null);
+  const pulseFileInputRef = useRef<HTMLInputElement>(null);
+  const [sendingPulse, setSendingPulse] = useState(false);
+  const [createRoomOpen, setCreateRoomOpen] = useState(false);
+  const [newRoomTitle, setNewRoomTitle] = useState('');
+  const [newRoomDesc, setNewRoomDesc] = useState('');
+  const [newRoomColor, setNewRoomColor] = useState('#2563eb');
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [confirmDeleteRoom, setConfirmDeleteRoom] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [recordingSec, setRecordingSec] = useState(0);
@@ -166,6 +252,9 @@ export function MessagesPage({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [activeCall, setActiveCall] = useState<'audio' | 'video' | null>(null);
   const [heartPopId, setHeartPopId] = useState<number | null>(null);
+  const [userIsScrolledUp, setUserIsScrolledUp] = useState(false);
+  const [unreadNewCount, setUnreadNewCount] = useState(0);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const [chatTheme, setChatTheme] = useState<ChatThemeId>(() => {
     try {
       const saved = window.localStorage.getItem('nanogram.chatTheme') as ChatThemeId | null;
@@ -195,8 +284,97 @@ export function MessagesPage({
     }
   }, []);
 
+  const loadGroups = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ groups: GroupChatSummary[] }>('/api/groups');
+      setGroups(res.groups || []);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const loadPulseRooms = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ rooms: PulseRoom[] }>('/api/pulse-rooms');
+      setPulseRooms(res.rooms);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const openGroup = useCallback((group: GroupChatSummary) => {
+    setActivePeer(null);
+    setActivePulseRoom(null);
+    setActiveGroup(group);
+    setMessageError('');
+    setThreadSearchOpen(false);
+    setThreadSearchQuery('');
+  }, []);
+
+  const handleGroupUpdated = useCallback((updated: GroupChatSummary) => {
+    setActiveGroup((prev) => {
+      if (!prev || prev.id !== updated.id) return prev;
+      if (
+        prev.name === updated.name &&
+        prev.description === updated.description &&
+        prev.avatarUrl === updated.avatarUrl &&
+        prev.themeId === updated.themeId &&
+        prev.onlyAdminsSend === updated.onlyAdminsSend &&
+        prev.onlyAdminsEdit === updated.onlyAdminsEdit &&
+        prev.membersCount === updated.membersCount &&
+        prev.myRole === updated.myRole &&
+        prev.inviteCode === updated.inviteCode
+      ) {
+        return prev;
+      }
+      return { ...prev, ...updated };
+    });
+    setGroups((prev) => {
+      const idx = prev.findIndex((g) => g.id === updated.id);
+      if (idx === -1) return [updated, ...prev];
+      const existing = prev[idx];
+      if (
+        existing.name === updated.name &&
+        existing.avatarUrl === updated.avatarUrl &&
+        existing.themeId === updated.themeId &&
+        existing.membersCount === updated.membersCount
+      ) {
+        return prev;
+      }
+      const next = [...prev];
+      next[idx] = { ...existing, ...updated };
+      return next;
+    });
+  }, []);
+
+  const openPulseRoom = useCallback(async (room: PulseRoom) => {
+    setActivePeer(null);
+    setActiveGroup(null);
+    setActivePulseRoom(room);
+    setConfirmDeleteRoom(false);
+    setMessageError('');
+    setThreadSearchOpen(false);
+    setThreadSearchQuery('');
+    setPulseMessagesLoading(true);
+    try {
+      const res = await apiRequest<{ room: PulseRoom; messages: PulseRoomMessage[] }>(
+        `/api/pulse-rooms/${room.id}/messages`
+      );
+      setActivePulseRoom(res.room);
+      setPulseMessages(res.messages);
+    } catch {
+      setMessageError('Could not open this Pulse Room.');
+    } finally {
+      setPulseMessagesLoading(false);
+    }
+  }, []);
+
   const openThread = useCallback(async (peerId: number) => {
     try {
+      setActivePulseRoom(null);
+      setActiveGroup(null);
+      setThreadSearchOpen(false);
+      setThreadSearchQuery('');
       const res = await apiRequest<{
         peer: { id: number; username: string; displayName: string; avatarUrl: string; hasBadge?: boolean };
         messages: DirectMessage[];
@@ -216,14 +394,55 @@ export function MessagesPage({
     }
   }, [loadConversations]);
 
-  useEffect(() => {
-    loadConversations();
-  }, [loadConversations]);
+  const openNanoAiChat = useCallback(() => {
+    if (nanoBotInfo?.id) {
+      void openThread(nanoBotInfo.id);
+      return;
+    }
+    void apiRequest<{ peer: { id: number } }>('/api/messages/resolve/nano_ai')
+      .then((res) => openThread(res.peer.id))
+      .catch(() => setMessageError('Could not connect to Nano AI right now.'));
+  }, [nanoBotInfo, openThread]);
+
+  const handleJoinGroupByCode = async (e: FormEvent) => {
+    e.preventDefault();
+    const code = joinCodeInput.trim();
+    if (!code || joiningGroup) return;
+    setJoiningGroup(true);
+    setMessageError('');
+    try {
+      const res = await apiRequest<{ group: GroupChatSummary }>('/api/groups/join', {
+        method: 'POST',
+        body: { inviteCode: code },
+      });
+      setGroups((prev) => [res.group, ...prev.filter((g) => g.id !== res.group.id)]);
+      setJoinCodeInput('');
+      setJoinCodeOpen(false);
+      setInboxTab('groups');
+      openGroup(res.group);
+    } catch (err) {
+      setMessageError((err as Error).message || 'Could not join group.');
+    } finally {
+      setJoiningGroup(false);
+    }
+  };
 
   useEffect(() => {
-    const interval = window.setInterval(loadConversations, 8000);
+    loadConversations();
+    setGroupsLoading(true);
+    void loadGroups().finally(() => setGroupsLoading(false));
+    setPulseRoomsLoading(true);
+    void loadPulseRooms().finally(() => setPulseRoomsLoading(false));
+  }, [loadConversations, loadGroups, loadPulseRooms]);
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      loadConversations();
+      void loadGroups();
+      void loadPulseRooms();
+    }, 8000);
     return () => window.clearInterval(interval);
-  }, [loadConversations]);
+  }, [loadConversations, loadGroups, loadPulseRooms]);
 
   useEffect(() => {
     apiRequest<{
@@ -247,7 +466,29 @@ export function MessagesPage({
   }, []);
 
   useEffect(() => {
-    if (initialPeerId) {
+    if (initialGroupId) {
+      setInboxTab('groups');
+      apiRequest<{ group: GroupChatSummary }>(`/api/groups/${initialGroupId}`)
+        .then((res) => {
+          if (res.group) {
+            setGroups((prev) => [res.group, ...prev.filter((g) => g.id !== res.group.id)]);
+            openGroup(res.group);
+          }
+        })
+        .catch(() => {});
+    } else if (initialRoomId) {
+      setInboxTab('rooms');
+      apiRequest<{ room: PulseRoom; messages: PulseRoomMessage[] }>(
+        `/api/pulse-rooms/${initialRoomId}/messages`
+      )
+        .then((res) => {
+          setActivePeer(null);
+          setActiveGroup(null);
+          setActivePulseRoom(res.room);
+          setPulseMessages(res.messages);
+        })
+        .catch(() => {});
+    } else if (initialPeerId) {
       openThread(initialPeerId);
     } else if (initialPeerUsername) {
       apiRequest<{ peer: { id: number } }>(
@@ -260,11 +501,20 @@ export function MessagesPage({
           setSearchQuery(initialPeerUsername);
         });
     }
-  }, [initialPeerId, initialPeerUsername, openThread]);
+  }, [initialGroupId, initialPeerId, initialPeerUsername, initialRoomId, openGroup, openThread]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+    const container = scrollContainerRef.current;
+    if (!container) return;
+    const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 120;
+    if (!userIsScrolledUp || isNearBottom) {
+      endRef.current?.scrollIntoView({ behavior: 'smooth' });
+      setUserIsScrolledUp(false);
+      setUnreadNewCount(0);
+    } else if (messages.length > 0) {
+      setUnreadNewCount((c) => c + 1);
+    }
+  }, [messages, userIsScrolledUp]);
 
   // Keep the open conversation fresh for read receipts, typing status, and fast Nano AI replies.
   useEffect(() => {
@@ -280,6 +530,23 @@ export function MessagesPage({
     }, pollMs);
     return () => window.clearInterval(interval);
   }, [activePeer]);
+
+  // Keep the open Pulse Room fresh for live creator broadcasts and subscriber reactions.
+  useEffect(() => {
+    if (!activePulseRoom) return;
+    const roomId = activePulseRoom.id;
+    const interval = window.setInterval(() => {
+      apiRequest<{ room: PulseRoom; messages: PulseRoomMessage[] }>(
+        `/api/pulse-rooms/${roomId}/messages`
+      )
+        .then((res) => {
+          setActivePulseRoom((cur) => (cur && cur.id === roomId ? res.room : cur));
+          setPulseMessages(res.messages);
+        })
+        .catch(() => {});
+    }, 5000);
+    return () => window.clearInterval(interval);
+  }, [activePulseRoom?.id]);
 
   useEffect(() => {
     if (!searchQuery.trim()) {
@@ -323,17 +590,251 @@ export function MessagesPage({
           replyToId: replyTarget?.id,
           mediaUrl: attachment?.mediaUrl,
           mediaKind: attachment?.mediaKind,
+          viewOnce:
+            attachment && (attachment.mediaKind === 'image' || attachment.mediaKind === 'video')
+              ? attachmentViewOnce
+              : false,
         },
       });
       setMessages((prev) => [...prev, res.message]);
       setDraft('');
       setReplyTarget(null);
       setAttachment(null);
+      setAttachmentViewOnce(false);
       loadConversations();
     } catch (err) {
       setMessageError((err as Error).message);
     } finally {
       setSending(false);
+    }
+  };
+
+  const openViewOnceMedia = async (msg: DirectMessage) => {
+    if (!activePeer || msg.fromSelf || msg.viewedOnceAt || viewOnceOpeningId === msg.id) return;
+    setViewOnceOpeningId(msg.id);
+    setMessageError('');
+    try {
+      const res = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video'; viewedOnceAt: number }>(
+        `/api/messages/${msg.id}/view-once`,
+        { method: 'POST' }
+      );
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msg.id ? { ...m, viewedOnceAt: res.viewedOnceAt } : m))
+      );
+      setLightboxMedia({
+        url: res.mediaUrl,
+        kind: res.mediaKind === 'video' ? 'video' : 'image',
+        senderName: activePeer.displayName,
+        isViewOnce: true,
+      });
+    } catch (err) {
+      const messageText = err instanceof Error ? err.message : 'This view-once media is no longer available.';
+      setMessageError(messageText);
+      if (messageText.toLowerCase().includes('expired')) {
+        setMessages((prev) =>
+          prev.map((m) => (m.id === msg.id ? { ...m, viewedOnceAt: m.viewedOnceAt || Date.now() } : m))
+        );
+      }
+    } finally {
+      setViewOnceOpeningId(null);
+    }
+  };
+
+  const toggleJoinPulseRoom = async (room: PulseRoom) => {
+    try {
+      const res = await apiRequest<{ isMember: boolean; membersCount: number }>(
+        `/api/pulse-rooms/${room.id}/join`,
+        { method: 'POST' }
+      );
+      setPulseRooms((prev) =>
+        prev.map((r) =>
+          r.id === room.id ? { ...r, isMember: res.isMember, membersCount: res.membersCount } : r
+        )
+      );
+      setActivePulseRoom((prev) =>
+        prev && prev.id === room.id
+          ? { ...prev, isMember: res.isMember, membersCount: res.membersCount }
+          : prev
+      );
+    } catch (err) {
+      setMessageError((err as Error).message);
+    }
+  };
+
+  const createPulseRoom = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!newRoomTitle.trim() || creatingRoom) return;
+    setCreatingRoom(true);
+    setMessageError('');
+    try {
+      const res = await apiRequest<{ room: PulseRoom }>('/api/pulse-rooms', {
+        method: 'POST',
+        body: {
+          title: newRoomTitle.trim(),
+          description: newRoomDesc.trim(),
+          themeColor: newRoomColor,
+        },
+      });
+      setPulseRooms((prev) => [res.room, ...prev]);
+      setCreateRoomOpen(false);
+      setNewRoomTitle('');
+      setNewRoomDesc('');
+      setNewRoomColor('#2563eb');
+      setInboxTab('rooms');
+      await openPulseRoom(res.room);
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setCreatingRoom(false);
+    }
+  };
+
+  const uploadPulseAttachment = async (file: File) => {
+    if (!activePulseRoom) return;
+    setPulseUploading(true);
+    setMessageError('');
+    try {
+      const formData = new FormData();
+      formData.append('media', file);
+      const uploaded = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+        '/api/messages/upload',
+        { method: 'POST', body: formData }
+      );
+      if (uploaded.mediaKind !== 'image' && uploaded.mediaKind !== 'video') {
+        setMessageError('Attach a photo or video to your broadcast.');
+        return;
+      }
+      setPulseAttachment({ mediaUrl: uploaded.mediaUrl, mediaKind: uploaded.mediaKind });
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setPulseUploading(false);
+    }
+  };
+
+  const sendPulseBroadcast = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activePulseRoom || sendingPulse) return;
+    if (!pulseDraft.trim() && !pulseAttachment) return;
+    setSendingPulse(true);
+    setMessageError('');
+    try {
+      const res = await apiRequest<{ message: PulseRoomMessage }>(
+        `/api/pulse-rooms/${activePulseRoom.id}/messages`,
+        {
+          method: 'POST',
+          body: {
+            body: pulseDraft.trim(),
+            mediaUrl: pulseAttachment?.mediaUrl || '',
+            mediaKind: pulseAttachment?.mediaKind || '',
+          },
+        }
+      );
+      setPulseMessages((prev) => [...prev, res.message]);
+      setPulseDraft('');
+      setPulseAttachment(null);
+      void loadPulseRooms();
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setSendingPulse(false);
+    }
+  };
+
+  const savePulseRoomEdit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!activePulseRoom || !editRoomTitle.trim() || savingRoom) return;
+    setSavingRoom(true);
+    setMessageError('');
+    try {
+      const res = await apiRequest<{ room: { title: string; description: string; themeColor: string } }>(
+        `/api/pulse-rooms/${activePulseRoom.id}`,
+        {
+          method: 'PATCH',
+          body: {
+            title: editRoomTitle.trim(),
+            description: editRoomDesc.trim(),
+            themeColor: editRoomColor,
+          },
+        }
+      );
+      setActivePulseRoom((prev) => (prev ? { ...prev, ...res.room } : prev));
+      setPulseRooms((prev) =>
+        prev.map((r) => (r.id === activePulseRoom.id ? { ...r, ...res.room } : r))
+      );
+      setEditRoomOpen(false);
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setSavingRoom(false);
+    }
+  };
+
+  const openPulseMembers = async () => {
+    if (!activePulseRoom) return;
+    setPulseMembersOpen(true);
+    setPulseMembersLoading(true);
+    try {
+      const res = await apiRequest<{ members: PulseRoomMember[] }>(
+        `/api/pulse-rooms/${activePulseRoom.id}/members`
+      );
+      setPulseMembers(res.members || []);
+    } catch {
+      setPulseMembers([]);
+    } finally {
+      setPulseMembersLoading(false);
+    }
+  };
+
+  const deletePulseBroadcast = async (msgId: number) => {
+    if (!activePulseRoom) return;
+    if (confirmDeletePulseMsgId !== msgId) {
+      setConfirmDeletePulseMsgId(msgId);
+      return;
+    }
+    setConfirmDeletePulseMsgId(null);
+    try {
+      await apiRequest(`/api/pulse-rooms/${activePulseRoom.id}/messages/${msgId}`, {
+        method: 'DELETE',
+      });
+      setPulseMessages((prev) => prev.filter((m) => m.id !== msgId));
+      void loadPulseRooms();
+    } catch (err) {
+      setMessageError((err as Error).message);
+    }
+  };
+
+  const reactPulseMessage = async (msgId: number, emoji: string) => {
+    if (!activePulseRoom) return;
+    try {
+      await apiRequest(`/api/pulse-rooms/messages/${msgId}/react`, {
+        method: 'POST',
+        body: { emoji },
+      });
+      const res = await apiRequest<{ room: PulseRoom; messages: PulseRoomMessage[] }>(
+        `/api/pulse-rooms/${activePulseRoom.id}/messages`
+      );
+      setActivePulseRoom(res.room);
+      setPulseMessages(res.messages);
+    } catch (err) {
+      setMessageError((err as Error).message);
+    }
+  };
+
+  const deletePulseRoom = async () => {
+    if (!activePulseRoom) return;
+    if (!confirmDeleteRoom) {
+      setConfirmDeleteRoom(true);
+      return;
+    }
+    try {
+      await apiRequest(`/api/pulse-rooms/${activePulseRoom.id}`, { method: 'DELETE' });
+      setPulseRooms((prev) => prev.filter((r) => r.id !== activePulseRoom.id));
+      setActivePulseRoom(null);
+      setPulseMessages([]);
+      setConfirmDeleteRoom(false);
+    } catch (err) {
+      setMessageError((err as Error).message);
     }
   };
 
@@ -352,6 +853,7 @@ export function MessagesPage({
         { method: 'POST', body: formData }
       );
       setAttachment({ mediaUrl: uploaded.mediaUrl, mediaKind: uploaded.mediaKind });
+      setAttachmentViewOnce(false);
     } catch (err) {
       setMessageError((err as Error).message);
     } finally {
@@ -570,10 +1072,20 @@ export function MessagesPage({
 
   const lastOutgoingMessageId = [...messages].reverse().find((message) => message.fromSelf)?.id;
   const totalUnreadMessages = conversations.reduce((sum, conv) => sum + (conv.unreadCount || 0), 0);
+  const totalUnreadGroups = groups.reduce((sum, g) => sum + (g.muted ? 0 : g.unreadCount || 0), 0);
   const visibleConversations =
     inboxFilter === 'unread'
       ? conversations.filter((conv) => conv.unreadCount > 0)
       : conversations;
+  const trimmedThreadSearch = threadSearchQuery.trim().toLowerCase();
+  const displayedMessages = trimmedThreadSearch
+    ? messages.filter(
+        (m) =>
+          !m.isUnsent &&
+          (m.body.toLowerCase().includes(trimmedThreadSearch) ||
+            (m.sharedPost?.caption || '').toLowerCase().includes(trimmedThreadSearch))
+      )
+    : messages;
 
   return (
     <div className="max-w-6xl mx-auto px-0 lg:px-6 py-0 lg:py-5 h-dvh lg:h-screen flex">
@@ -587,7 +1099,7 @@ export function MessagesPage({
         {/* Left Inbox Pane */}
         <aside
           className={`${
-            activePeer ? 'hidden md:flex' : 'flex'
+            activePeer || activeGroup || activePulseRoom ? 'hidden md:flex' : 'flex'
           } flex-col w-full md:w-[370px] border-r-0 md:border-r shrink-0`}
           style={{ borderColor: 'var(--ng-border)', backgroundColor: 'var(--ng-bg)' }}
         >
@@ -674,6 +1186,17 @@ export function MessagesPage({
                     type="button"
                     onClick={() => {
                       setAccountMenuOpen(false);
+                      setCreateGroupOpen(true);
+                    }}
+                    className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:opacity-85 text-left"
+                  >
+                    <Users className="w-4 h-4 ng-muted" />
+                    <span>Create Group</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
                       onNavigate('/notifications');
                     }}
                     className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2.5 text-sm hover:opacity-85 text-left"
@@ -718,8 +1241,56 @@ export function MessagesPage({
             )}
           </div>
 
-          {/* Scrollable Inbox Body (Search Pill + Notes Bubbles + Conversations) */}
-          <div className="flex-1 overflow-y-auto pb-24 lg:pb-4">
+          {/* Chats vs Groups vs Pulse Rooms Tab Toggle */}
+          <div className="px-4 pb-2.5 border-b ng-border grid grid-cols-3 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setInboxTab('chats')}
+              className={`py-2 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1 transition-colors min-h-[38px] ${
+                inboxTab === 'chats'
+                  ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                  : 'ng-border ng-muted hover:opacity-85'
+              }`}
+            >
+              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>Chats</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInboxTab('groups')}
+              className={`py-2 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1 transition-colors min-h-[38px] ${
+                inboxTab === 'groups'
+                  ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                  : 'ng-border ng-muted hover:opacity-85'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5 shrink-0" />
+              <span>Groups</span>
+              {totalUnreadGroups > 0 && (
+                <span
+                  className="min-w-[16px] h-[16px] px-1 rounded-full text-[10px] font-bold text-white inline-flex items-center justify-center font-mono-num"
+                  style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                >
+                  {totalUnreadGroups > 99 ? '99+' : totalUnreadGroups}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setInboxTab('rooms')}
+              className={`py-2 rounded-xl text-xs font-semibold border inline-flex items-center justify-center gap-1 transition-colors min-h-[38px] ${
+                inboxTab === 'rooms'
+                  ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                  : 'ng-border ng-muted hover:opacity-85'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>Rooms</span>
+            </button>
+          </div>
+
+          {/* Scrollable Inbox Body */}
+          <div className="flex-1 overflow-y-auto pb-28 lg:pb-6 pt-2.5">
             {/* Rounded Search Pill */}
             <div className="px-4 pb-2.5">
               <div className="relative">
@@ -729,7 +1300,13 @@ export function MessagesPage({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search people or chats..."
+                  placeholder={
+                    inboxTab === 'groups'
+                      ? 'Search your groups...'
+                      : inboxTab === 'rooms'
+                        ? 'Search Pulse Rooms...'
+                        : 'Search people or chats...'
+                  }
                   className="w-full pl-11 pr-9 py-2.5 rounded-full ng-surface-alt text-[14px] outline-none border border-transparent focus:border-white/15 transition-colors"
                   style={{ color: 'var(--ng-text)' }}
                 />
@@ -746,6 +1323,324 @@ export function MessagesPage({
               </div>
             </div>
 
+            {inboxTab === 'groups' ? (
+              <div className="px-4 space-y-3">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCreateGroupOpen(true)}
+                    className="flex-1 py-2.5 px-3.5 rounded-2xl ng-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[42px]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Create Group</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setJoinCodeOpen((open) => !open)}
+                    className={`px-3.5 py-2.5 rounded-2xl border text-xs font-semibold inline-flex items-center justify-center gap-1.5 min-h-[42px] transition-colors ${
+                      joinCodeOpen
+                        ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                        : 'ng-border ng-surface-alt hover:opacity-85'
+                    }`}
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Join code</span>
+                  </button>
+                </div>
+
+                {joinCodeOpen && (
+                  <form
+                    onSubmit={(e) => void handleJoinGroupByCode(e)}
+                    className="p-3 rounded-2xl border ng-border ng-surface-alt space-y-2"
+                  >
+                    <label className="text-[11px] font-semibold ng-muted block">
+                      Enter a group invite code
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={joinCodeInput}
+                        onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                        placeholder="e.g. A1B2C3D4"
+                        maxLength={24}
+                        className="flex-1 min-w-0 px-3 py-2 rounded-xl border ng-border ng-surface text-xs font-mono-num uppercase outline-none"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!joinCodeInput.trim() || joiningGroup}
+                        className="px-3.5 py-2 rounded-xl ng-btn-primary text-xs font-semibold disabled:opacity-45 shrink-0"
+                      >
+                        {joiningGroup ? 'Joining…' : 'Join'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {groupsLoading ? (
+                  <p className="text-xs ng-muted text-center py-8">Loading groups…</p>
+                ) : (
+                  <>
+                    {groups.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        {(
+                          [
+                            { id: 'all', label: `All (${groups.length})` },
+                            { id: 'unread', label: 'Unread' },
+                            { id: 'admin', label: 'Admin' },
+                          ] as const
+                        ).map((pill) => (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setGroupInboxFilter(pill.id)}
+                            className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                              groupInboxFilter === pill.id
+                                ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                                : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
+                            }`}
+                          >
+                            {pill.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {(() => {
+                      const q = searchQuery.trim().toLowerCase();
+                      const byFilter =
+                        groupInboxFilter === 'unread'
+                          ? groups.filter((g) => g.unreadCount > 0 && !g.muted)
+                          : groupInboxFilter === 'admin'
+                            ? groups.filter((g) => g.myRole === 'owner' || g.myRole === 'admin')
+                            : groups;
+                      const filteredGroups = q
+                        ? byFilter.filter(
+                            (g) =>
+                              g.name.toLowerCase().includes(q) ||
+                              g.description.toLowerCase().includes(q) ||
+                              (g.lastMessage?.body || '').toLowerCase().includes(q)
+                          )
+                        : byFilter;
+                      if (filteredGroups.length === 0) {
+                        return (
+                          <div className="p-8 text-center space-y-2.5 border ng-border rounded-2xl ng-surface-alt">
+                            <Users className="w-8 h-8 mx-auto ng-muted opacity-60" />
+                            <p className="text-sm font-semibold">
+                              {q || groupInboxFilter !== 'all' ? 'No matching groups' : 'No group chats yet'}
+                            </p>
+                            <p className="text-xs ng-muted">
+                              {groupInboxFilter !== 'all'
+                                ? 'Switch the filter above to see all your groups.'
+                                : 'Create a group with admin permissions, polls, announcements, and shared media—or join with an invite code.'}
+                            </p>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="space-y-1.5">
+                          {filteredGroups.map((g) => {
+                            const selected = activeGroup?.id === g.id;
+                            const isUnread = g.unreadCount > 0 && !g.muted;
+                            const preview = g.lastMessage
+                              ? g.lastMessage.isSystem
+                                ? g.lastMessage.body
+                                : g.lastMessage.fromSelf
+                                  ? `You: ${g.lastMessage.body}`
+                                  : `@${g.lastMessage.senderUsername}: ${g.lastMessage.body}`
+                              : `${g.membersCount} member${g.membersCount === 1 ? '' : 's'} · Tap to chat`;
+                            return (
+                              <button
+                                key={g.id}
+                                type="button"
+                                onClick={() => openGroup(g)}
+                                className="w-full p-3 rounded-2xl border ng-border flex items-center gap-3 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/[0.04]"
+                                style={{
+                                  backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
+                                }}
+                              >
+                                {g.avatarUrl ? (
+                                  <img
+                                    src={g.avatarUrl}
+                                    alt={g.name}
+                                    className="w-12 h-12 rounded-2xl object-cover shrink-0 border ng-border"
+                                  />
+                                ) : (
+                                  <div
+                                    className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-display font-bold text-base shrink-0 shadow-sm"
+                                    style={{ background: CHAT_THEMES[g.themeId || 'berry'].bubble }}
+                                  >
+                                    {g.name.slice(0, 2).toUpperCase()}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 text-sm">
+                                    <span className={`truncate ${isUnread ? 'font-bold' : 'font-semibold'}`}>
+                                      {g.name}
+                                    </span>
+                                    {g.onlyAdminsSend && <Lock className="w-3 h-3 ng-muted shrink-0" />}
+                                    {(g.myRole === 'owner' || g.myRole === 'admin') && (
+                                      <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold uppercase tracking-wider bg-[#5b9bff]/15 text-[#5b9bff] shrink-0">
+                                        {g.myRole}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div
+                                    className={`text-xs truncate mt-0.5 ${
+                                      isUnread ? 'font-semibold' : 'ng-muted'
+                                    }`}
+                                    style={isUnread ? { color: 'var(--ng-text)' } : undefined}
+                                  >
+                                    {preview}
+                                  </div>
+                                </div>
+                                <div className="flex flex-col items-end gap-1 shrink-0">
+                                  {g.lastMessage && (
+                                    <span className="text-[10px] ng-muted font-mono-num">
+                                      {formatRelativeTime(g.lastMessage.createdAt)}
+                                    </span>
+                                  )}
+                                  {isUnread && (
+                                    <span
+                                      className="min-w-[20px] h-[20px] px-1.5 rounded-full text-[10px] font-bold text-white inline-flex items-center justify-center font-mono-num"
+                                      style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                                    >
+                                      {g.unreadCount > 99 ? '99+' : g.unreadCount}
+                                    </span>
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </>
+                )}
+              </div>
+            ) : inboxTab === 'rooms' ? (
+              <div className="px-4 space-y-3">
+                <button
+                  type="button"
+                  onClick={() => setCreateRoomOpen(true)}
+                  className="w-full py-2.5 px-3.5 rounded-2xl ng-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-2 min-h-[42px]"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>New Pulse Room</span>
+                </button>
+                {pulseRooms.length > 0 && (
+                  <div className="flex items-center gap-1.5">
+                    {(
+                      [
+                        { id: 'all', label: `All (${pulseRooms.length})` },
+                        { id: 'joined', label: 'Joined' },
+                        { id: 'mine', label: 'My Rooms' },
+                      ] as const
+                    ).map((pill) => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => setPulseFilter(pill.id)}
+                        className={`px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                          pulseFilter === pill.id
+                            ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                            : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
+                        }`}
+                      >
+                        {pill.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {pulseRoomsLoading ? (
+                  <p className="text-xs ng-muted text-center py-8">Loading Pulse Rooms…</p>
+                ) : (
+                  (() => {
+                    const q = searchQuery.trim().toLowerCase();
+                    const byFilter =
+                      pulseFilter === 'joined'
+                        ? pulseRooms.filter((r) => r.isMember)
+                        : pulseFilter === 'mine'
+                          ? pulseRooms.filter((r) => r.isCreator)
+                          : pulseRooms;
+                    const filtered = q
+                      ? byFilter.filter(
+                          (r) =>
+                            r.title.toLowerCase().includes(q) ||
+                            r.description.toLowerCase().includes(q) ||
+                            r.creator.displayName.toLowerCase().includes(q) ||
+                            r.creator.username.toLowerCase().includes(q)
+                        )
+                      : byFilter;
+                    if (filtered.length === 0) {
+                      return (
+                        <div className="p-8 text-center space-y-2 border ng-border rounded-2xl ng-surface-alt">
+                          <Radio className="w-8 h-8 mx-auto ng-muted opacity-60" />
+                          <p className="text-sm font-semibold">
+                            {pulseFilter !== 'all' || q ? 'No matching Pulse Rooms' : 'No Pulse Rooms yet'}
+                          </p>
+                          <p className="text-xs ng-muted">
+                            Create a creator broadcast room to share live updates, photos, and videos with subscribers.
+                          </p>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="space-y-1.5">
+                        {filtered.map((room) => {
+                          const selected = activePulseRoom?.id === room.id;
+                          return (
+                            <button
+                              key={room.id}
+                              type="button"
+                              onClick={() => void openPulseRoom(room)}
+                              className="w-full p-3 rounded-2xl border ng-border flex items-center gap-3 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/[0.04]"
+                              style={{
+                                backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
+                              }}
+                            >
+                              <div
+                                className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm"
+                                style={{ backgroundColor: room.themeColor || '#2563eb' }}
+                              >
+                                <Radio className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 text-sm font-semibold">
+                                  <span className="truncate">{room.title}</span>
+                                  {room.creator.hasBadge && <VerifiedBadge size="xs" />}
+                                </div>
+                                <p className="text-[11px] ng-muted truncate">
+                                  @{room.creator.username} · {room.membersCount} member
+                                  {room.membersCount === 1 ? '' : 's'}
+                                  {typeof room.messagesCount === 'number' && room.messagesCount > 0
+                                    ? ` · ${room.messagesCount} post${room.messagesCount === 1 ? '' : 's'}`
+                                    : ''}
+                                </p>
+                                {room.lastMessageBody && (
+                                  <p className="text-xs ng-muted truncate mt-0.5">{room.lastMessageBody}</p>
+                                )}
+                              </div>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border shrink-0 ${
+                                  room.isCreator
+                                    ? 'border-[#5b9bff] text-[#5b9bff]'
+                                    : room.isMember
+                                      ? 'border-emerald-500/50 text-emerald-400'
+                                      : 'ng-border ng-muted'
+                                }`}
+                              >
+                                {room.isCreator ? 'Creator' : room.isMember ? 'Joined' : 'Open'}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()
+                )}
+              </div>
+            ) : (
+              <>
+
             {/* 24-Hour Status Notes Row (only when not actively searching) */}
             {!searchQuery.trim() && (
               <div className="pb-2">
@@ -759,44 +1654,17 @@ export function MessagesPage({
                     if (match) {
                       void openThread(match.peer.id);
                     } else {
-                      setSearchQuery(username);
-                      searchInputRef.current?.focus();
+                      void apiRequest<{ peer: { id: number } }>(
+                        `/api/messages/resolve/${encodeURIComponent(username)}`
+                      )
+                        .then((res) => openThread(res.peer.id))
+                        .catch(() => {
+                          setSearchQuery(username);
+                          searchInputRef.current?.focus();
+                        });
                     }
                   }}
                 />
-              </div>
-            )}
-
-            {/* Pinned Nano AI (@nano_ai) Quick Entry */}
-            {!searchQuery.trim() && nanoBotInfo && (
-              <div className="px-4 pb-2">
-                <button
-                  type="button"
-                  onClick={() => void openThread(nanoBotInfo.id)}
-                  className="w-full p-2.5 rounded-2xl border ng-border ng-surface-alt hover:opacity-90 transition-opacity flex items-center gap-3 text-left"
-                >
-                  <img
-                    src={nanoBotInfo.avatarUrl || '/nanobot-avatar.svg'}
-                    alt="Nano AI"
-                    className="w-10 h-10 rounded-full shrink-0 border border-white/15 object-cover"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 text-sm font-semibold">
-                      <span className="truncate">Nano AI</span>
-                      <VerifiedBadge size="xs" />
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
-                    </div>
-                    <div className="text-[11px] ng-muted truncate">
-                      Self-aware assistant · learns as you chat
-                    </div>
-                  </div>
-                  <span
-                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0"
-                    style={{ backgroundColor: 'var(--ng-brand-blue)', color: '#ffffff' }}
-                  >
-                    Ask
-                  </span>
-                </button>
               </div>
             )}
 
@@ -938,11 +1806,13 @@ export function MessagesPage({
                 })
               )}
             </div>
+              </>
+            )}
           </div>
         </aside>
 
-        {/* Right Chat Thread */}
-        <section className={`${activePeer ? 'flex' : 'hidden md:flex'} flex-col flex-1 min-w-0`}>
+        {/* Right Chat Thread, Group Chat, or Pulse Room */}
+        <section className={`${activePeer || activeGroup || activePulseRoom ? 'flex' : 'hidden md:flex'} flex-col flex-1 min-w-0`}>
           {activePeer ? (
             <>
               <div className="px-4 py-3 border-b ng-border flex items-center gap-3">
@@ -987,6 +1857,19 @@ export function MessagesPage({
                       )}
                     </div>
                   </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setThreadSearchOpen((open) => !open);
+                    setThreadSearchQuery('');
+                  }}
+                  aria-label="Search in conversation"
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                    threadSearchOpen ? 'bg-[#5b9bff]/15 text-[#5b9bff]' : 'hover:bg-white/10'
+                  }`}
+                >
+                  <Search className="w-4 h-4" />
                 </button>
                 {!isNanoBotActive && (
                   <div className="flex items-center gap-1 shrink-0">
@@ -1087,7 +1970,65 @@ export function MessagesPage({
                 )}
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+              {threadSearchOpen && (
+                <div className="px-4 py-2 border-b ng-border ng-surface-alt flex items-center gap-2">
+                  <Search className="w-4 h-4 ng-muted shrink-0" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={threadSearchQuery}
+                    onChange={(e) => setThreadSearchQuery(e.target.value)}
+                    placeholder={`Search messages with @${activePeer.username}…`}
+                    className="flex-1 min-w-0 bg-transparent text-xs outline-none"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                  {trimmedThreadSearch && (
+                    <span className="text-[11px] ng-muted font-mono-num shrink-0">
+                      {displayedMessages.length} {displayedMessages.length === 1 ? 'match' : 'matches'}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setThreadSearchOpen(false);
+                      setThreadSearchQuery('');
+                    }}
+                    aria-label="Close message search"
+                    className="p-1 ng-muted hover:opacity-80"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              <div
+                ref={scrollContainerRef}
+                onScroll={(e) => {
+                  const target = e.currentTarget;
+                  const distanceToBottom = target.scrollHeight - target.scrollTop - target.clientHeight;
+                  const scrolledUp = distanceToBottom > 140;
+                  setUserIsScrolledUp(scrolledUp);
+                  if (!scrolledUp) {
+                    setUnreadNewCount(0);
+                  }
+                }}
+                className="flex-1 overflow-y-auto p-4 space-y-3 relative"
+              >
+                {unreadNewCount > 0 && userIsScrolledUp && (
+                  <div className="sticky top-2 z-20 flex justify-center pointer-events-none">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUserIsScrolledUp(false);
+                        setUnreadNewCount(0);
+                        endRef.current?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="pointer-events-auto px-4 py-1.5 rounded-full text-xs font-semibold ng-btn-primary shadow-lg inline-flex items-center gap-1.5 animate-bounce"
+                    >
+                      <span>↓ {unreadNewCount} new {unreadNewCount === 1 ? 'message' : 'messages'}</span>
+                    </button>
+                  </div>
+                )}
                 {messages.length === 0 && (
                   <div className="py-12 flex flex-col items-center gap-4 text-center">
                     <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="lg" />
@@ -1125,8 +2066,14 @@ export function MessagesPage({
                   </div>
                 )}
 
-                {messages.map((msg, idx) => {
-                  const prev = idx > 0 ? messages[idx - 1] : null;
+                {trimmedThreadSearch && displayedMessages.length === 0 && messages.length > 0 && (
+                  <p className="text-xs ng-muted text-center py-8">
+                    No messages matched “{threadSearchQuery}”.
+                  </p>
+                )}
+
+                {displayedMessages.map((msg, idx) => {
+                  const prev = idx > 0 ? displayedMessages[idx - 1] : null;
                   const showDivider =
                     !prev ||
                     msg.createdAt - prev.createdAt > 25 * 60 * 1000 ||
@@ -1134,7 +2081,7 @@ export function MessagesPage({
                   const isLastIncoming =
                     !msg.fromSelf &&
                     !msg.isUnsent &&
-                    !messages.slice(idx + 1).some((m) => !m.fromSelf && !m.isUnsent);
+                    !displayedMessages.slice(idx + 1).some((m) => !m.fromSelf && !m.isUnsent);
                   const activeTheme = CHAT_THEMES[chatTheme];
 
                   return (
@@ -1197,25 +2144,144 @@ export function MessagesPage({
                               <p className="px-3.5 py-2.5 text-sm italic opacity-75">Message unsent</p>
                             ) : (
                               <>
-                                {msg.mediaUrl && msg.mediaKind === 'image' && (
-                                  <img src={msg.mediaUrl} alt="Shared image" className="max-h-80 max-w-full object-contain" />
-                                )}
-                                {msg.mediaUrl && msg.mediaKind === 'video' && (
-                                  <video src={msg.mediaUrl} controls playsInline className="max-h-80 max-w-full" />
-                                )}
-                                {msg.mediaUrl && msg.mediaKind === 'audio' && (
-                                  <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px] max-w-[min(19rem,76vw)]">
-                                    <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
-                                      <Mic className="w-3.5 h-3.5 shrink-0" />
-                                      <span>Voice note</span>
+                                {msg.viewOnce ? (
+                                  msg.fromSelf ? (
+                                    <div className="px-4 py-2.5 flex items-center gap-2.5 min-w-[180px]">
+                                      <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                                        {msg.viewedOnceAt ? (
+                                          <EyeOff className="w-3.5 h-3.5" />
+                                        ) : (
+                                          <Eye className="w-3.5 h-3.5" />
+                                        )}
+                                      </span>
+                                      <div className="min-w-0 text-left">
+                                        <div className="text-xs font-semibold">
+                                          View-once {msg.mediaKind === 'video' ? 'video' : 'photo'}
+                                        </div>
+                                        <div className="text-[11px] opacity-80">
+                                          {msg.viewedOnceAt ? 'Opened' : 'Delivered · 1x'}
+                                        </div>
+                                      </div>
                                     </div>
-                                    <audio
-                                      src={msg.mediaUrl}
-                                      controls
-                                      preload="metadata"
-                                      className="w-full h-9"
-                                    />
-                                  </div>
+                                  ) : msg.viewedOnceAt ? (
+                                    <div className="px-4 py-2.5 flex items-center gap-2.5 opacity-75">
+                                      <span className="w-7 h-7 rounded-full bg-black/15 dark:bg-white/10 flex items-center justify-center shrink-0">
+                                        <EyeOff className="w-3.5 h-3.5" />
+                                      </span>
+                                      <div className="text-left">
+                                        <div className="text-xs font-semibold">Opened</div>
+                                        <div className="text-[11px] ng-muted">
+                                          View-once {msg.mediaKind === 'video' ? 'video' : 'photo'}
+                                        </div>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={viewOnceOpeningId === msg.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void openViewOnceMedia(msg);
+                                      }}
+                                      className="px-4 py-2.5 flex items-center gap-2.5 hover:opacity-85 transition-opacity text-left"
+                                    >
+                                      <span
+                                        className="w-7 h-7 rounded-full text-white flex items-center justify-center shrink-0"
+                                        style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                      </span>
+                                      <div className="min-w-0">
+                                        <div className="text-xs font-semibold">
+                                          {viewOnceOpeningId === msg.id
+                                            ? 'Opening…'
+                                            : msg.mediaKind === 'video'
+                                              ? 'View video'
+                                              : 'View photo'}
+                                        </div>
+                                        <div className="text-[11px] ng-muted">Tap to open once</div>
+                                      </div>
+                                    </button>
+                                  )
+                                ) : (
+                                  <>
+                                    {msg.mediaUrl && msg.mediaKind === 'image' && (
+                                      brokenMediaIds[msg.id] ? (
+                                        <div className="px-4 py-4 flex items-center gap-2 text-xs opacity-80 min-w-[180px]">
+                                          <ImageOff className="w-4 h-4 shrink-0" />
+                                          <span>Photo unavailable</span>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setLightboxMedia({
+                                              url: msg.mediaUrl!,
+                                              kind: 'image',
+                                              senderName: msg.fromSelf ? 'You' : activePeer.displayName,
+                                              isViewOnce: false,
+                                            });
+                                          }}
+                                          aria-label="Open full-size photo"
+                                          className="relative group block max-w-full focus:outline-none"
+                                        >
+                                          <img
+                                            src={msg.mediaUrl}
+                                            alt="Shared photo"
+                                            referrerPolicy="no-referrer"
+                                            onError={() =>
+                                              setBrokenMediaIds((prev) => ({ ...prev, [msg.id]: true }))
+                                            }
+                                            className="max-h-80 max-w-full object-contain block"
+                                          />
+                                          <span className="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                                            <Maximize2 className="w-3.5 h-3.5" />
+                                          </span>
+                                        </button>
+                                      )
+                                    )}
+                                    {msg.mediaUrl && msg.mediaKind === 'video' && (
+                                      <div className="relative" onClick={(e) => e.stopPropagation()}>
+                                        <video
+                                          src={msg.mediaUrl}
+                                          controls
+                                          playsInline
+                                          className="max-h-80 max-w-full block"
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setLightboxMedia({
+                                              url: msg.mediaUrl!,
+                                              kind: 'video',
+                                              senderName: msg.fromSelf ? 'You' : activePeer.displayName,
+                                              isViewOnce: false,
+                                            });
+                                          }}
+                                          aria-label="Expand video"
+                                          className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80"
+                                        >
+                                          <Maximize2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    )}
+                                    {msg.mediaUrl && msg.mediaKind === 'audio' && (
+                                      <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px] max-w-[min(19rem,76vw)]">
+                                        <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
+                                          <Mic className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Voice note</span>
+                                        </div>
+                                        <audio
+                                          src={msg.mediaUrl}
+                                          controls
+                                          preload="metadata"
+                                          className="w-full h-9"
+                                        />
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                                 {msg.sharedPost && (
                                   <button
@@ -1402,7 +2468,14 @@ export function MessagesPage({
                 )}
                 {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
                 {(replyTarget || editingMessage || attachment) && (
-                  <div className="flex items-center gap-2 text-xs ng-muted">
+                  <div className="flex items-center gap-2 text-xs ng-muted bg-black/5 dark:bg-white/[0.04] px-3 py-2 rounded-xl border ng-border">
+                    {attachment && attachment.mediaKind === 'image' && (
+                      <img
+                        src={attachment.mediaUrl}
+                        alt="Attachment preview"
+                        className="w-9 h-9 rounded-lg object-cover shrink-0 border ng-border"
+                      />
+                    )}
                     <span className="flex-1 truncate">
                       {editingMessage
                         ? 'Editing message'
@@ -1410,8 +2483,23 @@ export function MessagesPage({
                           ? `Replying to ${replyTarget.fromSelf ? 'yourself' : `@${activePeer.username}`}: ${replyTarget.body || 'attachment'}`
                           : attachment?.mediaKind === 'audio'
                             ? 'Voice message ready'
-                            : `${attachment?.mediaKind} ready to send`}
+                            : `${attachment?.mediaKind === 'image' ? 'Photo' : 'Video'} ready to send`}
                     </span>
+                    {attachment && (attachment.mediaKind === 'image' || attachment.mediaKind === 'video') && (
+                      <button
+                        type="button"
+                        onClick={() => setAttachmentViewOnce((v) => !v)}
+                        title="Recipients can open this media only once"
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 shrink-0 transition-colors ${
+                          attachmentViewOnce
+                            ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                            : 'ng-border ng-surface hover:opacity-85'
+                        }`}
+                      >
+                        <Eye className="w-3 h-3" />
+                        <span>{attachmentViewOnce ? 'View once · On' : 'View once'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1419,6 +2507,7 @@ export function MessagesPage({
                         setReplyTarget(null);
                         setEditingMessage(null);
                         setAttachment(null);
+                        setAttachmentViewOnce(false);
                       }}
                       aria-label="Cancel reply, edit, or attachment"
                       className="p-1"
@@ -1646,13 +2735,428 @@ export function MessagesPage({
                 )}
               </div>
             </>
+          ) : activeGroup ? (
+            <GroupChatPanel
+              group={activeGroup}
+              onBack={() => {
+                setActiveGroup(null);
+                onNavigate('/messages');
+              }}
+              onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
+              onGroupUpdated={handleGroupUpdated}
+              onGroupLeftOrDeleted={(groupId) => {
+                setActiveGroup(null);
+                setGroups((prev) => prev.filter((g) => g.id !== groupId));
+                onNavigate('/messages');
+              }}
+              onOpenLightbox={(media) => setLightboxMedia(media)}
+              onStartCall={(kind, grp) => setActiveGroupCall({ kind, group: grp })}
+              onStartNewGroup={() => setCreateGroupOpen(true)}
+            />
+          ) : activePulseRoom ? (
+            <>
+              <div className="px-4 py-3 border-b ng-border flex items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActivePulseRoom(null);
+                    setPulseSearchOpen(false);
+                    setPulseSearchQuery('');
+                  }}
+                  className="md:hidden min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ng-muted"
+                  aria-label="Back to Pulse Rooms"
+                >
+                  <ArrowLeft className="w-5 h-5" />
+                </button>
+                <div
+                  className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
+                  style={{ backgroundColor: activePulseRoom.themeColor || '#2563eb' }}
+                >
+                  <Radio className="w-4 h-4" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-sm font-semibold">
+                    <span className="truncate">{activePulseRoom.title}</span>
+                    {activePulseRoom.creator.hasBadge && <VerifiedBadge size="xs" />}
+                  </div>
+                  <div className="text-xs ng-muted inline-flex items-center gap-1.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/profile/${activePulseRoom.creator.username}`)}
+                      className="hover:underline truncate"
+                    >
+                      @{activePulseRoom.creator.username}
+                    </button>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() => void openPulseMembers()}
+                      className="inline-flex items-center gap-1 hover:underline shrink-0"
+                    >
+                      <Users className="w-3 h-3" />
+                      <span>
+                        {activePulseRoom.membersCount} member{activePulseRoom.membersCount === 1 ? '' : 's'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPulseSearchOpen((v) => !v);
+                      setPulseSearchQuery('');
+                    }}
+                    aria-label="Search broadcasts"
+                    title="Search broadcasts"
+                    className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                      pulseSearchOpen ? 'bg-[#5b9bff]/15 text-[#5b9bff]' : 'hover:bg-white/10 ng-muted'
+                    }`}
+                  >
+                    <Search className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = `${window.location.origin}/messages?room=${activePulseRoom.id}`;
+                      void navigator.clipboard.writeText(url);
+                      setCopiedRoomLink(true);
+                      window.setTimeout(() => setCopiedRoomLink(false), 1800);
+                    }}
+                    aria-label="Share Pulse Room link"
+                    title="Copy room invite link"
+                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 ng-muted"
+                  >
+                    {copiedRoomLink ? <Check className="w-4 h-4 text-emerald-500" /> : <Share2 className="w-4 h-4" />}
+                  </button>
+                  {activePulseRoom.isCreator ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditRoomTitle(activePulseRoom.title);
+                          setEditRoomDesc(activePulseRoom.description);
+                          setEditRoomColor(activePulseRoom.themeColor || '#2563eb');
+                          setEditRoomOpen(true);
+                        }}
+                        aria-label="Edit Pulse Room"
+                        title="Edit room info"
+                        className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 ng-muted"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deletePulseRoom()}
+                        className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 ${
+                          confirmDeleteRoom
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'ng-border text-rose-400 hover:bg-rose-500/10'
+                        }`}
+                      >
+                        {confirmDeleteRoom ? 'Confirm?' : 'Close'}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void toggleJoinPulseRoom(activePulseRoom)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${
+                        activePulseRoom.isMember ? 'border ng-border ng-surface-alt' : 'ng-btn-primary'
+                      }`}
+                    >
+                      {activePulseRoom.isMember ? 'Joined' : 'Join'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {pulseSearchOpen && (
+                <div className="px-4 py-2 border-b ng-border ng-surface-alt flex items-center gap-2">
+                  <Search className="w-4 h-4 ng-muted shrink-0" />
+                  <input
+                    type="text"
+                    autoFocus
+                    value={pulseSearchQuery}
+                    onChange={(e) => setPulseSearchQuery(e.target.value)}
+                    placeholder="Search broadcasts in this Pulse Room…"
+                    className="flex-1 min-w-0 bg-transparent text-xs outline-none"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPulseSearchOpen(false);
+                      setPulseSearchQuery('');
+                    }}
+                    aria-label="Close broadcast search"
+                    className="p-1 ng-muted"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {activePulseRoom.description && (
+                <div className="px-4 py-2 border-b ng-border ng-surface-alt text-xs ng-muted">
+                  {activePulseRoom.description}
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                {pulseMessagesLoading ? (
+                  <p className="text-xs ng-muted text-center py-10">Loading broadcasts…</p>
+                ) : (
+                  (() => {
+                    const pq = pulseSearchQuery.trim().toLowerCase();
+                    const visibleBroadcasts = pq
+                      ? pulseMessages.filter((pm) => pm.body.toLowerCase().includes(pq))
+                      : pulseMessages;
+                    if (visibleBroadcasts.length === 0) {
+                      return (
+                        <div className="text-center py-12 space-y-2">
+                          <Radio className="w-9 h-9 mx-auto ng-muted opacity-50" />
+                          <p className="text-sm font-semibold">
+                            {pq ? 'No matching broadcasts' : 'No broadcasts yet'}
+                          </p>
+                          <p className="text-xs ng-muted max-w-xs mx-auto">
+                            {pq
+                              ? `No updates matched “${pulseSearchQuery}”.`
+                              : activePulseRoom.isCreator
+                                ? 'Send your first text, photo, or video update below to notify subscribers.'
+                                : 'Check back soon for live updates from the creator.'}
+                          </p>
+                        </div>
+                      );
+                    }
+                    return visibleBroadcasts.map((pm) => (
+                      <div
+                        key={pm.id}
+                        className="rounded-2xl border ng-border ng-surface-alt p-3.5 space-y-2.5 max-w-xl"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Avatar src={pm.author.avatarUrl} name={pm.author.displayName} size="xs" />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1 text-xs font-semibold">
+                                <span className="truncate">{pm.author.displayName}</span>
+                                {pm.author.hasBadge && <VerifiedBadge size="xs" />}
+                              </div>
+                              <p className="text-[10px] ng-muted">{formatRelativeTime(pm.createdAt)}</p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {pm.body && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(pm.body);
+                                  setCopiedBroadcastId(pm.id);
+                                  window.setTimeout(() => setCopiedBroadcastId(null), 1500);
+                                }}
+                                aria-label="Copy broadcast text"
+                                title="Copy update"
+                                className="p-1.5 rounded-lg ng-muted hover:opacity-80"
+                              >
+                                {copiedBroadcastId === pm.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-500" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
+                            {activePulseRoom.isCreator && (
+                              <button
+                                type="button"
+                                onClick={() => void deletePulseBroadcast(pm.id)}
+                                aria-label="Delete broadcast"
+                                className={`px-2 py-1 rounded-lg text-[10px] font-semibold ${
+                                  confirmDeletePulseMsgId === pm.id
+                                    ? 'bg-rose-600 text-white'
+                                    : 'ng-muted hover:text-rose-400'
+                                }`}
+                              >
+                                {confirmDeletePulseMsgId === pm.id ? 'Delete?' : <Trash2 className="w-3.5 h-3.5" />}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {pm.mediaUrl && pm.mediaKind === 'image' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setLightboxMedia({
+                                url: pm.mediaUrl,
+                                kind: 'image',
+                                senderName: pm.author.displayName,
+                                isViewOnce: false,
+                              })
+                            }
+                            className="block w-full overflow-hidden rounded-xl border ng-border bg-black/20"
+                          >
+                            <img
+                              src={pm.mediaUrl}
+                              alt="Broadcast media"
+                              className="max-h-80 w-full object-contain"
+                            />
+                          </button>
+                        )}
+                        {pm.mediaUrl && pm.mediaKind === 'video' && (
+                          <video
+                            src={pm.mediaUrl}
+                            controls
+                            playsInline
+                            className="max-h-80 w-full rounded-xl border ng-border bg-black/30"
+                          />
+                        )}
+                        {pm.body && (
+                          <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">{pm.body}</p>
+                        )}
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {['❤️', '🔥', '👏', '🙌', '😮'].map((emoji) => {
+                            const hit = pm.reactions.find((r) => r.emoji === emoji);
+                            const active = Boolean(hit?.reactedByMe);
+                            return (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() => void reactPulseMessage(pm.id, emoji)}
+                                className={`px-2 py-0.5 rounded-full text-xs border inline-flex items-center gap-1 transition-colors ${
+                                  active
+                                    ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                                    : 'ng-border ng-surface hover:opacity-85'
+                                }`}
+                              >
+                                <span>{emoji}</span>
+                                {hit && hit.count > 0 && (
+                                  <span className="text-[11px] font-mono-num">{hit.count}</span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ));
+                  })()
+                )}
+              </div>
+
+              <div className="border-t ng-border p-3 pb-[86px] lg:pb-3 space-y-2">
+                {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
+                {activePulseRoom.isCreator ? (
+                  <>
+                    {pulseAttachment && (
+                      <div className="flex items-center gap-2 text-xs ng-surface-alt px-3 py-2 rounded-xl border ng-border">
+                        {pulseAttachment.mediaKind === 'image' ? (
+                          <img
+                            src={pulseAttachment.mediaUrl}
+                            alt="Attachment preview"
+                            className="w-9 h-9 rounded-lg object-cover border ng-border shrink-0"
+                          />
+                        ) : (
+                          <Video className="w-5 h-5 ng-muted shrink-0" />
+                        )}
+                        <span className="flex-1 truncate">
+                          {pulseAttachment.mediaKind === 'image' ? 'Photo ready to broadcast' : 'Video ready to broadcast'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setPulseAttachment(null)}
+                          aria-label="Remove media"
+                          className="p-1 ng-muted"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    )}
+                    <form
+                      onSubmit={(e) => void sendPulseBroadcast(e)}
+                      className="flex items-center gap-2 pl-2 pr-1.5 py-1.5 rounded-full border ng-border ng-surface-alt min-h-[48px]"
+                    >
+                      <input
+                        ref={pulseFileInputRef}
+                        type="file"
+                        accept="image/*,video/*"
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) void uploadPulseAttachment(file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => pulseFileInputRef.current?.click()}
+                        disabled={pulseUploading}
+                        aria-label="Attach photo or video to broadcast"
+                        className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 disabled:opacity-45 shrink-0"
+                      >
+                        <ImagePlus className="w-5 h-5" />
+                      </button>
+                      <input
+                        type="text"
+                        value={pulseDraft}
+                        onChange={(e) => setPulseDraft(e.target.value)}
+                        placeholder={pulseUploading ? 'Uploading media…' : 'Broadcast an update to your Pulse Room...'}
+                        maxLength={600}
+                        className="flex-1 min-w-0 bg-transparent text-sm outline-none"
+                        style={{ color: 'var(--ng-text)' }}
+                      />
+                      <button
+                        type="submit"
+                        disabled={(!pulseDraft.trim() && !pulseAttachment) || sendingPulse || pulseUploading}
+                        aria-label="Send broadcast"
+                        className="h-9 px-4 rounded-full ng-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Broadcast</span>
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-2xl ng-surface-alt border ng-border">
+                    <span className="text-xs ng-muted">
+                      Creator broadcast channel · React to updates above
+                    </span>
+                    {!activePulseRoom.isMember && (
+                      <button
+                        type="button"
+                        onClick={() => void toggleJoinPulseRoom(activePulseRoom)}
+                        className="px-3.5 py-1.5 rounded-xl ng-btn-primary text-xs font-semibold shrink-0"
+                      >
+                        Join Pulse Room
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
           ) : (
-            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-2">
+            <div className="flex-1 flex flex-col items-center justify-center p-8 text-center gap-3">
               <MessageCircle className="w-10 h-10 ng-muted opacity-50" />
-              <h2 className="font-display text-lg font-bold">Direct Messages</h2>
+              <h2 className="font-display text-lg font-bold">Messages, Groups & Pulse Rooms</h2>
               <p className="text-sm ng-muted max-w-xs">
-                Select a conversation or search for any verified user to start chatting or sharing Posts and Insights.
+                Select a conversation, start a group chat with admin controls, or join a Pulse Room to follow creator broadcasts.
               </p>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCreateGroupOpen(true)}
+                  className="px-4 py-2 rounded-xl ng-btn-primary text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Create Group</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={openNanoAiChat}
+                  className="px-4 py-2 rounded-xl border ng-border ng-surface-alt text-xs font-semibold inline-flex items-center gap-1.5 hover:opacity-85"
+                >
+                  <Sparkles className="w-3.5 h-3.5" style={{ color: 'var(--ng-brand-blue)' }} />
+                  <span>Chat with Nano AI</span>
+                </button>
+              </div>
             </div>
           )}
         </section>
@@ -2043,6 +3547,374 @@ export function MessagesPage({
               .catch(() => {});
           }}
         />
+      )}
+      {lightboxMedia && (
+        <div
+          className="fixed inset-0 z-[90] bg-black/95 backdrop-blur-sm flex flex-col items-center justify-between p-4"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between gap-3 text-white">
+            <div className="flex items-center gap-2 min-w-0">
+              {lightboxMedia.isViewOnce && (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/15 text-xs font-semibold">
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>View once · disappears when closed</span>
+                </span>
+              )}
+              <span className="text-sm font-semibold truncate">{lightboxMedia.senderName}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {!lightboxMedia.isViewOnce && (
+                <a
+                  href={lightboxMedia.url}
+                  download
+                  onClick={(e) => e.stopPropagation()}
+                  aria-label="Download media"
+                  className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+                >
+                  <Download className="w-5 h-5" />
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setLightboxMedia(null)}
+                aria-label="Close viewer"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="flex-1 w-full max-w-4xl flex items-center justify-center py-4 min-h-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {lightboxMedia.kind === 'video' ? (
+              <video
+                src={lightboxMedia.url}
+                controls
+                autoPlay
+                playsInline
+                controlsList={lightboxMedia.isViewOnce ? 'nodownload' : undefined}
+                onContextMenu={lightboxMedia.isViewOnce ? (e) => e.preventDefault() : undefined}
+                className="max-h-full max-w-full rounded-2xl shadow-2xl"
+              />
+            ) : (
+              <img
+                src={lightboxMedia.url}
+                alt="Full view"
+                referrerPolicy="no-referrer"
+                onContextMenu={lightboxMedia.isViewOnce ? (e) => e.preventDefault() : undefined}
+                draggable={!lightboxMedia.isViewOnce}
+                className="max-h-full max-w-full object-contain rounded-2xl shadow-2xl select-none"
+              />
+            )}
+          </div>
+          <div className="text-[11px] text-white/60">
+            {lightboxMedia.isViewOnce
+              ? 'This media has now been viewed and cannot be reopened.'
+              : 'Tap outside or press close to return to chat'}
+          </div>
+        </div>
+      )}
+
+      {createRoomOpen && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setCreateRoomOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void createPulseRoom(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md ng-surface border ng-border rounded-3xl p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Radio className="w-5 h-5 text-[#5b9bff]" />
+                <h2 className="font-display text-base font-bold">Create Pulse Room</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateRoomOpen(false)}
+                aria-label="Close modal"
+                className="w-8 h-8 rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold ng-muted">Room name</label>
+              <input
+                type="text"
+                value={newRoomTitle}
+                onChange={(e) => setNewRoomTitle(e.target.value)}
+                placeholder="e.g. Behind the Scenes"
+                maxLength={60}
+                required
+                className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold ng-muted">Topic or description (optional)</label>
+              <textarea
+                value={newRoomDesc}
+                onChange={(e) => setNewRoomDesc(e.target.value)}
+                placeholder="What updates will you share here?"
+                maxLength={200}
+                rows={2}
+                className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold ng-muted">Accent color</label>
+              <div className="flex items-center gap-2">
+                {['#2563eb', '#9333ea', '#ec4899', '#10b981', '#f59e0b'].map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    onClick={() => setNewRoomColor(color)}
+                    aria-label={`Select color ${color}`}
+                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                      newRoomColor === color ? 'border-white scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: color }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCreateRoomOpen(false)}
+                className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!newRoomTitle.trim() || creatingRoom}
+                className="px-4 py-2 rounded-xl ng-btn-primary text-xs font-semibold disabled:opacity-45"
+              >
+                {creatingRoom ? 'Creating…' : 'Create Room'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {activeGroupCall && (
+        <ChatCallModal
+          peer={{
+            id: activeGroupCall.group.id,
+            username: `group_${activeGroupCall.group.id}`,
+            displayName: activeGroupCall.group.name,
+            avatarUrl: activeGroupCall.group.avatarUrl,
+          }}
+          kind={activeGroupCall.kind}
+          isGroup={true}
+          onEnd={(durationSec) => {
+            const { kind: callKind, group: grp } = activeGroupCall;
+            setActiveGroupCall(null);
+            const durText =
+              durationSec >= 1
+                ? `${Math.floor(durationSec / 60)}:${String(durationSec % 60).padStart(2, '0')}`
+                : 'missed';
+            const body =
+              callKind === 'video'
+                ? `🎥 Group video call (${durText})`
+                : `📞 Group audio call (${durText})`;
+            void apiRequest(`/api/groups/${grp.id}/messages`, {
+              method: 'POST',
+              body: { body },
+            })
+              .then(() => {
+                void loadGroups();
+              })
+              .catch(() => {});
+          }}
+        />
+      )}
+
+      <CreateGroupModal
+        open={createGroupOpen}
+        onClose={() => setCreateGroupOpen(false)}
+        onCreated={(created) => {
+          setCreateGroupOpen(false);
+          setGroups((prev) => [created, ...prev.filter((g) => g.id !== created.id)]);
+          setInboxTab('groups');
+          openGroup(created);
+        }}
+      />
+
+      {editRoomOpen && activePulseRoom && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setEditRoomOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void savePulseRoomEdit(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md ng-surface border ng-border rounded-3xl p-5 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold">Edit Pulse Room</h2>
+              <button
+                type="button"
+                onClick={() => setEditRoomOpen(false)}
+                aria-label="Close modal"
+                className="w-8 h-8 rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold ng-muted">Room name</label>
+              <input
+                type="text"
+                required
+                maxLength={60}
+                value={editRoomTitle}
+                onChange={(e) => setEditRoomTitle(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-semibold ng-muted">Description</label>
+              <textarea
+                rows={2}
+                maxLength={200}
+                value={editRoomDesc}
+                onChange={(e) => setEditRoomDesc(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold ng-muted">Accent color</label>
+              <div className="flex items-center gap-2">
+                {['#2563eb', '#9333ea', '#ec4899', '#10b981', '#f59e0b'].map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    onClick={() => setEditRoomColor(color)}
+                    aria-label={`Select color ${color}`}
+                    className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                      editRoomColor === color ? 'border-white scale-110' : 'border-transparent'
+                    }`}
+                    style={{ backgroundColor: color }}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditRoomOpen(false)}
+                className="px-4 py-2 rounded-xl border ng-border text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={!editRoomTitle.trim() || savingRoom}
+                className="px-4 py-2 rounded-xl ng-btn-primary text-xs font-semibold disabled:opacity-45"
+              >
+                {savingRoom ? 'Saving…' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {pulseMembersOpen && activePulseRoom && (
+        <div
+          className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setPulseMembersOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md max-h-[80vh] ng-surface border ng-border rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="px-5 py-4 border-b ng-border flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#5b9bff]" />
+                <h2 className="font-display text-base font-bold">
+                  Pulse Room Subscribers ({activePulseRoom.membersCount})
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPulseMembersOpen(false)}
+                aria-label="Close subscribers list"
+                className="w-8 h-8 rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-2">
+              {pulseMembersLoading ? (
+                <p className="text-xs ng-muted text-center py-6">Loading members…</p>
+              ) : pulseMembers.length === 0 ? (
+                <p className="text-xs ng-muted text-center py-6">No members yet.</p>
+              ) : (
+                pulseMembers.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setPulseMembersOpen(false);
+                      onNavigate(`/profile/${m.username}`);
+                    }}
+                    className="w-full p-2.5 rounded-2xl border ng-border ng-surface-alt flex items-center justify-between gap-3 text-left hover:opacity-85"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <Avatar src={m.avatarUrl} name={m.displayName} size="sm" />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1 text-xs font-semibold">
+                          <span className="truncate">{m.displayName}</span>
+                          {m.hasBadge && <VerifiedBadge size="xs" />}
+                        </div>
+                        <div className="text-[11px] ng-muted truncate">@{m.username}</div>
+                      </div>
+                    </div>
+                    {m.isCreator && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider bg-[#5b9bff]/15 text-[#5b9bff] shrink-0">
+                        Creator
+                      </span>
+                    )}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Circular Nano AI Floating Button at bottom-right corner of Messages */}
+      {!isNanoBotActive && (
+        <button
+          type="button"
+          onClick={openNanoAiChat}
+          aria-label="Chat with Nano AI"
+          title="Chat with Nano AI"
+          className={`${
+            activePeer || activeGroup || activePulseRoom
+              ? 'hidden md:flex md:bottom-[88px] md:right-6'
+              : 'flex bottom-[88px] right-4 md:bottom-6 md:right-6'
+          } fixed z-40 w-14 h-14 rounded-full p-[2.5px] ng-ring-gradient shadow-xl hover:scale-105 active:scale-95 transition-transform items-center justify-center`}
+        >
+          <img
+            src={nanoBotInfo?.avatarUrl || '/nanobot-avatar.svg'}
+            alt="Nano AI"
+            className="w-full h-full rounded-full object-cover bg-black"
+          />
+        </button>
       )}
     </div>
   );

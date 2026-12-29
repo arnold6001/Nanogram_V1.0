@@ -4,6 +4,7 @@ import path from 'path';
 import { Router } from 'express';
 import { MEGA_CONFIG } from './config.ts';
 import { getDb } from './db.ts';
+import { saveMediaBlobToCloudSql } from '../src/db/cloudSync.ts';
 import { getPublicUploadUrl, type UploadBucket } from './uploads.ts';
 
 // Minimal structural types matching megajs runtime objects
@@ -422,11 +423,13 @@ export async function saveUploadedMedia(
   const localUrl = getPublicUploadUrl(bucket, file.filename);
   const cfg = getActiveMegaConfig();
   if (!cfg) {
+    await saveMediaBlobToCloudSql(localUrl, file.path, file.mimetype);
     return localUrl;
   }
 
   const signature = getConfigSignature(cfg);
   if (isInAuthCooldown(signature)) {
+    await saveMediaBlobToCloudSql(localUrl, file.path, file.mimetype);
     return localUrl;
   }
 
@@ -440,6 +443,7 @@ export async function saveUploadedMedia(
         (err as Error).message
       );
     }
+    await saveMediaBlobToCloudSql(localUrl, file.path, file.mimetype);
     return localUrl;
   }
 
@@ -477,6 +481,7 @@ export async function saveUploadedMedia(
         (err as Error).message
       );
     }
+    await saveMediaBlobToCloudSql(localUrl, file.path, file.mimetype);
     return localUrl;
   }
 }

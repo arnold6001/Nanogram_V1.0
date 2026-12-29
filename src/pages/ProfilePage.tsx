@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   Archive,
   AtSign,
@@ -9,12 +9,19 @@ import {
   ChevronDown,
   Clapperboard,
   Copy,
+  Download,
   Film,
   Flag,
   Grid3X3,
   Heart,
+  Layers,
+  Link2,
   Menu,
   MessageCircle,
+  Music,
+  Pause,
+  Pin,
+  Play,
   Plus,
   Repeat2,
   Share2,
@@ -30,11 +37,13 @@ import { AddAccountModal } from '../components/AddAccountModal';
 import { Avatar } from '../components/Avatar';
 import { ChronicleViewer } from '../components/ChronicleViewer';
 import { MediaFrame } from '../components/MediaFrame';
+import { SongPickerSheet, type MusicTrack } from '../components/SongPickerSheet';
 import { UserListModal } from '../components/UserListModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
+import { toPlayableAudioUrl } from '../lib/audio';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type {
   ChronicleGroup,
@@ -165,11 +174,20 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
   const [editing, setEditing] = useState(false);
   const [editName, setEditName] = useState('');
   const [editBio, setEditBio] = useState('');
+  const [editWebsiteUrl, setEditWebsiteUrl] = useState('');
+  const [editSong, setEditSong] = useState<{ title: string; artist: string; url: string } | null>(null);
+  const [songPickerOpen, setSongPickerOpen] = useState(false);
+  const [anthemPlaying, setAnthemPlaying] = useState(false);
+  const anthemAudioRef = useRef<HTMLAudioElement | null>(null);
+  const [pickerPlayingId, setPickerPlayingId] = useState<string | null>(null);
+  const [pickerAudioTime, setPickerAudioTime] = useState(0);
+  const pickerAudioRef = useRef<HTMLAudioElement | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [followRequests, setFollowRequests] = useState<FollowRequest[]>([]);
   const [reportOpen, setReportOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  const [shareCardTheme, setShareCardTheme] = useState<'berry' | 'ocean' | 'emerald' | 'obsidian'>('berry');
   const [avatarPreviewOpen, setAvatarPreviewOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [confirmDeleteChronicleId, setConfirmDeleteChronicleId] = useState<number | null>(null);
@@ -204,6 +222,18 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
       setArchiveLoaded(false);
       setEditName(res.profile.displayName);
       setEditBio(res.profile.bio);
+      setEditWebsiteUrl(res.profile.websiteUrl || '');
+      setEditSong(
+        res.profile.profileSongUrl
+          ? {
+              title: res.profile.profileSongTitle || 'Profile Anthem',
+              artist: res.profile.profileSongArtist || `@${res.profile.username}`,
+              url: res.profile.profileSongUrl,
+            }
+          : null
+      );
+      anthemAudioRef.current?.pause();
+      setAnthemPlaying(false);
       if (res.profile.isSelf) {
         const [requestRes, suggestedRes] = await Promise.all([
           apiRequest<{ requests: FollowRequest[] }>('/api/follow-requests').catch(() => ({ requests: [] })),
@@ -441,17 +471,77 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
     }
   };
 
+  useEffect(() => {
+    return () => {
+      anthemAudioRef.current?.pause();
+      anthemAudioRef.current = null;
+    };
+  }, []);
+
+  const toggleAnthemPlay = () => {
+    const playableUrl = toPlayableAudioUrl(profile?.profileSongUrl);
+    if (!playableUrl) return;
+    if (anthemPlaying && anthemAudioRef.current) {
+      anthemAudioRef.current.pause();
+      setAnthemPlaying(false);
+      return;
+    }
+    try {
+      const normalizedUrl = new URL(playableUrl, window.location.origin).href;
+      if (!anthemAudioRef.current || anthemAudioRef.current.src !== normalizedUrl) {
+        anthemAudioRef.current?.pause();
+        const audio = new Audio(normalizedUrl);
+        audio.onended = () => setAnthemPlaying(false);
+        audio.onerror = () => setAnthemPlaying(false);
+        anthemAudioRef.current = audio;
+      }
+      void anthemAudioRef.current.play().then(() => setAnthemPlaying(true)).catch(() => setAnthemPlaying(false));
+    } catch {
+      setAnthemPlaying(false);
+    }
+  };
+
   const handleSaveProfile = async (e: FormEvent) => {
     e.preventDefault();
     if (!profile) return;
     setSaving(true);
+    setError('');
     try {
-      const res = await apiRequest<{ displayName: string; bio: string }>('/api/profile', {
+      const res = await apiRequest<{
+        displayName: string;
+        bio: string;
+        websiteUrl: string;
+        profileSongTitle: string;
+        profileSongArtist: string;
+        profileSongUrl: string;
+      }>('/api/profile', {
         method: 'PATCH',
-        body: { displayName: editName.trim(), bio: editBio.trim() },
+        body: {
+          displayName: editName.trim(),
+          bio: editBio.trim(),
+          websiteUrl: editWebsiteUrl.trim(),
+          profileSongTitle: editSong?.title || '',
+          profileSongArtist: editSong?.artist || '',
+          profileSongUrl: editSong?.url || '',
+        },
       });
-      setProfile({ ...profile, displayName: res.displayName, bio: res.bio });
-      updateUser({ displayName: res.displayName, bio: res.bio });
+      setProfile({
+        ...profile,
+        displayName: res.displayName,
+        bio: res.bio,
+        websiteUrl: res.websiteUrl,
+        profileSongTitle: res.profileSongTitle,
+        profileSongArtist: res.profileSongArtist,
+        profileSongUrl: res.profileSongUrl,
+      });
+      updateUser({
+        displayName: res.displayName,
+        bio: res.bio,
+        websiteUrl: res.websiteUrl,
+        profileSongTitle: res.profileSongTitle,
+        profileSongArtist: res.profileSongArtist,
+        profileSongUrl: res.profileSongUrl,
+      });
       setEditing(false);
     } catch (err) {
       setError((err as Error).message);
@@ -469,7 +559,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
     } else if (gridSort === 'discussed') {
       copy.sort((a, b) => b.commentsCount - a.commentsCount || b.createdAt - a.createdAt);
     } else {
-      copy.sort((a, b) => b.createdAt - a.createdAt);
+      copy.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || b.createdAt - a.createdAt);
     }
     return copy;
   }, [rawActiveItems, gridSort]);
@@ -489,6 +579,33 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
       return '';
     }
   }, [profile?.createdAt]);
+
+  const nantagMatrix = useMemo(() => {
+    const size = 9;
+    const uname = (profile?.username || username || 'nanogram').toLowerCase();
+    const pid = profile?.id || 0;
+    const seedStr = `ng:${uname}:${pid}`;
+    let hash = 2166136261;
+    for (let i = 0; i < seedStr.length; i++) {
+      hash ^= seedStr.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const cells: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
+    const isCornerFinder = (r: number, c: number) =>
+      (r < 3 && c < 3) || (r < 3 && c >= size - 3) || (r >= size - 3 && c < 3);
+
+    for (let r = 0; r < size; r++) {
+      for (let c = 0; c <= Math.floor(size / 2); c++) {
+        if (isCornerFinder(r, c) || isCornerFinder(r, size - 1 - c)) continue;
+        hash ^= (r * 31 + c * 17) & 0xff;
+        hash = Math.imul(hash, 16777619);
+        const on = ((hash >>> 0) % 10) > 3;
+        cells[r][c] = on;
+        cells[r][size - 1 - c] = on;
+      }
+    }
+    return cells;
+  }, [profile?.id, profile?.username, username]);
 
   const visibleSuggested = suggestedUsers.filter((u) => !dismissedSuggestedIds.includes(u.id));
 
@@ -521,6 +638,101 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
     } catch {
       // ignore
     }
+  };
+
+  const SHARE_CARD_THEMES: Record<
+    'berry' | 'ocean' | 'emerald' | 'obsidian',
+    { label: string; from: string; to: string; swatch: string }
+  > = {
+    berry: { label: 'Berry', from: '#ec4899', to: '#4f46e5', swatch: '#a855f7' },
+    ocean: { label: 'Ocean', from: '#06b6d4', to: '#2563eb', swatch: '#2563eb' },
+    emerald: { label: 'Emerald', from: '#10b981', to: '#0284c7', swatch: '#10b981' },
+    obsidian: { label: 'Obsidian', from: '#18181b', to: '#09090b', swatch: '#3f3f46' },
+  };
+
+  const handleDownloadShareCard = () => {
+    const theme = SHARE_CARD_THEMES[shareCardTheme];
+    const canvas = document.createElement('canvas');
+    canvas.width = 720;
+    canvas.height = 900;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const grad = ctx.createLinearGradient(0, 0, 720, 900);
+    grad.addColorStop(0, theme.from);
+    grad.addColorStop(1, theme.to);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 720, 900);
+
+    // Inner glass card
+    ctx.fillStyle = 'rgba(11, 16, 32, 0.88)';
+    ctx.beginPath();
+    ctx.roundRect(56, 56, 608, 788, 44);
+    ctx.fill();
+
+    // Nantag geometric matrix
+    const gridSize = 9;
+    const cellPx = 28;
+    const gridPx = gridSize * cellPx;
+    const originX = (720 - gridPx) / 2;
+    const originY = 140;
+
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    ctx.beginPath();
+    ctx.roundRect(originX - 28, originY - 28, gridPx + 56, gridPx + 56, 32);
+    ctx.fill();
+
+    const drawFinder = (fx: number, fy: number) => {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.roundRect(fx, fy, cellPx * 3 - 4, cellPx * 3 - 4, 14);
+      ctx.stroke();
+      ctx.fillStyle = theme.from;
+      ctx.beginPath();
+      ctx.roundRect(fx + cellPx - 4, fy + cellPx - 4, cellPx, cellPx, 6);
+      ctx.fill();
+    };
+    drawFinder(originX, originY);
+    drawFinder(originX + (gridSize - 3) * cellPx + 4, originY);
+    drawFinder(originX, originY + (gridSize - 3) * cellPx + 4);
+
+    ctx.fillStyle = '#ffffff';
+    for (let r = 0; r < gridSize; r++) {
+      for (let c = 0; c < gridSize; c++) {
+        if (!nantagMatrix[r][c]) continue;
+        ctx.beginPath();
+        ctx.roundRect(originX + c * cellPx + 4, originY + r * cellPx + 4, cellPx - 8, cellPx - 8, 6);
+        ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 40px system-ui, -apple-system, sans-serif';
+    ctx.fillText(profile.displayName.slice(0, 26), 360, 520);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.72)';
+    ctx.font = '600 28px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`@${profile.username}`, 360, 568);
+
+    ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.font = '500 22px system-ui, -apple-system, sans-serif';
+    ctx.fillText(
+      `${profile.postsCount} posts · ${profile.nantaggersCount} followers · ${profile.nantagCount} following`,
+      360,
+      642
+    );
+
+    ctx.fillStyle = theme.from;
+    ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+    ctx.fillText('NANOGRAM CREATOR CARD', 360, 770);
+
+    const url = canvas.toDataURL('image/png');
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nanogram-${profile.username}-card.png`;
+    a.click();
   };
 
   const handleNativeShareProfile = async () => {
@@ -698,6 +910,37 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
               </>
             )}
           </div>
+          {profile.websiteUrl && (
+            <a
+              href={profile.websiteUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold hover:underline max-w-full truncate"
+              style={{ color: 'var(--ng-brand-blue)' }}
+            >
+              <Link2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{profile.websiteUrl.replace(/^https?:\/\//i, '')}</span>
+            </a>
+          )}
+          {profile.profileSongUrl && (
+            <button
+              type="button"
+              onClick={toggleAnthemPlay}
+              className="mt-1 inline-flex items-center gap-2 px-3 py-1.5 rounded-full border ng-border ng-surface-alt text-xs hover:opacity-85 transition-opacity max-w-full"
+            >
+              <span
+                className="w-5 h-5 rounded-full text-white flex items-center justify-center shrink-0"
+                style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+              >
+                {anthemPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 ml-0.5" />}
+              </span>
+              <Music className="w-3.5 h-3.5 shrink-0 ng-muted" />
+              <span className="font-semibold truncate">{profile.profileSongTitle || 'Profile Anthem'}</span>
+              {profile.profileSongArtist && (
+                <span className="ng-muted truncate">· {profile.profileSongArtist}</span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Action Row matching layout */}
@@ -1096,6 +1339,18 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                       alt={item.caption || profile.displayName}
                       controls={false}
                     />
+                    <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                      {item.isPinned && (
+                        <span className="w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center" title="Pinned">
+                          <Pin className="w-3 h-3" />
+                        </span>
+                      )}
+                      {item.mediaGallery && item.mediaGallery.length > 1 && (
+                        <span className="w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center" title="FrameStack">
+                          <Layers className="w-3 h-3" />
+                        </span>
+                      )}
+                    </div>
                     <div className="absolute inset-0 bg-black/0 group-hover:bg-black/45 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100 text-white text-xs font-semibold font-mono-num">
                       {!preferences.hideLikeCounts && `${formatCount(item.likesCount)} · `}
                       {formatCount(item.commentsCount)}
@@ -1425,6 +1680,57 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                   className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
                 />
               </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold ng-muted">Website Link</label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={editWebsiteUrl}
+                  onChange={(e) => setEditWebsiteUrl(e.target.value)}
+                  placeholder="https://yoursite.com"
+                  className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[42px]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold ng-muted">Profile Anthem</label>
+                {editSong ? (
+                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Music className="w-4 h-4 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
+                      <div className="min-w-0">
+                        <div className="font-semibold truncate">{editSong.title}</div>
+                        <div className="ng-muted truncate">{editSong.artist}</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setSongPickerOpen(true)}
+                        className="px-2 py-1 rounded-lg border ng-border font-semibold hover:opacity-80"
+                      >
+                        Change
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditSong(null)}
+                        aria-label="Remove Profile Anthem"
+                        className="p-1 ng-muted hover:text-rose-500"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setSongPickerOpen(true)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold flex items-center justify-center gap-2 hover:opacity-85 min-h-[42px]"
+                  >
+                    <Music className="w-4 h-4" />
+                    <span>Add Profile Anthem</span>
+                  </button>
+                )}
+              </div>
               <div className="flex justify-end gap-2">
                 <button type="button" onClick={() => setEditing(false)} className="px-4 py-2 rounded-xl text-sm font-semibold border ng-border">
                   Cancel
@@ -1437,6 +1743,69 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
           </div>
         </div>
       )}
+
+      <SongPickerSheet
+        open={songPickerOpen}
+        initialSong={
+          editSong
+            ? {
+                id: 'profile-anthem',
+                title: editSong.title,
+                artist: editSong.artist,
+                coverUrl: '',
+                previewUrl: editSong.url,
+              }
+            : null
+        }
+        initialLyrics=""
+        playingId={pickerPlayingId}
+        audioCurrentTime={pickerAudioTime}
+        onClose={() => {
+          pickerAudioRef.current?.pause();
+          setPickerPlayingId(null);
+          setSongPickerOpen(false);
+        }}
+        onToggleStream={(id, url, startAtSec = 0) => {
+          if (pickerPlayingId === id) {
+            pickerAudioRef.current?.pause();
+            setPickerPlayingId(null);
+            return;
+          }
+          const playableUrl = toPlayableAudioUrl(url);
+          if (!playableUrl) return;
+          if (!pickerAudioRef.current) {
+            pickerAudioRef.current = new Audio();
+          }
+          const audio = pickerAudioRef.current;
+          audio.pause();
+          audio.src = playableUrl;
+          audio.currentTime = startAtSec;
+          audio.ontimeupdate = () => setPickerAudioTime(audio.currentTime);
+          audio.onended = () => setPickerPlayingId(null);
+          void audio.play().catch(() => {});
+          setPickerPlayingId(id);
+        }}
+        onStopAudio={() => {
+          pickerAudioRef.current?.pause();
+          setPickerPlayingId(null);
+        }}
+        onSeekPreview={(timeSec) => {
+          if (pickerAudioRef.current) {
+            pickerAudioRef.current.currentTime = timeSec;
+            setPickerAudioTime(timeSec);
+          }
+        }}
+        onConfirmSong={(track: MusicTrack) => {
+          pickerAudioRef.current?.pause();
+          setPickerPlayingId(null);
+          setEditSong({
+            title: track.title,
+            artist: track.artist,
+            url: track.previewUrl,
+          });
+          setSongPickerOpen(false);
+        }}
+      />
 
       {reportOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setReportOpen(false)}>
@@ -1460,32 +1829,136 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
       )}
 
       {shareOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShareOpen(false)}>
-          <div className="w-full max-w-sm ng-surface border ng-border rounded-3xl p-6 space-y-5 text-center shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-end -mt-2 -mr-2">
-              <button type="button" onClick={() => setShareOpen(false)} aria-label="Close" className="w-8 h-8 rounded-full flex items-center justify-center ng-muted">
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShareOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm ng-surface border ng-border rounded-3xl p-5 space-y-4 text-center shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider ng-muted">
+                Nanogram Share Card
+              </span>
+              <button
+                type="button"
+                onClick={() => setShareOpen(false)}
+                aria-label="Close"
+                className="w-8 h-8 rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
+              >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex flex-col items-center gap-3 -mt-4">
-              <Avatar src={profile.avatarUrl} name={profile.displayName} size="xl" ring />
-              <div>
-                <div className="font-display text-xl font-bold inline-flex items-center gap-1.5">
-                  <span>{profile.displayName}</span>
-                  {profile.hasBadge && <VerifiedBadge size="sm" />}
+
+            {/* Interactive Nantag Identity Card */}
+            <div
+              className="rounded-3xl p-5 text-white shadow-xl space-y-4 relative overflow-hidden"
+              style={{
+                background: `linear-gradient(135deg, ${SHARE_CARD_THEMES[shareCardTheme].from} 0%, ${SHARE_CARD_THEMES[shareCardTheme].to} 100%)`,
+              }}
+            >
+              <div className="rounded-2xl bg-[#0b1020]/85 backdrop-blur-md p-4 space-y-3 border border-white/15">
+                {/* Deterministic Nantag Matrix Pattern */}
+                <div className="mx-auto w-32 h-32 p-2.5 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center">
+                  <svg viewBox="0 0 90 90" className="w-full h-full">
+                    {/* Corner anchor markers */}
+                    <rect x="2" y="2" width="24" height="24" rx="5" fill="none" stroke="#ffffff" strokeWidth="3" />
+                    <rect x="9" y="9" width="10" height="10" rx="2.5" fill={SHARE_CARD_THEMES[shareCardTheme].from} />
+                    <rect x="64" y="2" width="24" height="24" rx="5" fill="none" stroke="#ffffff" strokeWidth="3" />
+                    <rect x="71" y="9" width="10" height="10" rx="2.5" fill={SHARE_CARD_THEMES[shareCardTheme].from} />
+                    <rect x="2" y="64" width="24" height="24" rx="5" fill="none" stroke="#ffffff" strokeWidth="3" />
+                    <rect x="9" y="71" width="10" height="10" rx="2.5" fill={SHARE_CARD_THEMES[shareCardTheme].from} />
+                    {nantagMatrix.map((row, r) =>
+                      row.map((on, c) =>
+                        on ? (
+                          <rect
+                            key={`${r}-${c}`}
+                            x={c * 10 + 1.5}
+                            y={r * 10 + 1.5}
+                            width="7"
+                            height="7"
+                            rx="2"
+                            fill="#ffffff"
+                          />
+                        ) : null
+                      )
+                    )}
+                  </svg>
                 </div>
-                <div className="text-sm ng-muted">@{profile.username}</div>
+
+                <div className="flex flex-col items-center gap-1.5">
+                  <Avatar src={profile.avatarUrl} name={profile.displayName} size="md" ring />
+                  <div className="font-display text-lg font-bold inline-flex items-center gap-1.5 text-white">
+                    <span>{profile.displayName}</span>
+                    {profile.hasBadge && <VerifiedBadge size="sm" />}
+                  </div>
+                  <div className="text-xs text-white/75 font-mono-num">@{profile.username}</div>
+                  {profile.bio && (
+                    <p className="text-[11px] text-white/70 max-w-[230px] line-clamp-2">{profile.bio}</p>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-3 gap-1 pt-2 border-t border-white/10 text-[11px]">
+                  <div>
+                    <div className="font-bold font-mono-num">{formatCount(profile.postsCount)}</div>
+                    <div className="text-white/65">posts</div>
+                  </div>
+                  <div>
+                    <div className="font-bold font-mono-num">{formatCount(profile.nantaggersCount)}</div>
+                    <div className="text-white/65">followers</div>
+                  </div>
+                  <div>
+                    <div className="font-bold font-mono-num">{formatCount(profile.nantagCount)}</div>
+                    <div className="text-white/65">following</div>
+                  </div>
+                </div>
               </div>
-              {profile.bio && <p className="text-xs ng-muted max-w-[260px] line-clamp-2">{profile.bio}</p>}
             </div>
-            <div className="px-3 py-2 rounded-xl ng-surface-alt border ng-border text-[11px] ng-muted truncate">{profileShareUrl}</div>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button type="button" onClick={() => void handleCopyProfileLink()} className="px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]">
-                {copiedLink ? <Check className="w-4 h-4 text-emerald-500" /> : <Copy className="w-4 h-4" />}
-                <span>{copiedLink ? 'Copied!' : 'Copy link'}</span>
+
+            {/* Card Theme Switcher */}
+            <div className="flex items-center justify-center gap-2">
+              {(Object.keys(SHARE_CARD_THEMES) as Array<'berry' | 'ocean' | 'emerald' | 'obsidian'>).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setShareCardTheme(id)}
+                  aria-label={`${SHARE_CARD_THEMES[id].label} card theme`}
+                  className={`w-7 h-7 rounded-full border-2 transition-transform ${
+                    shareCardTheme === id ? 'border-white scale-110' : 'border-transparent opacity-75'
+                  }`}
+                  style={{ backgroundColor: SHARE_CARD_THEMES[id].swatch }}
+                />
+              ))}
+            </div>
+
+            <div className="px-3 py-2 rounded-xl ng-surface-alt border ng-border text-[11px] ng-muted truncate">
+              {profileShareUrl}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyProfileLink()}
+                className="px-3 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]"
+              >
+                {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedLink ? 'Copied' : 'Copy'}</span>
               </button>
-              <button type="button" onClick={() => void handleNativeShareProfile()} className="px-4 py-2.5 rounded-xl ng-btn-primary text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]">
-                <Share2 className="w-4 h-4" />
+              <button
+                type="button"
+                onClick={handleDownloadShareCard}
+                className="px-3 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Save PNG</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleNativeShareProfile()}
+                className="px-3 py-2.5 rounded-xl ng-btn-primary text-xs font-semibold flex items-center justify-center gap-1.5 min-h-[42px]"
+              >
+                <Share2 className="w-3.5 h-3.5" />
                 <span>Share</span>
               </button>
             </div>

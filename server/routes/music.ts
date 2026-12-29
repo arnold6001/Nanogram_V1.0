@@ -1,5 +1,8 @@
+import path from 'path';
 import { Router } from 'express';
-import { requireAuth } from '../middleware.ts';
+import { requireAuth, type AuthedRequest } from '../middleware.ts';
+import { saveUploadedMedia } from '../megaStorage.ts';
+import { uploadAudioTrack } from '../uploads.ts';
 
 const router = Router();
 
@@ -64,7 +67,9 @@ function mapItunesTrack(item: ItunesTrack): SafeMusicTrack | null {
     album: String(item.collectionName || '').trim().slice(0, 80),
     coverUrl: upgradeArtworkUrl(item.artworkUrl100),
     previewUrl,
-    durationSec: Math.round((Number(item.trackTimeMillis) || 30000) / 1000),
+    // iTunes preview streams are 30-second AAC clips; keeping durationSec at 30 ensures
+    // trimmer sliders always stay within playable audio bounds.
+    durationSec: 30,
     isExplicit: item.trackExplicitness === 'explicit',
   };
 }
@@ -231,6 +236,90 @@ router.get('/lyrics', requireAuth, async (req, res) => {
     });
   } catch {
     res.json({ found: false, plainLyrics: '', syncedLyrics: '' });
+  }
+});
+
+// POST /api/music/upload — Upload a user audio file (.mp3, .m4a, .aac, .ogg, .wav, .webm, .flac)
+router.post('/upload', requireAuth, uploadAudioTrack.single('audio'), async (req: AuthedRequest, res) => {
+  if (!req.file) {
+    res.status(400).json({ error: 'Choose an audio file to upload.' });
+    return;
+  }
+  const previewUrl = await saveUploadedMedia('audio', req.file);
+  const rawBaseName = path.basename(req.file.originalname || 'Track', path.extname(req.file.originalname || ''));
+  const title = String(req.body?.title || rawBaseName || 'Original audio').trim().slice(0, 80);
+  const artist = String(req.body?.artist || req.user?.display_name || req.user?.username || 'Original audio')
+    .trim()
+    .slice(0, 60);
+  const parsedDuration = Number(req.body?.durationSec || 30);
+  const durationSec = Number.isFinite(parsedDuration) && parsedDuration > 0
+    ? Math.max(5, Math.min(600, Math.round(parsedDuration)))
+    : 30;
+
+  const track: SafeMusicTrack = {
+    id: `upload-${Date.now()}`,
+    title: title || 'Original audio',
+    artist: artist || 'Original audio',
+    album: 'Uploaded audio',
+    coverUrl: '',
+    previewUrl,
+    durationSec,
+    isExplicit: false,
+  };
+
+  res.status(201).json({ track });
+});
+
+// GET /api/music/stream?url=<encoded_itunes_url>
+// Same-origin SSRF-safe Range proxy that normalizes `audio/x-m4p` -> `audio/mp4` so
+// <audio> playback and timeline trimming/seeking work reliably on every browser.
+router.get('/stream', async (req, res) => {
+  const safeUrl = toSafeHttpsUrl(req.query.url, [
+    'audio-ssl.itunes.apple.com',
+    'audio.itunes.apple.com',
+    'itunes.apple.com',
+  ]);
+  if (!safeUrl) {
+    res.status(400).json({ error: 'Invalid or unsupported audio stream URL.' });
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const headers: Record<string, string> = {};
+    if (typeof req.headers.range === 'string' && /^bytes=\d*-\d*$/i.test(req.headers.range.trim())) {
+      headers.Range = req.headers.range.trim();
+    }
+    const upstream = await fetch(safeUrl, { headers, signal: controller.signal });
+    if (!upstream.ok && upstream.status !== 206) {
+      res.status(upstream.status || 502).json({ error: 'Audio stream unavailable.' });
+      return;
+    }
+
+    const rawType = (upstream.headers.get('content-type') || '').toLowerCase();
+    let contentType = 'audio/mp4';
+    if (rawType.includes('mpeg') || rawType.includes('mp3')) contentType = 'audio/mpeg';
+    else if (rawType.includes('ogg')) contentType = 'audio/ogg';
+    else if (rawType.includes('wav')) contentType = 'audio/wav';
+    else if (rawType.includes('webm')) contentType = 'audio/webm';
+
+    res.status(upstream.status === 206 ? 206 : 200);
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+
+    const contentRange = upstream.headers.get('content-range');
+    if (contentRange) res.setHeader('Content-Range', contentRange);
+
+    const buf = Buffer.from(await upstream.arrayBuffer());
+    res.setHeader('Content-Length', String(buf.length));
+    res.send(buf);
+  } catch {
+    res.status(502).json({ error: 'Could not stream audio track.' });
+  } finally {
+    clearTimeout(timer);
   }
 });
 

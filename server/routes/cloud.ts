@@ -16,12 +16,31 @@ const draftSchema = z.object({
   caption: z.string().trim().min(1, 'Write a caption first.').max(2200),
 });
 
+function isSafeMediaOrHttpUrl(value: string): boolean {
+  if (!value) return true;
+  if (value.startsWith('/uploads/') || value.startsWith('/api/media/mega/')) return true;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
 const noteSchema = z.object({
-  text: z.string().trim().max(100),
+  text: z.string().trim().max(100).optional().default(''),
   moodEmoji: z.string().trim().max(16).optional().default(''),
-  bubbleColor: z.string().trim().max(32).optional().default(''),
+  bubbleColor: z.string().trim().max(60).optional().default(''),
   musicTitle: z.string().trim().max(80).optional().default(''),
   musicArtist: z.string().trim().max(80).optional().default(''),
+  musicUrl: z.string().trim().max(1000).refine(isSafeMediaOrHttpUrl, 'Invalid song URL.').optional().default(''),
+  musicCoverUrl: z.string().trim().max(1000).refine(isSafeMediaOrHttpUrl, 'Invalid cover URL.').optional().default(''),
+  musicLyrics: z.string().trim().max(1500).optional().default(''),
+  location: z.string().trim().max(80).optional().default(''),
+  stickerId: z.string().trim().max(40).optional().default(''),
+  noteStyle: z.enum(['bubble', 'glow', 'neon', 'minimal']).optional().default('bubble'),
+  clipStartSec: z.coerce.number().int().min(0).max(600).optional().default(0),
+  clipLengthSec: z.coerce.number().int().min(5).max(180).optional().default(30),
   audience: z.enum(['public', 'inner_circle']).optional().default('public'),
 });
 
@@ -65,13 +84,13 @@ router.get('/cloud/status', requireAuth, async (req: AuthedRequest, res: Respons
       messages: snapshot.messagesCount || count('SELECT COUNT(*) AS c FROM messages'),
     },
     userCounts: {
-      posts: count('SELECT COUNT(*) AS c FROM posts WHERE user_id = ? AND kind = ?', userId, 'post'),
-      insights: count('SELECT COUNT(*) AS c FROM posts WHERE user_id = ? AND kind = ?', userId, 'insight'),
+      posts: count('SELECT COUNT(*) AS c FROM posts WHERE user_id = ? AND post_type = ?', userId, 'post'),
+      insights: count('SELECT COUNT(*) AS c FROM posts WHERE user_id = ? AND post_type = ?', userId, 'insight'),
       chronicles: count('SELECT COUNT(*) AS c FROM chronicles WHERE user_id = ?', userId),
       saved: count('SELECT COUNT(*) AS c FROM saved_posts WHERE user_id = ?', userId),
       drafts: count('SELECT COUNT(*) AS c FROM user_drafts WHERE user_id = ?', userId),
       echoes: count('SELECT COUNT(*) AS c FROM echoes WHERE user_id = ?', userId),
-      messages: count('SELECT COUNT(*) AS c FROM messages WHERE sender_id = ? OR recipient_id = ?', userId, userId),
+      messages: count('SELECT COUNT(*) AS c FROM messages WHERE sender_id = ? OR receiver_id = ?', userId, userId),
       memories: count('SELECT COUNT(*) AS c FROM nano_ai_memory WHERE user_id = ?', userId),
     },
   });
@@ -264,8 +283,11 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
   const rows = db
     .prepare(
       `SELECT n.user_id AS userId, n.text, n.mood_emoji AS moodEmoji, n.bubble_color AS bubbleColor,
-              n.music_title AS musicTitle, n.music_artist AS musicArtist, n.audience,
-              n.updated_at AS updatedAt, n.expires_at AS expiresAt,
+              n.music_title AS musicTitle, n.music_artist AS musicArtist,
+              n.music_url AS musicUrl, n.music_cover_url AS musicCoverUrl, n.music_lyrics AS musicLyrics,
+              n.location, n.sticker_id AS stickerId, n.note_style AS noteStyle,
+              n.clip_start_sec AS clipStartSec, n.clip_length_sec AS clipLengthSec,
+              n.audience, n.updated_at AS updatedAt, n.expires_at AS expiresAt,
               u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl, u.has_badge AS hasBadge
        FROM status_notes n
        JOIN users u ON u.id = n.user_id
@@ -280,6 +302,14 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
     bubbleColor: string;
     musicTitle: string;
     musicArtist: string;
+    musicUrl: string;
+    musicCoverUrl: string;
+    musicLyrics: string;
+    location: string;
+    stickerId: string;
+    noteStyle: string;
+    clipStartSec: number;
+    clipLengthSec: number;
     audience: 'public' | 'inner_circle';
     updatedAt: number;
     expiresAt: number;
@@ -318,25 +348,56 @@ router.put('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
   const expiresAt = now + 24 * 60 * 60 * 1000;
   const d = parsed.data;
 
-  if (!d.text && !d.moodEmoji && !d.musicTitle) {
+  if (!d.text && !d.moodEmoji && !d.musicTitle && !d.musicUrl && !d.stickerId) {
     db.prepare('DELETE FROM status_notes WHERE user_id = ?').run(userId);
     res.json({ note: null });
     return;
   }
 
   db.prepare(
-    `INSERT INTO status_notes (user_id, text, mood_emoji, bubble_color, music_title, music_artist, audience, updated_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO status_notes (
+       user_id, text, mood_emoji, bubble_color,
+       music_title, music_artist, music_url, music_cover_url, music_lyrics,
+       location, sticker_id, note_style, clip_start_sec, clip_length_sec,
+       audience, updated_at, expires_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(user_id) DO UPDATE SET
        text = excluded.text,
        mood_emoji = excluded.mood_emoji,
        bubble_color = excluded.bubble_color,
        music_title = excluded.music_title,
        music_artist = excluded.music_artist,
+       music_url = excluded.music_url,
+       music_cover_url = excluded.music_cover_url,
+       music_lyrics = excluded.music_lyrics,
+       location = excluded.location,
+       sticker_id = excluded.sticker_id,
+       note_style = excluded.note_style,
+       clip_start_sec = excluded.clip_start_sec,
+       clip_length_sec = excluded.clip_length_sec,
        audience = excluded.audience,
        updated_at = excluded.updated_at,
        expires_at = excluded.expires_at`
-  ).run(userId, d.text, d.moodEmoji, d.bubbleColor, d.musicTitle, d.musicArtist, d.audience, now, expiresAt);
+  ).run(
+    userId,
+    d.text,
+    d.moodEmoji,
+    d.bubbleColor,
+    d.musicTitle,
+    d.musicArtist,
+    d.musicUrl,
+    d.musicCoverUrl,
+    d.musicLyrics,
+    d.location,
+    d.stickerId,
+    d.noteStyle,
+    d.clipStartSec,
+    d.clipLengthSec,
+    d.audience,
+    now,
+    expiresAt
+  );
 
   res.json({
     note: {
@@ -346,6 +407,14 @@ router.put('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
       bubbleColor: d.bubbleColor,
       musicTitle: d.musicTitle,
       musicArtist: d.musicArtist,
+      musicUrl: d.musicUrl,
+      musicCoverUrl: d.musicCoverUrl,
+      musicLyrics: d.musicLyrics,
+      location: d.location,
+      stickerId: d.stickerId,
+      noteStyle: d.noteStyle,
+      clipStartSec: d.clipStartSec,
+      clipLengthSec: d.clipLengthSec,
       audience: d.audience,
       updatedAt: now,
       expiresAt,

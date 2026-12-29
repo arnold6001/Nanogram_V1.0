@@ -643,7 +643,7 @@ export function ChronicleEditor({
               }`}
             >
               <Star className={`w-3.5 h-3.5 ${audience === 'close_friends' ? 'fill-white' : ''}`} />
-              <span>{audience === 'close_friends' ? 'Close Friends' : 'Everyone'}</span>
+              <span>{audience === 'close_friends' ? 'Inner Circle' : 'Everyone'}</span>
             </button>
 
             <div className="pointer-events-auto flex items-center gap-1.5">

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Hash, MessageCircle, Search } from 'lucide-react';
+import { Clapperboard, Hash, Layers, MessageCircle, Search } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { MediaFrame } from '../components/MediaFrame';
 import { PostCard } from '../components/PostCard';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
@@ -22,6 +23,8 @@ export function SearchPage({ initialQuery = '', onNavigate, onStartMessage }: Se
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [explorePosts, setExplorePosts] = useState<PostItem[]>([]);
+  const [exploreKind, setExploreKind] = useState<'all' | 'photo' | 'video' | 'insight'>('all');
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -32,6 +35,13 @@ export function SearchPage({ initialQuery = '', onNavigate, onStartMessage }: Se
       .then((res) => setTrendingTags(res.tags))
       .catch((err) => setSearchError((err as Error).message));
   }, []);
+
+  useEffect(() => {
+    if (query.trim()) return;
+    apiRequest<{ posts: PostItem[] }>(`/api/explore?kind=${exploreKind}`)
+      .then((res) => setExplorePosts(res.posts || []))
+      .catch(() => {});
+  }, [query, exploreKind]);
 
   useEffect(() => {
     setLoading(true);
@@ -148,6 +158,71 @@ export function SearchPage({ initialQuery = '', onNavigate, onStartMessage }: Se
               </button>
             ))}
           </div>
+        </section>
+      )}
+
+      {!query.trim() && (
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">Explore Grid</h2>
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'photo', label: 'Photos' },
+                  { id: 'video', label: 'Videos' },
+                  { id: 'insight', label: 'Insights' },
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setExploreKind(chip.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-colors ${
+                    exploreKind === chip.id
+                      ? 'ng-btn-primary border-transparent'
+                      : 'ng-surface-alt ng-border ng-muted'
+                  }`}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          {explorePosts.length > 0 && (
+            <div className="grid grid-cols-3 gap-1 sm:gap-1.5">
+              {explorePosts.slice(0, 12).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onNavigate(`/post/${item.id}`)}
+                  className="group relative aspect-square rounded-lg overflow-hidden bg-black/10"
+                >
+                  <MediaFrame
+                    src={item.mediaUrl}
+                    kind={item.mediaKind}
+                    alt={item.caption || item.author.username}
+                    controls={false}
+                  />
+                  <div className="absolute top-1.5 right-1.5 flex items-center gap-1">
+                    {item.postType === 'insight' && (
+                      <span className="w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center">
+                        <Clapperboard className="w-3 h-3" />
+                      </span>
+                    )}
+                    {item.mediaGallery && item.mediaGallery.length > 1 && (
+                      <span className="w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center">
+                        <Layers className="w-3 h-3" />
+                      </span>
+                    )}
+                  </div>
+                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/45 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100 text-white text-xs font-semibold font-mono-num">
+                    {formatCount(item.likesCount)} · {formatCount(item.commentsCount)}
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       )}
 

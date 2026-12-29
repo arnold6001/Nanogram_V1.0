@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { toPlayableAudioUrl } from '../lib/audio';
 import { formatRelativeTime } from '../lib/format';
 import type {
   ChronicleCommentItem,
@@ -141,14 +142,15 @@ export function ChronicleViewer({
     setFeedbackError('');
   }, [groupIndex, itemIndex]);
 
-  // Play background audio directly from SQLite audioUrl
+  // Play background audio directly from SQLite audioUrl via Range proxy when needed
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.pause();
-      audioRef.current.src = '';
+      audioRef.current.removeAttribute('src');
+      audioRef.current.load();
       audioRef.current = null;
     }
-    const url = currentItem?.audioUrl?.trim();
+    const url = toPlayableAudioUrl(currentItem?.audioUrl);
     if (!url) return;
     const audio = new Audio(url);
     audio.loop = true;
@@ -158,7 +160,8 @@ export function ChronicleViewer({
     }
     return () => {
       audio.pause();
-      audio.src = '';
+      audio.removeAttribute('src');
+      audio.load();
       if (audioRef.current === audio) audioRef.current = null;
     };
   }, [currentItem?.id, currentItem?.audioUrl]);

@@ -6,6 +6,7 @@ import { recordActivityLog } from '../server/logger.ts';
 import { ensureVapidConfigured } from '../server/notifications.ts';
 import adminRoutes from '../server/routes/admin.ts';
 import authRoutes from '../server/routes/auth.ts';
+import callRoutes from '../server/routes/calls.ts';
 import messageRoutes from '../server/routes/messages.ts';
 import notificationRoutes from '../server/routes/notifications.ts';
 import socialRoutes from '../server/routes/social.ts';
@@ -41,6 +42,7 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api', socialRoutes);
 app.use('/api/messages', messageRoutes);
+app.use('/api/calls', callRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/admin', adminRoutes);
 

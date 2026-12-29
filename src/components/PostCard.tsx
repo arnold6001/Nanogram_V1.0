@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react';
-import { Bookmark, Check, Flag, Heart, Link2, MessageCircle, MoreHorizontal, Pencil, Repeat2, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
+import { BarChart3, Bookmark, Check, ChevronLeft, ChevronRight, Flag, Heart, Link2, MapPin, MessageCircle, MoreHorizontal, Pencil, Pin, Repeat2, Send, ShieldOff, Tag, Trash2, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
@@ -49,11 +49,29 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [collectionBarOpen, setCollectionBarOpen] = useState(false);
   const [selectedCollection, setSelectedCollection] = useState('Saved');
   const [collectionNotice, setCollectionNotice] = useState('');
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [reachOpen, setReachOpen] = useState(false);
+  const [reachLoading, setReachLoading] = useState(false);
+  const [reachStats, setReachStats] = useState<{
+    likesCount: number;
+    commentsCount: number;
+    sharesCount: number;
+    repostsCount: number;
+    savesCount: number;
+    interactions: number;
+    accountsReached: number;
+    engagementRate: number;
+  } | null>(null);
   const lastTapRef = useRef<number>(0);
 
   const isSelf = user?.id === post.author.id;
   const canDelete = isSelf || user?.role === 'admin';
   const taggedUsers = post.taggedUsers ?? [];
+  const slides =
+    post.mediaGallery && post.mediaGallery.length > 0
+      ? post.mediaGallery
+      : [{ url: post.mediaUrl, kind: post.mediaKind }];
+  const activeSlide = slides[Math.min(slideIndex, slides.length - 1)] || slides[0];
   const commentMentionQuery = getActiveMentionQuery(commentText);
   const editMentionQuery = editing ? getActiveMentionQuery(captionDraft) : null;
 
@@ -87,7 +105,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   };
 
   const handleMediaDoubleTap = () => {
-    if (post.mediaKind === 'video') return;
+    if (activeSlide?.kind === 'video') return;
     const now = Date.now();
     if (now - lastTapRef.current < 320) {
       setShowHeartPop(true);
@@ -95,6 +113,37 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
       sendLikeRequest(true);
     }
     lastTapRef.current = now;
+  };
+
+  const togglePinPost = async () => {
+    if (!isSelf || savingAction) return;
+    setSavingAction(true);
+    setActionError('');
+    try {
+      const res = await apiRequest<{ isPinned: boolean }>(`/api/posts/${post.id}/pin`, { method: 'POST' });
+      onUpdate({ ...post, isPinned: res.isPinned });
+      setMenuOpen(false);
+    } catch (err) {
+      setActionError((err as Error).message);
+    } finally {
+      setSavingAction(false);
+    }
+  };
+
+  const openPostReach = async () => {
+    setMenuOpen(false);
+    setReachOpen(true);
+    setReachLoading(true);
+    setActionError('');
+    try {
+      const res = await apiRequest<NonNullable<typeof reachStats>>(`/api/posts/${post.id}/analytics`);
+      setReachStats(res);
+    } catch (err) {
+      setActionError((err as Error).message);
+      setReachOpen(false);
+    } finally {
+      setReachLoading(false);
+    }
   };
 
   const handleNantag = async () => {
@@ -305,12 +354,28 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
               <div className="flex items-center gap-1.5 text-sm">
                 <span className="font-semibold truncate">{post.author.username}</span>
                 {post.author.hasBadge && <VerifiedBadge size="xs" />}
+                {post.isPinned && (
+                  <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-[#5b9bff] shrink-0">
+                    <Pin className="w-3 h-3" /> Pinned
+                  </span>
+                )}
                 <span className="ng-muted" aria-hidden="true">·</span>
                 <span className="text-xs ng-muted font-mono-num shrink-0">
                   {formatRelativeTime(post.createdAt)}
                 </span>
               </div>
-              <div className="text-[11px] ng-muted truncate">{post.author.displayName}</div>
+              <div className="text-[11px] ng-muted truncate flex items-center gap-1">
+                <span className="truncate">{post.author.displayName}</span>
+                {post.location && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-0.5 truncate">
+                      <MapPin className="w-3 h-3 shrink-0" />
+                      <span className="truncate">{post.location}</span>
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
           </button>
 
@@ -356,17 +421,34 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
                 {copiedLink ? 'Link copied!' : 'Copy link'}
               </button>
               {isSelf && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCaptionDraft(post.caption);
-                    setEditing(true);
-                    setMenuOpen(false);
-                  }}
-                  className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
-                >
-                  <Pencil className="w-3.5 h-3.5" /> Edit caption
-                </button>
+                <>
+                  <button
+                    type="button"
+                    disabled={savingAction}
+                    onClick={() => void togglePinPost()}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <Pin className="w-3.5 h-3.5" /> {post.isPinned ? 'Unpin from profile' : 'Pin to profile'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openPostReach()}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5" /> View Post Reach
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCaptionDraft(post.caption);
+                      setEditing(true);
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 text-xs rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+                  >
+                    <Pencil className="w-3.5 h-3.5" /> Edit caption
+                  </button>
+                </>
               )}
               {canDelete && (
                 confirmDelete ? (
@@ -447,16 +529,60 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         </div>
       </div>
 
-      {/* Media with double-tap heart animation */}
+      {/* Media with FrameStack carousel & double-tap heart animation */}
       <div
         className="w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none"
         onClick={handleMediaDoubleTap}
       >
         <MediaFrame
-          src={post.mediaUrl}
-          kind={post.mediaKind}
+          key={activeSlide.url}
+          src={activeSlide.url}
+          kind={activeSlide.kind}
           alt={post.caption || post.author.displayName}
         />
+        {slides.length > 1 && (
+          <>
+            <span className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/65 text-white text-[11px] font-semibold font-mono-num">
+              {slideIndex + 1}/{slides.length}
+            </span>
+            {slideIndex > 0 && (
+              <button
+                type="button"
+                aria-label="Previous slide"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSlideIndex((i) => Math.max(0, i - 1));
+                }}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+            )}
+            {slideIndex < slides.length - 1 && (
+              <button
+                type="button"
+                aria-label="Next slide"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSlideIndex((i) => Math.min(slides.length - 1, i + 1));
+                }}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            )}
+            <div className="absolute bottom-3 inset-x-0 flex items-center justify-center gap-1.5 pointer-events-none">
+              {slides.map((s, idx) => (
+                <span
+                  key={`${s.url}-${idx}`}
+                  className={`h-1.5 rounded-full transition-all ${
+                    idx === slideIndex ? 'w-4 bg-white' : 'w-1.5 bg-white/50'
+                  }`}
+                />
+              ))}
+            </div>
+          </>
+        )}
         {showHeartPop && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
             <Heart
@@ -776,6 +902,49 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
               {savingAction ? 'Submitting...' : 'Submit report'}
             </button>
           </form>
+        </div>
+      )}
+      {reachOpen && (
+        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setReachOpen(false)}>
+          <div className="w-full max-w-sm ng-surface border ng-border rounded-3xl p-5 space-y-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} />
+                <h2 className="font-display text-lg font-bold">Post Reach</h2>
+              </div>
+              <button type="button" onClick={() => setReachOpen(false)} aria-label="Close Post Reach"><X className="w-4 h-4" /></button>
+            </div>
+            {reachLoading || !reachStats ? (
+              <p className="text-xs ng-muted text-center py-8">Calculating reach...</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="p-3 rounded-2xl ng-surface-alt border ng-border">
+                    <div className="text-[11px] ng-muted">Accounts reached</div>
+                    <div className="text-xl font-bold font-mono-num mt-0.5">{formatCount(reachStats.accountsReached)}</div>
+                  </div>
+                  <div className="p-3 rounded-2xl ng-surface-alt border ng-border">
+                    <div className="text-[11px] ng-muted">Engagement rate</div>
+                    <div className="text-xl font-bold font-mono-num mt-0.5">{reachStats.engagementRate}%</div>
+                  </div>
+                </div>
+                <div className="rounded-2xl ng-surface-alt border ng-border divide-y text-xs" style={{ borderColor: 'var(--ng-border)' }}>
+                  {[
+                    { label: 'Likes', value: reachStats.likesCount },
+                    { label: 'Comments', value: reachStats.commentsCount },
+                    { label: 'Reposts', value: reachStats.repostsCount },
+                    { label: 'Shares', value: reachStats.sharesCount },
+                    { label: 'Bookmarks', value: reachStats.savesCount },
+                  ].map((row) => (
+                    <div key={row.label} className="px-3.5 py-2.5 flex items-center justify-between">
+                      <span className="ng-muted">{row.label}</span>
+                      <span className="font-semibold font-mono-num">{formatCount(row.value)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </article>

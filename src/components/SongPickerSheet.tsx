@@ -11,6 +11,7 @@ import {
   Scissors,
   Search,
   Sparkles,
+  Upload,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
@@ -99,10 +100,12 @@ interface SongPickerSheetProps {
   open: boolean;
   initialSong: MusicTrack | null;
   initialLyrics: string;
+  initialOpenTrimmer?: boolean;
   playingId: string | null;
   audioCurrentTime: number;
+  audioDuration?: number;
   onClose: () => void;
-  onToggleStream: (id: string, url: string, startAtSec?: number) => void;
+  onToggleStream: (id: string, url: string, startAtSec?: number, clipLengthSec?: number) => void;
   onStopAudio: () => void;
   onConfirmSong: (track: MusicTrack, lyrics: string) => void;
   onSeekPreview: (timeSec: number) => void;
@@ -112,8 +115,10 @@ export function SongPickerSheet({
   open,
   initialSong,
   initialLyrics,
+  initialOpenTrimmer = false,
   playingId,
   audioCurrentTime,
+  audioDuration,
   onClose,
   onToggleStream,
   onStopAudio,
@@ -145,16 +150,18 @@ export function SongPickerSheet({
   const [fetchingLyrics, setFetchingLyrics] = useState(false);
   const [lyricsNotice, setLyricsNotice] = useState('');
 
-  // Original audio / custom HTTPS link state
+  // Original audio / device upload / custom URL state
   const [customUrl, setCustomUrl] = useState('');
   const [customTitle, setCustomTitle] = useState('');
   const [customArtist, setCustomArtist] = useState('');
+  const [uploadingAudio, setUploadingAudio] = useState(false);
 
   // Spotify info card state
   const [spotifyInfoOpen, setSpotifyInfoOpen] = useState(false);
   const [spotifySearchText, setSpotifySearchText] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -164,10 +171,11 @@ export function SongPickerSheet({
     setLyricsDraft(initialLyrics);
     setError('');
     setLyricsNotice('');
-    setTrimmerOpen(false);
+    setTrimmerOpen(Boolean(initialOpenTrimmer && initialSong));
+    setTrimmerView('trim');
     setSpotifyInfoOpen(false);
     setSavedSongs(loadSavedSongs());
-  }, [open, initialSong, initialLyrics]);
+  }, [open, initialSong, initialLyrics, initialOpenTrimmer]);
 
   // Load For You / Trending feeds once per tab
   useEffect(() => {
@@ -276,22 +284,31 @@ export function SongPickerSheet({
   const handleSelectRow = (track: MusicTrack) => {
     const previewKey = `picker:${track.id}`;
     const isSame = stagedTrack?.id === track.id;
+    const nextStart = isSame ? clipStartSec : 0;
+    const nextLen = isSame ? clipLengthSec : Math.min(15, Math.max(5, Math.round(track.durationSec || 30)));
     setStagedTrack(track);
+    setTrimmerOpen(true);
+    setTrimmerView('trim');
     if (!isSame) {
       setClipStartSec(0);
-      setClipLengthSec(15);
+      setClipLengthSec(nextLen);
       setLyricsDraft('');
       setLyricsNotice('');
       void fetchLyricsForTrack(track);
     }
-    onToggleStream(previewKey, track.previewUrl, isSame ? clipStartSec : 0);
+    onToggleStream(previewKey, track.previewUrl, nextStart, nextLen);
   };
 
   const handleApplyOriginal = () => {
     const url = customUrl.trim();
     const title = customTitle.trim();
-    if (!url.startsWith('https://') || !title) {
-      setError('Enter an HTTPS audio URL (.mp3/.m4a) and a song title.');
+    const validUrl =
+      url.startsWith('https://') ||
+      url.startsWith('http://') ||
+      url.startsWith('/uploads/') ||
+      url.startsWith('/api/media/mega/');
+    if (!validUrl || !title) {
+      setError('Enter a valid audio link (.mp3/.m4a) or upload an audio file and enter a song title.');
       return;
     }
     setError('');
@@ -303,10 +320,72 @@ export function SongPickerSheet({
       previewUrl: url,
       durationSec: 30,
       clipStartSec: 0,
-      clipLengthSec: 30,
+      clipLengthSec: 15,
     };
     setStagedTrack(track);
-    onToggleStream(`picker:${track.id}`, track.previewUrl, 0);
+    setClipStartSec(0);
+    setClipLengthSec(15);
+    setTrimmerOpen(true);
+    setTrimmerView('trim');
+    onToggleStream(`picker:${track.id}`, track.previewUrl, 0, 15);
+  };
+
+  const handleUploadAudioFile = async (file: File) => {
+    setError('');
+    setUploadingAudio(true);
+    try {
+      const detectedDuration = await new Promise<number>((resolve) => {
+        const objectUrl = URL.createObjectURL(file);
+        const probe = new Audio();
+        probe.preload = 'metadata';
+        probe.onloadedmetadata = () => {
+          const d = Number.isFinite(probe.duration) ? Math.round(probe.duration) : 30;
+          URL.revokeObjectURL(objectUrl);
+          resolve(Math.max(5, Math.min(600, d || 30)));
+        };
+        probe.onerror = () => {
+          URL.revokeObjectURL(objectUrl);
+          resolve(30);
+        };
+        probe.src = objectUrl;
+      });
+
+      const baseName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
+      const titleToSend = (customTitle.trim() || baseName || 'Original audio').slice(0, 80);
+      const artistToSend = (customArtist.trim() || 'Uploaded audio').slice(0, 60);
+
+      const formData = new FormData();
+      formData.append('audio', file);
+      formData.append('title', titleToSend);
+      formData.append('artist', artistToSend);
+      formData.append('durationSec', String(detectedDuration));
+
+      const res = await apiRequest<{ track: MusicTrack }>('/api/music/upload', {
+        method: 'POST',
+        body: formData,
+      });
+
+      const uploadedTrack: MusicTrack = {
+        ...res.track,
+        durationSec: detectedDuration,
+        clipStartSec: 0,
+        clipLengthSec: Math.min(30, detectedDuration),
+      };
+      const nextLen = Math.min(30, detectedDuration);
+      setCustomUrl(uploadedTrack.previewUrl);
+      if (!customTitle.trim()) setCustomTitle(uploadedTrack.title);
+      if (!customArtist.trim()) setCustomArtist(uploadedTrack.artist);
+      setStagedTrack(uploadedTrack);
+      setClipStartSec(0);
+      setClipLengthSec(nextLen);
+      setTrimmerOpen(true);
+      setTrimmerView('trim');
+      onToggleStream(`picker:${uploadedTrack.id}`, uploadedTrack.previewUrl, 0, nextLen);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not upload audio file.');
+    } finally {
+      setUploadingAudio(false);
+    }
   };
 
   const handleSpotifyLookup = () => {
@@ -320,12 +399,16 @@ export function SongPickerSheet({
 
   const handleConfirm = () => {
     if (!stagedTrack) return;
+    const isItunes = Boolean(stagedTrack.previewUrl?.includes('itunes.apple.com'));
+    const total = isItunes ? 30 : Math.max(5, Math.min(600, Math.round(stagedTrack.durationSec || 30)));
+    const finalLen = Math.min(clipLengthSec, total);
+    const finalStart = Math.max(0, Math.min(clipStartSec, total - finalLen));
     onStopAudio();
     onConfirmSong(
       {
         ...stagedTrack,
-        clipStartSec,
-        clipLengthSec,
+        clipStartSec: finalStart,
+        clipLengthSec: finalLen,
       },
       lyricsDraft
     );
@@ -347,7 +430,18 @@ export function SongPickerSheet({
   const isListLoading = isSearchingActive ? searching : loadingFeed;
   const stagedKey = stagedTrack ? `picker:${stagedTrack.id}` : '';
   const isStagedPlaying = Boolean(stagedTrack && playingId === stagedKey);
-  const maxStart = Math.max(0, 30 - clipLengthSec);
+  const isItunesPreview = Boolean(stagedTrack?.previewUrl?.includes('itunes.apple.com'));
+  const rawTrackDuration =
+    isStagedPlaying && audioDuration && Number.isFinite(audioDuration) && audioDuration >= 5
+      ? audioDuration
+      : stagedTrack?.durationSec || 30;
+  const trackTotalSec = isItunesPreview
+    ? 30
+    : Math.max(5, Math.min(600, Math.round(rawTrackDuration)));
+  const effectiveClipLength = Math.min(clipLengthSec, trackTotalSec);
+  const maxStart = Math.max(0, trackTotalSec - effectiveClipLength);
+  const safeClipStart = Math.min(clipStartSec, maxStart);
+  const safeClipEnd = Math.min(trackTotalSec, safeClipStart + effectiveClipLength);
 
   return (
     <div
@@ -481,6 +575,33 @@ export function SongPickerSheet({
           {!isSearchingActive && tab === 'original' ? (
             <div className="space-y-4 pt-2">
               <div className="p-4 rounded-2xl bg-[#21262e] border border-white/[0.08] space-y-3">
+                <div className="text-sm font-semibold">Upload song from device</div>
+                <p className="text-xs text-white/55">
+                  Upload any MP3, M4A, AAC, OGG, WAV, or FLAC file to play directly on your Note or Profile.
+                </p>
+                <input
+                  ref={audioFileInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.m4a,.aac,.ogg,.wav,.webm,.flac"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.currentTarget.files?.[0];
+                    if (file) void handleUploadAudioFile(file);
+                    e.currentTarget.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={uploadingAudio}
+                  onClick={() => audioFileInputRef.current?.click()}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#5b9bff] text-white text-sm font-bold flex items-center justify-center gap-2 hover:opacity-95 disabled:opacity-50"
+                >
+                  {uploadingAudio ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+                  <span>{uploadingAudio ? 'Uploading song...' : 'Choose audio file'}</span>
+                </button>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-[#21262e] border border-white/[0.08] space-y-3">
                 <div className="text-sm font-semibold">Add custom audio link</div>
                 <p className="text-xs text-white/55">
                   Paste any direct HTTPS audio stream (.mp3, .m4a, .ogg) to play on your Note.
@@ -510,6 +631,7 @@ export function SongPickerSheet({
                     className="px-3.5 py-2.5 rounded-xl bg-[#14171c] border border-white/10 text-sm text-white placeholder:text-white/35 focus:outline-none focus:border-[#5b9bff]"
                   />
                 </div>
+                {error && <p className="text-xs text-rose-400">{error}</p>}
                 <button
                   type="button"
                   onClick={handleApplyOriginal}
@@ -686,41 +808,75 @@ export function SongPickerSheet({
 
                   {trimmerView === 'trim' ? (
                     <div className="space-y-2.5">
-                      {/* Visual Waveform Window */}
-                      <div className="relative h-12 rounded-xl bg-black/40 border border-white/8 px-2 flex items-center justify-between gap-[3px] overflow-hidden">
+                      <div className="flex items-center justify-between text-[11px] text-white/70">
+                        <span>Tap waveform or drag to pick your favorite part</span>
+                        <span className="font-mono-num font-semibold text-[#7db3ff]">
+                          {formatDuration(safeClipStart)} – {formatDuration(safeClipEnd)}
+                        </span>
+                      </div>
+
+                      {/* Interactive Tap-to-Seek Waveform Window */}
+                      <div className="relative h-12 rounded-xl bg-black/45 border border-white/10 px-2 flex items-center justify-between gap-[3px] overflow-hidden">
                         {WAVE_BARS.map((height, idx) => {
-                          const barSec = (idx / WAVE_BARS.length) * 30;
+                          const barSec = (idx / WAVE_BARS.length) * trackTotalSec;
                           const inWindow =
-                            barSec >= clipStartSec && barSec <= clipStartSec + clipLengthSec;
+                            barSec >= safeClipStart && barSec <= safeClipEnd;
                           const isPlayhead =
-                            isStagedPlaying && Math.abs(audioCurrentTime - barSec) < 1.1;
+                            isStagedPlaying && Math.abs(audioCurrentTime - barSec) < Math.max(0.9, trackTotalSec / 28);
                           return (
-                            <span
+                            <button
                               key={idx}
-                              className="flex-1 rounded-full transition-colors"
-                              style={{
-                                height: `${height}%`,
-                                backgroundColor: isPlayhead
-                                  ? '#ffffff'
-                                  : inWindow
-                                    ? '#5b9bff'
-                                    : 'rgba(255,255,255,0.2)',
+                              type="button"
+                              aria-label={`Jump clip to ${formatDuration(Math.round(barSec))}`}
+                              onClick={() => {
+                                const jumped = Math.max(0, Math.min(maxStart, Math.floor(barSec)));
+                                setClipStartSec(jumped);
+                                onSeekPreview(jumped);
+                                if (!isStagedPlaying && stagedTrack) {
+                                  onToggleStream(stagedKey, stagedTrack.previewUrl, jumped, effectiveClipLength);
+                                }
                               }}
-                            />
+                              className="flex-1 h-full flex items-center cursor-pointer"
+                            >
+                              <span
+                                className="w-full rounded-full transition-colors"
+                                style={{
+                                  height: `${height}%`,
+                                  backgroundColor: isPlayhead
+                                    ? '#ffffff'
+                                    : inWindow
+                                      ? '#5b9bff'
+                                      : 'rgba(255,255,255,0.2)',
+                                }}
+                              />
+                            </button>
                           );
                         })}
                       </div>
 
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const prev = Math.max(0, safeClipStart - 1);
+                            setClipStartSec(prev);
+                            onSeekPreview(prev);
+                          }}
+                          disabled={safeClipStart <= 0}
+                          aria-label="Move start back 1 second"
+                          className="px-2 py-1 rounded-lg bg-white/8 text-[11px] font-mono-num text-white/80 hover:bg-white/15 disabled:opacity-35"
+                        >
+                          -1s
+                        </button>
                         <span className="text-[11px] font-mono-num text-white/60 w-9">
-                          {formatDuration(clipStartSec)}
+                          {formatDuration(safeClipStart)}
                         </span>
                         <input
                           type="range"
                           min={0}
                           max={maxStart}
                           step={1}
-                          value={Math.min(clipStartSec, maxStart)}
+                          value={safeClipStart}
                           onChange={(e) => {
                             const nextStart = Number(e.target.value);
                             setClipStartSec(nextStart);
@@ -730,33 +886,58 @@ export function SongPickerSheet({
                           className="flex-1 accent-[#5b9bff] h-1.5 cursor-pointer"
                         />
                         <span className="text-[11px] font-mono-num text-white/60 w-9 text-right">
-                          {formatDuration(Math.min(30, clipStartSec + clipLengthSec))}
+                          {formatDuration(safeClipEnd)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = Math.min(maxStart, safeClipStart + 1);
+                            setClipStartSec(next);
+                            onSeekPreview(next);
+                          }}
+                          disabled={safeClipStart >= maxStart}
+                          aria-label="Move start forward 1 second"
+                          className="px-2 py-1 rounded-lg bg-white/8 text-[11px] font-mono-num text-white/80 hover:bg-white/15 disabled:opacity-35"
+                        >
+                          +1s
+                        </button>
                       </div>
 
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5">
-                          {[15, 30].map((len) => (
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {(trackTotalSec >= 55 ? [5, 10, 15, 30, 60] : [5, 10, 15, 20, 30].filter((l) => l <= trackTotalSec)).map((len) => (
                             <button
                               key={len}
                               type="button"
                               onClick={() => {
                                 setClipLengthSec(len);
-                                if (clipStartSec > 30 - len) {
-                                  setClipStartSec(Math.max(0, 30 - len));
+                                const nextMaxStart = Math.max(0, trackTotalSec - len);
+                                if (clipStartSec > nextMaxStart) {
+                                  setClipStartSec(nextMaxStart);
+                                  onSeekPreview(nextMaxStart);
                                 }
                               }}
                               className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
-                                clipLengthSec === len
+                                effectiveClipLength === len
                                   ? 'bg-[#5b9bff]/20 border-[#5b9bff] text-[#7db3ff]'
                                   : 'bg-white/5 border-white/10 text-white/65'
                               }`}
                             >
-                              {len}s clip
+                              {len}s
                             </button>
                           ))}
                         </div>
-                        <span className="text-[11px] text-white/50">Starts at {formatDuration(clipStartSec)}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            stagedTrack &&
+                            onToggleStream(stagedKey, stagedTrack.previewUrl, safeClipStart, effectiveClipLength)
+                          }
+                          className="px-2.5 py-1 rounded-full bg-[#5b9bff] text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                        >
+                          {isStagedPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                          <span>{isStagedPlaying ? 'Pause' : 'Preview part'}</span>
+                        </button>
                       </div>
                     </div>
                   ) : (
@@ -787,11 +968,13 @@ export function SongPickerSheet({
                 </div>
               )}
 
-              {/* Signature Bottom Mini-Player Confirm Pill (matches Screenshot 1) */}
-              <div className="rounded-2xl bg-[#0d0f12] border border-white/[0.09] px-3 py-2.5 flex items-center gap-3 shadow-2xl">
+              {/* Bottom Mini-Player Confirm Pill */}
+              <div className="rounded-2xl bg-[#0d0f12] border border-white/[0.09] px-3 py-2.5 flex items-center gap-2.5 shadow-2xl">
                 <button
                   type="button"
-                  onClick={() => onToggleStream(stagedKey, stagedTrack.previewUrl, clipStartSec)}
+                  onClick={() =>
+                    onToggleStream(stagedKey, stagedTrack.previewUrl, safeClipStart, effectiveClipLength)
+                  }
                   aria-label={isStagedPlaying ? 'Pause song preview' : 'Play song preview'}
                   className="relative w-12 h-12 rounded-xl overflow-hidden shrink-0 group"
                 >
@@ -819,9 +1002,8 @@ export function SongPickerSheet({
                   <div className="text-[14.5px] font-semibold text-white truncate">
                     {stagedTrack.title}
                   </div>
-                  <div className="text-[12.5px] text-white/55 truncate">
-                    {stagedTrack.artist}
-                    {clipStartSec > 0 && ` • ${formatDuration(clipStartSec)}–${formatDuration(Math.min(30, clipStartSec + clipLengthSec))}`}
+                  <div className="text-[12px] text-white/60 truncate">
+                    {stagedTrack.artist} · {formatDuration(safeClipStart)}–{formatDuration(safeClipEnd)}
                   </div>
                 </div>
 
@@ -829,20 +1011,23 @@ export function SongPickerSheet({
                   type="button"
                   onClick={() => setTrimmerOpen((o) => !o)}
                   aria-label="Trim song clip and lyrics"
-                  className={`p-2 rounded-full transition-colors ${
-                    trimmerOpen ? 'bg-white/15 text-[#60a5fa]' : 'text-white/90 hover:bg-white/10'
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 transition-colors shrink-0 ${
+                    trimmerOpen
+                      ? 'bg-[#5b9bff]/25 text-[#7db3ff] border border-[#5b9bff]/50'
+                      : 'bg-white/10 text-white hover:bg-white/15'
                   }`}
                 >
-                  <Scissors className="w-5 h-5" />
+                  <Scissors className="w-3.5 h-3.5" />
+                  <span>Trim</span>
                 </button>
 
                 <button
                   type="button"
                   onClick={handleConfirm}
                   aria-label="Confirm song selection"
-                  className="p-2 rounded-full text-white hover:bg-white/10 transition-colors"
+                  className="w-9 h-9 rounded-full bg-white text-[#111317] flex items-center justify-center hover:opacity-90 transition-opacity shrink-0"
                 >
-                  <Check className="w-6 h-6 stroke-[2.2]" />
+                  <Check className="w-5 h-5 stroke-[2.4]" />
                 </button>
               </div>
             </div>

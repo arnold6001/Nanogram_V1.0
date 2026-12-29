@@ -1,4 +1,6 @@
 export type ThemeMode = 'light' | 'dark';
+export type ProfileAccentTheme = 'default' | 'ocean' | 'sunset' | 'emerald' | 'crimson' | 'gold';
+export type EarnedBadgeId = 'verified' | 'early_adopter' | 'streak_master';
 
 export interface AuthUser {
   id: number;
@@ -14,6 +16,12 @@ export interface AuthUser {
   isPrivate?: boolean;
   showActivity?: boolean;
   themePreference: ThemeMode;
+  profileAccent?: ProfileAccentTheme;
+  badges?: EarnedBadgeId[];
+  websiteUrl?: string;
+  profileSongTitle?: string;
+  profileSongArtist?: string;
+  profileSongUrl?: string;
   createdAt: number;
 }
 
@@ -41,12 +49,20 @@ export interface PostTag {
   y: number;
 }
 
+export interface PostMediaSlide {
+  url: string;
+  kind: 'image' | 'video';
+}
+
 export interface PostItem {
   id: number;
   postType: 'post' | 'insight';
   caption: string;
   mediaUrl: string;
   mediaKind: 'image' | 'video';
+  mediaGallery?: PostMediaSlide[];
+  location?: string;
+  isPinned?: boolean;
   sharesCount: number;
   repostsCount?: number;
   likesCount: number;
@@ -117,9 +133,10 @@ export interface ChronicleTextOverlay {
 
 export interface ChronicleStickerOverlay {
   id: string;
-  type: 'emoji' | 'mention' | 'location' | 'time' | 'hashtag' | 'question' | 'music';
+  type: 'emoji' | 'mention' | 'location' | 'time' | 'hashtag' | 'question' | 'music' | 'prompt';
   text: string;
   subText?: string;
+  promptId?: string;
   x: number; // 0..100 percent
   y: number; // 0..100 percent
   scale: number;
@@ -130,6 +147,7 @@ export interface ChronicleStickerOverlay {
 export interface ChronicleEditorMeta {
   filterCss?: string;
   filterName?: string;
+  dateStamp?: boolean;
   rotation?: number;
   flipX?: boolean;
   zoom?: number;
@@ -162,6 +180,13 @@ export interface ChronicleItem {
   audioArtist?: string;
   editorMeta?: ChronicleEditorMeta | null;
   audience?: 'public' | 'close_friends';
+  promptId?: string;
+  promptText?: string;
+  promptCount?: number;
+  sharedThreadId?: number | null;
+  authorUsername?: string;
+  authorDisplayName?: string;
+  authorAvatarUrl?: string;
   poll?: ChroniclePoll | null;
   expiresAt: number;
   createdAt: number;
@@ -169,6 +194,19 @@ export interface ChronicleItem {
   commentsCount?: number;
   myReaction?: string | null;
   reactionBreakdown?: ChronicleReactionBreakdown[];
+}
+
+export interface SharedChronicleThreadInfo {
+  id: number;
+  title: string;
+  creatorId: number;
+  memberCount: number;
+  members: Array<{
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+  }>;
 }
 
 export interface ChronicleGroup {
@@ -179,6 +217,7 @@ export interface ChronicleGroup {
     avatarUrl: string;
     hasBadge?: boolean;
   };
+  sharedThread?: SharedChronicleThreadInfo | null;
   items: ChronicleItem[];
 }
 
@@ -189,6 +228,8 @@ export interface UserProfile {
   bio: string;
   avatarUrl: string;
   hasBadge?: boolean;
+  profileAccent?: ProfileAccentTheme;
+  badges?: EarnedBadgeId[];
   createdAt: number;
   nantagCount: number;
   nantaggersCount: number;
@@ -198,7 +239,18 @@ export interface UserProfile {
   followStatus?: 'none' | 'pending' | 'following';
   isPrivate?: boolean;
   canViewPosts?: boolean;
+  websiteUrl?: string;
+  profileSongTitle?: string;
+  profileSongArtist?: string;
+  profileSongUrl?: string;
   isSelf: boolean;
+}
+
+export interface DmThreadPrefs {
+  themeId: ChatThemeId;
+  peerNickname: string;
+  myNickname: string;
+  whisperMode: boolean;
 }
 
 export interface ConversationItem {
@@ -216,6 +268,8 @@ export interface ConversationItem {
     createdAt: number;
   };
   unreadCount: number;
+  streakDays?: number;
+  peerNickname?: string;
 }
 
 export interface DirectMessage {
@@ -229,6 +283,10 @@ export interface DirectMessage {
   replyTo: { id: number; body: string; fromSelf: boolean } | null;
   mediaUrl: string | null;
   mediaKind: 'image' | 'video' | 'audio' | null;
+  viewOnce?: boolean;
+  viewedOnceAt?: number | null;
+  isWhisper?: boolean;
+  whisperRevealedAt?: number | null;
   reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
   sharedPost: {
     id: number;
@@ -406,3 +464,143 @@ export interface LinkedAccountItem {
   unreadCount: number;
   isCurrent: boolean;
 }
+
+export interface PulseRoom {
+  id: number;
+  creatorId: number;
+  title: string;
+  description: string;
+  themeColor: string;
+  membersCount: number;
+  messagesCount?: number;
+  isMember: boolean;
+  isCreator: boolean;
+  createdAt: number;
+  lastMessageBody?: string | null;
+  lastMessageAt?: number | null;
+  creator: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
+}
+
+export interface PulseRoomMember {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge: boolean;
+  isCreator: boolean;
+  joinedAt: number;
+}
+
+export interface PulseRoomMessage {
+  id: number;
+  roomId: number;
+  body: string;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video' | '';
+  createdAt: number;
+  reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
+}
+
+export type GroupRole = 'owner' | 'admin' | 'member';
+export type ChatThemeId = 'berry' | 'ocean' | 'emerald' | 'classic' | 'sunset' | 'obsidian';
+
+export interface GroupChatSummary {
+  id: number;
+  name: string;
+  description: string;
+  avatarUrl: string;
+  creatorId: number;
+  onlyAdminsSend: boolean;
+  onlyAdminsEdit: boolean;
+  inviteCode: string;
+  pinnedMessageId: number | null;
+  themeId: ChatThemeId;
+  createdAt: number;
+  myRole: GroupRole;
+  muted: boolean;
+  membersCount: number;
+  unreadCount: number;
+  lastMessage: {
+    id: number;
+    senderUsername: string;
+    fromSelf: boolean;
+    isSystem: boolean;
+    body: string;
+    createdAt: number;
+  } | null;
+}
+
+export interface GroupMemberItem {
+  id: number;
+  username: string;
+  displayName: string;
+  nickname?: string;
+  avatarUrl: string;
+  hasBadge: boolean;
+  role: GroupRole;
+  joinedAt: number;
+}
+
+export interface GroupPollData {
+  id: number;
+  creatorId: number;
+  question: string;
+  options: Array<{ text: string; votes: number; votedByMe: boolean }>;
+  totalVotes: number;
+  allowMultiple: boolean;
+  closed: boolean;
+}
+
+export interface GroupMessageItem {
+  id: number;
+  groupId: number;
+  fromSelf: boolean;
+  isSystem: boolean;
+  body: string;
+  createdAt: number;
+  editedAt: number | null;
+  isUnsent: boolean;
+  sender: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+    role: GroupRole;
+  };
+  replyTo: {
+    id: number;
+    body: string;
+    senderUsername: string;
+    fromSelf: boolean;
+  } | null;
+  mediaUrl: string | null;
+  mediaKind: 'image' | 'video' | 'audio' | null;
+  viewOnce: boolean;
+  openedByMe: boolean;
+  openedCount: number;
+  poll: GroupPollData | null;
+  reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
+}
+
+export interface GroupSharedMediaItem {
+  id: number;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video';
+  senderUsername: string;
+  createdAt: number;
+}
+

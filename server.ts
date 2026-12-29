@@ -3,14 +3,16 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { PORT, ROOT_DIR, UPLOADS_DIR, ensureDirectories } from './server/config.ts';
+import { PORT, ROOT_DIR, UPLOAD_SUBDIRS, UPLOADS_DIR, ensureDirectories } from './server/config.ts';
 import { closeDbSafely, getDb } from './server/db.ts';
 import { recordActivityLog } from './server/logger.ts';
 import adminRoutes from './server/routes/admin.ts';
 import aiRoutes from './server/routes/ai.ts';
 import authRoutes from './server/routes/auth.ts';
+import callRoutes from './server/routes/calls.ts';
 import cloudRoutes from './server/routes/cloud.ts';
 import featuresRoutes from './server/routes/features.ts';
+import groupRoutes from './server/routes/groups.ts';
 import messageRoutes from './server/routes/messages.ts';
 import musicRoutes from './server/routes/music.ts';
 import notificationRoutes from './server/routes/notifications.ts';
@@ -28,6 +30,7 @@ import pgApiRouter, { closePgApiPool, ensurePgApiMigrations } from './server/pgA
 import { requireAuth } from './server/middleware.ts';
 import {
   getCloudSqlSnapshotSummary,
+  readMediaBlobFromCloudSql,
   restoreNanogramFromCloudSql,
   scheduleCloudSqlSync,
   syncNanogramToCloudSql,
@@ -37,6 +40,9 @@ import { isCloudSqlConfigured } from './src/db/index.ts';
 async function startServer() {
   ensureDirectories();
   getDb();
+  await restoreNanogramFromCloudSql().catch((err) => {
+    console.warn('[Nanogram Cloud SQL] Startup restore skipped:', (err as Error).message);
+  });
   await initPostgresPersistence();
   await ensurePgApiMigrations().catch((err) => {
     console.warn('[Nanogram PG API] Startup migration skipped:', (err as Error).message);
@@ -117,6 +123,64 @@ async function startServer() {
     })
   );
 
+  // Restore missing /uploads/* files transparently from Cloud SQL / SQLite media_blobs after container restarts
+  app.get('/uploads/:bucket/:filename', async (req, res) => {
+    const bucket = String(req.params.bucket || '');
+    const filename = String(req.params.filename || '');
+    if (
+      !Object.prototype.hasOwnProperty.call(UPLOAD_SUBDIRS, bucket) ||
+      !/^[\w.-]+$/.test(filename) ||
+      filename.startsWith('.')
+    ) {
+      res.status(404).json({ error: 'Media not found.' });
+      return;
+    }
+
+    const urlPath = `/uploads/${bucket}/${filename}`;
+    const blob = await readMediaBlobFromCloudSql(urlPath);
+    if (!blob) {
+      res.status(404).json({ error: 'Media not found.' });
+      return;
+    }
+
+    // Re-hydrate container disk cache best-effort so future requests hit express.static directly
+    try {
+      ensureDirectories();
+      const targetDir = UPLOAD_SUBDIRS[bucket as keyof typeof UPLOAD_SUBDIRS];
+      const diskPath = path.join(targetDir, path.basename(filename));
+      if (!fs.existsSync(diskPath)) {
+        fs.writeFileSync(diskPath, blob.buffer);
+      }
+    } catch {
+      // ignore disk cache write failure
+    }
+
+    res.setHeader('Content-Type', blob.mimeType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    const totalSize = blob.buffer.length;
+    const rangeHeader = req.headers.range;
+    if (rangeHeader && totalSize > 0) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+      if (match) {
+        const start = match[1] ? Number.parseInt(match[1], 10) : 0;
+        const end = match[2] ? Math.min(Number.parseInt(match[2], 10), totalSize - 1) : totalSize - 1;
+        if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && start < totalSize) {
+          res.status(206);
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+          res.setHeader('Content-Length', String(end - start + 1));
+          res.send(blob.buffer.subarray(start, end + 1));
+          return;
+        }
+      }
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
+    res.send(blob.buffer);
+  });
+
   // Health check for container platforms (reports active database mode without exposing credentials)
   app.get('/api/health', (_req, res) => {
     const pgStatus = getPostgresStatus();
@@ -178,6 +242,8 @@ async function startServer() {
   app.use('/api', featuresRoutes);
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);
+  app.use('/api/groups', groupRoutes);
+  app.use('/api/calls', callRoutes);
   app.use('/api/ai', aiRoutes);
   app.use('/api/music', musicRoutes);
   app.use('/api/notifications', notificationRoutes);

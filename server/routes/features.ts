@@ -164,7 +164,7 @@ router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) =>
   const rows = db
     .prepare(
       `
-      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.shares_count, p.created_at,
+      SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.media_gallery, p.location, p.is_pinned, p.shares_count, p.created_at,
              u.username, u.display_name, u.avatar_url, u.has_badge,
              (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
              (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
@@ -870,6 +870,554 @@ router.delete('/echoes/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   db.prepare('DELETE FROM echoes WHERE id = ?').run(echoId);
+  res.json({ ok: true });
+});
+
+// =========================================================================
+// Pulse Rooms — Creator Broadcast Channels (Nanogram original)
+// =========================================================================
+
+const pulseRoomCreateSchema = z.object({
+  title: z.string().trim().min(2, 'Enter a Pulse Room name.').max(60),
+  description: z.string().trim().max(200).optional().default(''),
+  themeColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#2563eb'),
+});
+
+const pulseRoomPatchSchema = z.object({
+  title: z.string().trim().min(2, 'Enter a Pulse Room name.').max(60).optional(),
+  description: z.string().trim().max(200).optional(),
+  themeColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+});
+
+const pulseRoomMessageSchema = z
+  .object({
+    body: z.string().trim().max(600).optional().default(''),
+    mediaUrl: z.string().trim().max(500).optional().default(''),
+    mediaKind: z.enum(['', 'image', 'video']).optional().default(''),
+  })
+  .refine((d) => Boolean(d.body || d.mediaUrl), {
+    message: 'Write an update or attach a photo or video.',
+  });
+
+const pulseRoomReactSchema = z.object({
+  emoji: z.string().trim().min(1).max(16),
+});
+
+// GET /api/pulse-rooms
+router.get('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const rows = db.prepare(`
+    SELECT
+      r.id, r.creator_id, r.title, r.description, r.theme_color, r.created_at,
+      u.username, u.display_name, u.avatar_url, u.has_badge,
+      (SELECT COUNT(*) FROM pulse_room_members m WHERE m.room_id = r.id) AS members_count,
+      (SELECT COUNT(*) FROM pulse_room_messages pm WHERE pm.room_id = r.id) AS messages_count,
+      EXISTS(SELECT 1 FROM pulse_room_members m WHERE m.room_id = r.id AND m.user_id = ?) AS is_member,
+      (SELECT pm.body FROM pulse_room_messages pm WHERE pm.room_id = r.id ORDER BY pm.created_at DESC LIMIT 1) AS last_message_body,
+      (SELECT pm.media_kind FROM pulse_room_messages pm WHERE pm.room_id = r.id ORDER BY pm.created_at DESC LIMIT 1) AS last_message_media_kind,
+      (SELECT pm.created_at FROM pulse_room_messages pm WHERE pm.room_id = r.id ORDER BY pm.created_at DESC LIMIT 1) AS last_message_at
+    FROM pulse_rooms r
+    JOIN users u ON u.id = r.creator_id
+    WHERE u.is_banned = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = ? AND b.blocked_id = r.creator_id)
+           OR (b.blocker_id = r.creator_id AND b.blocked_id = ?)
+      )
+    ORDER BY is_member DESC, COALESCE(last_message_at, r.created_at) DESC
+    LIMIT 60
+  `).all(viewerId, viewerId, viewerId) as Array<{
+    id: number;
+    creator_id: number;
+    title: string;
+    description: string;
+    theme_color: string;
+    created_at: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    members_count: number;
+    messages_count: number;
+    is_member: number;
+    last_message_body: string | null;
+    last_message_media_kind: string | null;
+    last_message_at: number | null;
+  }>;
+
+  res.json({
+    rooms: rows.map((r) => ({
+      id: r.id,
+      creatorId: r.creator_id,
+      title: r.title,
+      description: r.description,
+      themeColor: r.theme_color,
+      membersCount: r.members_count,
+      messagesCount: r.messages_count,
+      isMember: r.is_member === 1 || r.creator_id === viewerId,
+      isCreator: r.creator_id === viewerId,
+      createdAt: r.created_at,
+      lastMessageBody:
+        r.last_message_body ||
+        (r.last_message_media_kind === 'video'
+          ? 'Shared a video'
+          : r.last_message_media_kind === 'image'
+            ? 'Shared a photo'
+            : null),
+      lastMessageAt: r.last_message_at,
+      creator: {
+        id: r.creator_id,
+        username: r.username,
+        displayName: r.display_name,
+        avatarUrl: r.avatar_url,
+        hasBadge: r.has_badge === 1,
+      },
+    })),
+  });
+});
+
+// POST /api/pulse-rooms
+router.post('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = pulseRoomCreateSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Pulse Room details.' });
+    return;
+  }
+  const db = getDb();
+  const now = Date.now();
+  const info = db
+    .prepare('INSERT INTO pulse_rooms (creator_id, title, description, theme_color, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(req.user!.id, parsed.data.title, parsed.data.description, parsed.data.themeColor, now);
+  const roomId = Number(info.lastInsertRowid);
+  db.prepare('INSERT OR IGNORE INTO pulse_room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)').run(
+    roomId,
+    req.user!.id,
+    now
+  );
+
+  res.status(201).json({
+    room: {
+      id: roomId,
+      creatorId: req.user!.id,
+      title: parsed.data.title,
+      description: parsed.data.description,
+      themeColor: parsed.data.themeColor,
+      membersCount: 1,
+      isMember: true,
+      isCreator: true,
+      createdAt: now,
+      lastMessageBody: null,
+      lastMessageAt: null,
+      creator: {
+        id: req.user!.id,
+        username: req.user!.username,
+        displayName: req.user!.display_name,
+        avatarUrl: req.user!.avatar_url,
+        hasBadge: req.user!.has_badge === 1,
+      },
+    },
+  });
+});
+
+// POST /api/pulse-rooms/:id/join
+router.post('/pulse-rooms/:id/join', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  if (!Number.isInteger(roomId) || roomId <= 0) {
+    res.status(400).json({ error: 'Invalid Pulse Room ID.' });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  if (room.creator_id === req.user!.id) {
+    const membersCount = (
+      db.prepare('SELECT COUNT(*) AS cnt FROM pulse_room_members WHERE room_id = ?').get(roomId) as { cnt: number }
+    ).cnt;
+    res.json({ isMember: true, membersCount });
+    return;
+  }
+
+  const existing = db
+    .prepare('SELECT 1 FROM pulse_room_members WHERE room_id = ? AND user_id = ?')
+    .get(roomId, req.user!.id);
+  let isMember = false;
+  if (existing) {
+    db.prepare('DELETE FROM pulse_room_members WHERE room_id = ? AND user_id = ?').run(roomId, req.user!.id);
+  } else {
+    db.prepare('INSERT INTO pulse_room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)').run(
+      roomId,
+      req.user!.id,
+      Date.now()
+    );
+    isMember = true;
+  }
+  const membersCount = (
+    db.prepare('SELECT COUNT(*) AS cnt FROM pulse_room_members WHERE room_id = ?').get(roomId) as { cnt: number }
+  ).cnt;
+  res.json({ isMember, membersCount });
+});
+
+// GET /api/pulse-rooms/:id/messages
+router.get('/pulse-rooms/:id/messages', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  if (!Number.isInteger(roomId) || roomId <= 0) {
+    res.status(400).json({ error: 'Invalid Pulse Room ID.' });
+    return;
+  }
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const room = db.prepare(`
+    SELECT r.id, r.creator_id, r.title, r.description, r.theme_color, r.created_at,
+           u.username, u.display_name, u.avatar_url, u.has_badge,
+           (SELECT COUNT(*) FROM pulse_room_members m WHERE m.room_id = r.id) AS members_count,
+           EXISTS(SELECT 1 FROM pulse_room_members m WHERE m.room_id = r.id AND m.user_id = ?) AS is_member
+    FROM pulse_rooms r
+    JOIN users u ON u.id = r.creator_id
+    WHERE r.id = ? AND u.is_banned = 0
+  `).get(viewerId, roomId) as
+    | {
+        id: number;
+        creator_id: number;
+        title: string;
+        description: string;
+        theme_color: string;
+        created_at: number;
+        username: string;
+        display_name: string;
+        avatar_url: string;
+        has_badge: number;
+        members_count: number;
+        is_member: number;
+      }
+    | undefined;
+
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+
+  const rows = db.prepare(`
+    SELECT pm.id, pm.room_id, pm.author_id, pm.body, pm.media_url, pm.media_kind, pm.created_at,
+           u.username, u.display_name, u.avatar_url, u.has_badge
+    FROM pulse_room_messages pm
+    JOIN users u ON u.id = pm.author_id
+    WHERE pm.room_id = ?
+    ORDER BY pm.created_at ASC
+    LIMIT 120
+  `).all(roomId) as Array<{
+    id: number;
+    room_id: number;
+    author_id: number;
+    body: string;
+    media_url: string;
+    media_kind: 'image' | 'video' | '';
+    created_at: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+  }>;
+
+  const reactionRows = rows.length > 0
+    ? db.prepare(`
+        SELECT message_id, user_id, emoji, COUNT(*) OVER (PARTITION BY message_id, emoji) AS reaction_count
+        FROM pulse_room_reactions
+        WHERE message_id IN (${rows.map(() => '?').join(',')})
+      `).all(...rows.map((r) => r.id)) as Array<{
+        message_id: number;
+        user_id: number;
+        emoji: string;
+        reaction_count: number;
+      }>
+    : [];
+
+  res.json({
+    room: {
+      id: room.id,
+      creatorId: room.creator_id,
+      title: room.title,
+      description: room.description,
+      themeColor: room.theme_color,
+      membersCount: room.members_count,
+      isMember: room.is_member === 1 || room.creator_id === viewerId,
+      isCreator: room.creator_id === viewerId,
+      createdAt: room.created_at,
+      creator: {
+        id: room.creator_id,
+        username: room.username,
+        displayName: room.display_name,
+        avatarUrl: room.avatar_url,
+        hasBadge: room.has_badge === 1,
+      },
+    },
+    messages: rows.map((r) => ({
+      id: r.id,
+      roomId: r.room_id,
+      body: r.body,
+      mediaUrl: r.media_url,
+      mediaKind: r.media_kind,
+      createdAt: r.created_at,
+      reactions: reactionRows
+        .filter((rx) => rx.message_id === r.id)
+        .reduce<Array<{ emoji: string; count: number; reactedByMe: boolean }>>((acc, rx) => {
+          const hit = acc.find((item) => item.emoji === rx.emoji);
+          if (hit) {
+            hit.reactedByMe ||= rx.user_id === viewerId;
+          } else {
+            acc.push({ emoji: rx.emoji, count: rx.reaction_count, reactedByMe: rx.user_id === viewerId });
+          }
+          return acc;
+        }, []),
+      author: {
+        id: r.author_id,
+        username: r.username,
+        displayName: r.display_name,
+        avatarUrl: r.avatar_url,
+        hasBadge: r.has_badge === 1,
+      },
+    })),
+  });
+});
+
+// PATCH /api/pulse-rooms/:id — creator updates room info or accent color
+router.patch('/pulse-rooms/:id', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  const parsed = pulseRoomPatchSchema.safeParse(req.body);
+  if (!Number.isInteger(roomId) || roomId <= 0 || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Invalid Pulse Room ID.' : parsed.error.issues[0]?.message });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id, title, description, theme_color, created_at FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number; title: string; description: string; theme_color: string; created_at: number }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  if (room.creator_id !== req.user!.id && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Only the creator can edit this Pulse Room.' });
+    return;
+  }
+  const nextTitle = parsed.data.title ?? room.title;
+  const nextDesc = parsed.data.description ?? room.description;
+  const nextColor = parsed.data.themeColor ?? room.theme_color;
+  db.prepare('UPDATE pulse_rooms SET title = ?, description = ?, theme_color = ? WHERE id = ?').run(
+    nextTitle,
+    nextDesc,
+    nextColor,
+    roomId
+  );
+  res.json({
+    room: {
+      title: nextTitle,
+      description: nextDesc,
+      themeColor: nextColor,
+    },
+  });
+});
+
+// GET /api/pulse-rooms/:id/members — list subscribers in a Pulse Room
+router.get('/pulse-rooms/:id/members', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  if (!Number.isInteger(roomId) || roomId <= 0) {
+    res.status(400).json({ error: 'Invalid Pulse Room ID.' });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  const rows = db.prepare(`
+    SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, m.joined_at
+    FROM pulse_room_members m
+    JOIN users u ON u.id = m.user_id
+    WHERE m.room_id = ? AND u.is_banned = 0
+    ORDER BY (u.id = ?) DESC, m.joined_at DESC
+    LIMIT 100
+  `).all(roomId, room.creator_id) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    joined_at: number;
+  }>;
+  res.json({
+    members: rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      avatarUrl: r.avatar_url,
+      hasBadge: r.has_badge === 1,
+      isCreator: r.id === room.creator_id,
+      joinedAt: r.joined_at,
+    })),
+  });
+});
+
+// POST /api/pulse-rooms/:id/messages — creator broadcasts update (text and/or media) to members
+router.post('/pulse-rooms/:id/messages', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  const parsed = pulseRoomMessageSchema.safeParse(req.body);
+  if (!Number.isInteger(roomId) || roomId <= 0 || !parsed.success) {
+    res.status(400).json({ error: parsed.success ? 'Invalid room ID.' : parsed.error.issues[0]?.message });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id, title FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number; title: string }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  if (room.creator_id !== req.user!.id) {
+    res.status(403).json({ error: 'Only the Pulse Room creator can broadcast updates.' });
+    return;
+  }
+
+  const safeMediaUrl =
+    parsed.data.mediaUrl &&
+    (parsed.data.mediaUrl.startsWith('/uploads/') ||
+      parsed.data.mediaUrl.startsWith('/api/') ||
+      /^https?:\/\//i.test(parsed.data.mediaUrl))
+      ? parsed.data.mediaUrl
+      : '';
+  const safeMediaKind = safeMediaUrl && (parsed.data.mediaKind === 'image' || parsed.data.mediaKind === 'video')
+    ? parsed.data.mediaKind
+    : '';
+  const body = parsed.data.body || '';
+  if (!body && !safeMediaUrl) {
+    res.status(400).json({ error: 'Write an update or attach a valid photo or video.' });
+    return;
+  }
+
+  const now = Date.now();
+  const info = db.prepare(`
+    INSERT INTO pulse_room_messages (room_id, author_id, body, media_url, media_kind, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(roomId, req.user!.id, body, safeMediaUrl, safeMediaKind, now);
+
+  const members = db
+    .prepare('SELECT user_id FROM pulse_room_members WHERE room_id = ? AND user_id != ? LIMIT 100')
+    .all(roomId, req.user!.id) as Array<{ user_id: number }>;
+  const previewBody = body || (safeMediaKind === 'video' ? 'Shared a video' : 'Shared a photo');
+  for (const m of members) {
+    createAndPushNotification({
+      recipientId: m.user_id,
+      actorId: req.user!.id,
+      type: 'message',
+      title: `${room.title} · @${req.user!.username}`,
+      body: previewBody.slice(0, 120),
+      targetUrl: `/messages?room=${roomId}`,
+    });
+  }
+
+  res.status(201).json({
+    message: {
+      id: Number(info.lastInsertRowid),
+      roomId,
+      body,
+      mediaUrl: safeMediaUrl,
+      mediaKind: safeMediaKind,
+      createdAt: now,
+      reactions: [],
+      author: {
+        id: req.user!.id,
+        username: req.user!.username,
+        displayName: req.user!.display_name,
+        avatarUrl: req.user!.avatar_url,
+        hasBadge: req.user!.has_badge === 1,
+      },
+    },
+  });
+});
+
+// DELETE /api/pulse-rooms/:id/messages/:msgId — creator deletes a broadcast
+router.delete('/pulse-rooms/:id/messages/:msgId', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  const msgId = Number(req.params.msgId);
+  if (!Number.isInteger(roomId) || roomId <= 0 || !Number.isInteger(msgId) || msgId <= 0) {
+    res.status(400).json({ error: 'Invalid ID.' });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  if (room.creator_id !== req.user!.id && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Only the creator can delete broadcasts.' });
+    return;
+  }
+  db.prepare('DELETE FROM pulse_room_messages WHERE id = ? AND room_id = ?').run(msgId, roomId);
+  res.json({ ok: true });
+});
+
+// POST /api/pulse-rooms/messages/:msgId/react
+router.post('/pulse-rooms/messages/:msgId/react', requireAuth, (req: AuthedRequest, res) => {
+  const msgId = Number(req.params.msgId);
+  const parsed = pulseRoomReactSchema.safeParse(req.body);
+  if (!Number.isInteger(msgId) || msgId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Invalid reaction.' });
+    return;
+  }
+  const db = getDb();
+  const msg = db.prepare('SELECT id FROM pulse_room_messages WHERE id = ?').get(msgId);
+  if (!msg) {
+    res.status(404).json({ error: 'Broadcast message not found.' });
+    return;
+  }
+  const existing = db
+    .prepare('SELECT emoji FROM pulse_room_reactions WHERE message_id = ? AND user_id = ?')
+    .get(msgId, req.user!.id) as { emoji: string } | undefined;
+  let emoji: string | null = parsed.data.emoji;
+  if (existing?.emoji === emoji) {
+    db.prepare('DELETE FROM pulse_room_reactions WHERE message_id = ? AND user_id = ?').run(msgId, req.user!.id);
+    emoji = null;
+  } else {
+    db.prepare(`
+      INSERT INTO pulse_room_reactions (message_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(message_id, user_id) DO UPDATE SET emoji = excluded.emoji, created_at = excluded.created_at
+    `).run(msgId, req.user!.id, emoji, Date.now());
+  }
+  res.json({ emoji });
+});
+
+// DELETE /api/pulse-rooms/:id
+router.delete('/pulse-rooms/:id', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  if (!Number.isInteger(roomId) || roomId <= 0) {
+    res.status(400).json({ error: 'Invalid Pulse Room ID.' });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  if (room.creator_id !== req.user!.id && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Only the creator can close this Pulse Room.' });
+    return;
+  }
+  db.prepare('DELETE FROM pulse_rooms WHERE id = ?').run(roomId);
   res.json({ ok: true });
 });
 

@@ -588,6 +588,14 @@ function initializeSchema(db: Database.Database): void {
       bubble_color TEXT NOT NULL DEFAULT '',
       music_title TEXT NOT NULL DEFAULT '',
       music_artist TEXT NOT NULL DEFAULT '',
+      music_url TEXT NOT NULL DEFAULT '',
+      music_cover_url TEXT NOT NULL DEFAULT '',
+      music_lyrics TEXT NOT NULL DEFAULT '',
+      location TEXT NOT NULL DEFAULT '',
+      sticker_id TEXT NOT NULL DEFAULT '',
+      note_style TEXT NOT NULL DEFAULT 'bubble',
+      clip_start_sec INTEGER NOT NULL DEFAULT 0,
+      clip_length_sec INTEGER NOT NULL DEFAULT 30,
       audience TEXT NOT NULL DEFAULT 'public' CHECK(audience IN ('public', 'inner_circle')),
       updated_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
@@ -595,6 +603,185 @@ function initializeSchema(db: Database.Database): void {
     );
 
     CREATE INDEX IF NOT EXISTS idx_status_notes_expires ON status_notes(expires_at DESC);
+
+    CREATE TABLE IF NOT EXISTS media_blobs (
+      id TEXT PRIMARY KEY,
+      mime_type TEXT NOT NULL,
+      data_base64 TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS pulse_rooms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      creator_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      theme_color TEXT NOT NULL DEFAULT '#2563eb',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pulse_rooms_created ON pulse_rooms(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS pulse_room_members (
+      room_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (room_id, user_id),
+      FOREIGN KEY (room_id) REFERENCES pulse_rooms(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS pulse_room_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_id INTEGER NOT NULL,
+      author_id INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      media_url TEXT NOT NULL DEFAULT '',
+      media_kind TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (room_id) REFERENCES pulse_rooms(id) ON DELETE CASCADE,
+      FOREIGN KEY (author_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_pulse_room_messages_room ON pulse_room_messages(room_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS pulse_room_reactions (
+      message_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id),
+      FOREIGN KEY (message_id) REFERENCES pulse_room_messages(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS group_chats (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      creator_id INTEGER NOT NULL,
+      only_admins_send INTEGER NOT NULL DEFAULT 0,
+      only_admins_edit INTEGER NOT NULL DEFAULT 1,
+      invite_code TEXT NOT NULL UNIQUE,
+      pinned_message_id INTEGER,
+      theme_id TEXT NOT NULL DEFAULT 'berry',
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS group_members (
+      group_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      role TEXT NOT NULL DEFAULT 'member' CHECK(role IN ('owner', 'admin', 'member')),
+      muted INTEGER NOT NULL DEFAULT 0,
+      last_read_at INTEGER NOT NULL DEFAULT 0,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (group_id, user_id),
+      FOREIGN KEY (group_id) REFERENCES group_chats(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id, group_id);
+
+    CREATE TABLE IF NOT EXISTS group_polls (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id INTEGER NOT NULL,
+      creator_id INTEGER NOT NULL,
+      question TEXT NOT NULL,
+      options_json TEXT NOT NULL,
+      allow_multiple INTEGER NOT NULL DEFAULT 0,
+      closed INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (group_id) REFERENCES group_chats(id) ON DELETE CASCADE,
+      FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS group_poll_votes (
+      poll_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      option_index INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (poll_id, user_id, option_index),
+      FOREIGN KEY (poll_id) REFERENCES group_polls(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS group_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      group_id INTEGER NOT NULL,
+      sender_id INTEGER NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      media_url TEXT,
+      media_kind TEXT,
+      reply_to_id INTEGER,
+      view_once INTEGER NOT NULL DEFAULT 0,
+      poll_id INTEGER,
+      is_system INTEGER NOT NULL DEFAULT 0,
+      edited_at INTEGER,
+      unsent_at INTEGER,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (group_id) REFERENCES group_chats(id) ON DELETE CASCADE,
+      FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (poll_id) REFERENCES group_polls(id) ON DELETE SET NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_group_messages_group ON group_messages(group_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS group_message_reactions (
+      message_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      emoji TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id),
+      FOREIGN KEY (message_id) REFERENCES group_messages(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS group_view_once_opens (
+      message_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      opened_at INTEGER NOT NULL,
+      PRIMARY KEY (message_id, user_id),
+      FOREIGN KEY (message_id) REFERENCES group_messages(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS shared_chronicle_threads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      creator_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS shared_chronicle_members (
+      thread_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      invited_by INTEGER NOT NULL,
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (thread_id, user_id),
+      FOREIGN KEY (thread_id) REFERENCES shared_chronicle_threads(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (invited_by) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_shared_chronicle_members_user ON shared_chronicle_members(user_id, thread_id);
+
+    CREATE TABLE IF NOT EXISTS dm_thread_prefs (
+      owner_user_id INTEGER NOT NULL,
+      peer_id INTEGER NOT NULL,
+      theme_id TEXT NOT NULL DEFAULT 'berry',
+      peer_nickname TEXT NOT NULL DEFAULT '',
+      whisper_mode INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_user_id, peer_id),
+      FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (peer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
 
   const echoCols = db.prepare('PRAGMA table_info(echoes)').all() as Array<{ name: string }>;
@@ -618,6 +805,32 @@ function initializeSchema(db: Database.Database): void {
   if (!userCols.some((c) => c.name === 'has_badge')) {
     db.exec('ALTER TABLE users ADD COLUMN has_badge INTEGER NOT NULL DEFAULT 0');
   }
+  if (!userCols.some((c) => c.name === 'website_url')) {
+    db.exec("ALTER TABLE users ADD COLUMN website_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.some((c) => c.name === 'profile_song_title')) {
+    db.exec("ALTER TABLE users ADD COLUMN profile_song_title TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.some((c) => c.name === 'profile_song_artist')) {
+    db.exec("ALTER TABLE users ADD COLUMN profile_song_artist TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.some((c) => c.name === 'profile_song_url')) {
+    db.exec("ALTER TABLE users ADD COLUMN profile_song_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.some((c) => c.name === 'profile_accent')) {
+    db.exec("ALTER TABLE users ADD COLUMN profile_accent TEXT NOT NULL DEFAULT 'default'");
+  }
+
+  const postCols = db.prepare('PRAGMA table_info(posts)').all() as Array<{ name: string }>;
+  if (!postCols.some((c) => c.name === 'media_gallery')) {
+    db.exec("ALTER TABLE posts ADD COLUMN media_gallery TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!postCols.some((c) => c.name === 'location')) {
+    db.exec("ALTER TABLE posts ADD COLUMN location TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'is_pinned')) {
+    db.exec('ALTER TABLE posts ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+  }
 
   const messageCols = db.prepare('PRAGMA table_info(messages)').all() as Array<{ name: string }>;
   if (!messageCols.some((c) => c.name === 'edited_at')) {
@@ -635,6 +848,45 @@ function initializeSchema(db: Database.Database): void {
   if (!messageCols.some((c) => c.name === 'media_kind')) {
     db.exec('ALTER TABLE messages ADD COLUMN media_kind TEXT');
   }
+  if (!messageCols.some((c) => c.name === 'view_once')) {
+    db.exec('ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!messageCols.some((c) => c.name === 'viewed_once_at')) {
+    db.exec('ALTER TABLE messages ADD COLUMN viewed_once_at INTEGER');
+  }
+  if (!messageCols.some((c) => c.name === 'is_whisper')) {
+    db.exec('ALTER TABLE messages ADD COLUMN is_whisper INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!messageCols.some((c) => c.name === 'whisper_revealed_at')) {
+    db.exec('ALTER TABLE messages ADD COLUMN whisper_revealed_at INTEGER');
+  }
+
+  const noteCols = db.prepare('PRAGMA table_info(status_notes)').all() as Array<{ name: string }>;
+  if (!noteCols.some((c) => c.name === 'music_url')) {
+    db.exec("ALTER TABLE status_notes ADD COLUMN music_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!noteCols.some((c) => c.name === 'music_cover_url')) {
+    db.exec("ALTER TABLE status_notes ADD COLUMN music_cover_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!noteCols.some((c) => c.name === 'music_lyrics')) {
+    db.exec("ALTER TABLE status_notes ADD COLUMN music_lyrics TEXT NOT NULL DEFAULT ''");
+  }
+  if (!noteCols.some((c) => c.name === 'location')) {
+    db.exec("ALTER TABLE status_notes ADD COLUMN location TEXT NOT NULL DEFAULT ''");
+  }
+  if (!noteCols.some((c) => c.name === 'sticker_id')) {
+    db.exec("ALTER TABLE status_notes ADD COLUMN sticker_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!noteCols.some((c) => c.name === 'note_style')) {
+    db.exec("ALTER TABLE status_notes ADD COLUMN note_style TEXT NOT NULL DEFAULT 'bubble'");
+  }
+  if (!noteCols.some((c) => c.name === 'clip_start_sec')) {
+    db.exec('ALTER TABLE status_notes ADD COLUMN clip_start_sec INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!noteCols.some((c) => c.name === 'clip_length_sec')) {
+    db.exec('ALTER TABLE status_notes ADD COLUMN clip_length_sec INTEGER NOT NULL DEFAULT 30');
+  }
+
   const chronicleCols = db.prepare('PRAGMA table_info(chronicles)').all() as { name: string }[];
   if (!chronicleCols.some((c) => c.name === 'audio_url')) {
     db.exec("ALTER TABLE chronicles ADD COLUMN audio_url TEXT NOT NULL DEFAULT ''");
@@ -651,7 +903,115 @@ function initializeSchema(db: Database.Database): void {
   if (!chronicleCols.some((c) => c.name === 'audience')) {
     db.exec("ALTER TABLE chronicles ADD COLUMN audience TEXT NOT NULL DEFAULT 'public'");
   }
+  if (!chronicleCols.some((c) => c.name === 'prompt_id')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN prompt_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chronicleCols.some((c) => c.name === 'prompt_text')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN prompt_text TEXT NOT NULL DEFAULT ''");
+  }
+  if (!chronicleCols.some((c) => c.name === 'shared_thread_id')) {
+    db.exec('ALTER TABLE chronicles ADD COLUMN shared_thread_id INTEGER');
+  }
+
+  const groupMemberCols = db.prepare('PRAGMA table_info(group_members)').all() as Array<{ name: string }>;
+  if (!groupMemberCols.some((c) => c.name === 'nickname')) {
+    db.exec("ALTER TABLE group_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Ensure users table has full_name and vibe_status
+  if (!userCols.some((c) => c.name === 'full_name')) {
+    db.exec("ALTER TABLE users ADD COLUMN full_name TEXT NOT NULL DEFAULT ''");
+    db.exec("UPDATE users SET full_name = display_name WHERE full_name = '' AND display_name != ''");
+  }
+  if (!userCols.some((c) => c.name === 'vibe_status')) {
+    db.exec("ALTER TABLE users ADD COLUMN vibe_status TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Ensure posts table has media_type and filter_used
+  if (!postCols.some((c) => c.name === 'media_type')) {
+    db.exec("ALTER TABLE posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'");
+    db.exec("UPDATE posts SET media_type = media_kind WHERE media_kind != ''");
+  }
+  if (!postCols.some((c) => c.name === 'filter_used')) {
+    db.exec("ALTER TABLE posts ADD COLUMN filter_used TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Ensure insights table exists
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS insights (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      video_url TEXT NOT NULL,
+      thumbnail_url TEXT NOT NULL DEFAULT '',
+      caption TEXT NOT NULL DEFAULT '',
+      audio_track TEXT NOT NULL DEFAULT '',
+      views_count INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_insights_user ON insights(user_id, created_at DESC);
+  `);
+  // Seed/sync any existing insight-type posts into insights table if empty
+  try {
+    db.exec(`
+      INSERT OR IGNORE INTO insights (id, user_id, video_url, thumbnail_url, caption, audio_track, views_count, created_at)
+      SELECT id, user_id, media_url, media_url, caption, '', 0, created_at
+      FROM posts
+      WHERE post_type = 'insight';
+    `);
+  } catch {
+    // ignore conflict
+  }
+
+  // Ensure likes table has target_id and target_type
+  const likeCols = db.prepare('PRAGMA table_info(likes)').all() as Array<{ name: string }>;
+  if (!likeCols.some((c) => c.name === 'target_id')) {
+    db.exec("ALTER TABLE likes ADD COLUMN target_id INTEGER");
+    db.exec("UPDATE likes SET target_id = post_id WHERE target_id IS NULL");
+  }
+  if (!likeCols.some((c) => c.name === 'target_type')) {
+    db.exec("ALTER TABLE likes ADD COLUMN target_type TEXT NOT NULL DEFAULT 'post'");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_likes_target ON likes(target_type, target_id, user_id)");
+
+  // Ensure comments table has target_id, target_type, content
+  const commentCols = db.prepare('PRAGMA table_info(comments)').all() as Array<{ name: string }>;
+  if (!commentCols.some((c) => c.name === 'target_id')) {
+    db.exec("ALTER TABLE comments ADD COLUMN target_id INTEGER");
+    db.exec("UPDATE comments SET target_id = post_id WHERE target_id IS NULL");
+  }
+  if (!commentCols.some((c) => c.name === 'target_type')) {
+    db.exec("ALTER TABLE comments ADD COLUMN target_type TEXT NOT NULL DEFAULT 'post'");
+  }
+  if (!commentCols.some((c) => c.name === 'content')) {
+    db.exec("ALTER TABLE comments ADD COLUMN content TEXT NOT NULL DEFAULT ''");
+    db.exec("UPDATE comments SET content = body WHERE content = '' AND body != ''");
+  }
+  db.exec("CREATE INDEX IF NOT EXISTS idx_comments_target ON comments(target_type, target_id, created_at ASC)");
+
+  // Ensure follows table exists (synced with nantags)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS follows (
+      follower_id INTEGER NOT NULL,
+      following_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (follower_id, following_id),
+      FOREIGN KEY (follower_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (following_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_follows_follower ON follows(follower_id);
+    CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(following_id);
+  `);
+  try {
+    db.exec(`
+      INSERT OR IGNORE INTO follows (follower_id, following_id, created_at)
+      SELECT follower_id, following_id, created_at FROM nantags;
+    `);
+  } catch {
+    // ignore conflict
+  }
 }
+
 
 const OWNER_ADMIN_USERNAME = 'arnold_chirchir';
 const OWNER_ADMIN_EMAIL = 'arnoldkipruto193@gmail.com';

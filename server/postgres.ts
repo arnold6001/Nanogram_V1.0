@@ -33,6 +33,39 @@ const PERSISTED_TABLES = [
   'password_reset_requests',
   'activity_logs',
   'app_config',
+  'notification_mutes',
+  'notification_prefs',
+  'reposts',
+  'chronicle_highlights',
+  'chronicle_highlight_items',
+  'user_lists',
+  'user_settings',
+  'echoes',
+  'echo_likes',
+  'echo_poll_votes',
+  'echo_replies',
+  'linked_accounts',
+  'nano_ai_memory',
+  'saved_collections',
+  'user_drafts',
+  'status_notes',
+  'media_blobs',
+  'pulse_rooms',
+  'pulse_room_members',
+  'pulse_room_messages',
+  'pulse_room_reactions',
+  'group_chats',
+  'group_members',
+  'group_polls',
+  'group_poll_votes',
+  'group_messages',
+  'group_message_reactions',
+  'group_view_once_opens',
+  'shared_chronicle_threads',
+  'shared_chronicle_members',
+  'dm_thread_prefs',
+  'insights',
+  'follows',
 ] as const;
 
 type PersistedTable = (typeof PERSISTED_TABLES)[number];
@@ -321,7 +354,13 @@ function exportSqliteSnapshot(): SnapshotPayload {
   const db = getDb();
   const tables: Partial<Record<PersistedTable, Array<Record<string, unknown>>>> = {};
   for (const table of PERSISTED_TABLES) {
-    tables[table] = db.prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
+    try {
+      const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+      if (!exists) continue;
+      tables[table] = db.prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
+    } catch {
+      // skip gracefully
+    }
   }
   return {
     version: 1,
@@ -337,7 +376,11 @@ function restoreSqliteSnapshot(snapshot: SnapshotPayload): void {
     const tx = db.transaction(() => {
       // Clear persisted tables before inserting authoritative Postgres state
       for (const table of [...PERSISTED_TABLES].reverse()) {
-        db.prepare(`DELETE FROM ${table}`).run();
+        const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
+        if (!exists) continue;
+        if (snapshot.tables[table]) {
+          db.prepare(`DELETE FROM ${table}`).run();
+        }
       }
       for (const table of PERSISTED_TABLES) {
         const rows = snapshot.tables[table];

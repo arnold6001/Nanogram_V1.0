@@ -1,17 +1,20 @@
 import crypto from 'crypto';
+import fs from 'fs';
 import zlib from 'zlib';
 import { eq } from 'drizzle-orm';
 import { getDb } from '../../server/db.ts';
-import { db as pgDb, isCloudSqlConfigured } from './index.ts';
+import { db as pgDb, isCloudSqlConfigured, pool as pgPool } from './index.ts';
 import {
   chronicles as pgChronicles,
   messages as pgMessages,
+  nanogramMediaBlobs,
   nanogramSnapshots,
   posts as pgPosts,
   users as pgUsers,
 } from './schema.ts';
 
 const SNAPSHOT_ID = 'nanogram-primary';
+const MAX_DB_MEDIA_BYTES = 15 * 1024 * 1024; // 15MB safety limit per media blob
 
 const SNAPSHOT_TABLES = [
   'users',
@@ -53,11 +56,164 @@ const SNAPSHOT_TABLES = [
   'saved_collections',
   'user_drafts',
   'status_notes',
+  'media_blobs',
+  'pulse_rooms',
+  'pulse_room_members',
+  'pulse_room_messages',
+  'pulse_room_reactions',
+  'group_chats',
+  'group_members',
+  'group_polls',
+  'group_poll_votes',
+  'group_messages',
+  'group_message_reactions',
+  'group_view_once_opens',
 ] as const;
 
 let syncTimer: NodeJS.Timeout | null = null;
 let syncInFlight = false;
 let pendingSyncAgain = false;
+let startupRestoreDone = !isCloudSqlConfigured();
+let cloudSqlDdlReady = false;
+
+export function isStartupRestoreComplete(): boolean {
+  return startupRestoreDone;
+}
+
+async function ensureCloudSqlSupportTables(): Promise<void> {
+  if (!isCloudSqlConfigured() || cloudSqlDdlReady) return;
+  try {
+    const check = await pgPool.query<{ cnt: number | string }>(`
+      SELECT COUNT(*)::int AS cnt
+      FROM information_schema.tables
+      WHERE table_schema = 'public'
+        AND table_name IN ('nanogram_snapshots', 'nanogram_media_blobs')
+    `);
+    if (Number(check.rows[0]?.cnt ?? 0) === 2) {
+      cloudSqlDdlReady = true;
+      return;
+    }
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS nanogram_snapshots (
+        id TEXT PRIMARY KEY,
+        checksum TEXT NOT NULL,
+        payload_gzip_base64 TEXT NOT NULL,
+        users_count INTEGER NOT NULL DEFAULT 0,
+        posts_count INTEGER NOT NULL DEFAULT 0,
+        messages_count INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+      CREATE TABLE IF NOT EXISTS nanogram_media_blobs (
+        id TEXT PRIMARY KEY,
+        mime_type TEXT NOT NULL,
+        data_base64 TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP NOT NULL DEFAULT NOW()
+      );
+    `);
+    cloudSqlDdlReady = true;
+  } catch (err) {
+    console.warn('[Nanogram Cloud SQL] Support table auto-DDL skipped:', (err as Error).message);
+  }
+}
+
+export async function saveMediaBlobToCloudSql(
+  urlPath: string,
+  filePath: string,
+  mimeType: string
+): Promise<boolean> {
+  if (!urlPath.startsWith('/uploads/')) return false;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_DB_MEDIA_BYTES) {
+      return false;
+    }
+    const dataBase64 = fs.readFileSync(filePath).toString('base64');
+    const safeMime = (mimeType || 'application/octet-stream').split(';', 1)[0].trim().toLowerCase();
+
+    // Also store in local SQLite media_blobs so local/Render snapshot includes it
+    try {
+      const sqlite = getDb();
+      sqlite
+        .prepare(
+          `INSERT INTO media_blobs (id, mime_type, data_base64, size_bytes, created_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET mime_type = excluded.mime_type, data_base64 = excluded.data_base64, size_bytes = excluded.size_bytes`
+        )
+        .run(urlPath, safeMime, dataBase64, stat.size, Date.now());
+    } catch {
+      // ignore local media_blobs error
+    }
+
+    if (isCloudSqlConfigured()) {
+      await ensureCloudSqlSupportTables();
+      await pgDb
+        .insert(nanogramMediaBlobs)
+        .values({
+          id: urlPath,
+          mimeType: safeMime,
+          dataBase64,
+          sizeBytes: stat.size,
+          createdAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: nanogramMediaBlobs.id,
+          set: {
+            mimeType: safeMime,
+            dataBase64,
+            sizeBytes: stat.size,
+          },
+        });
+    }
+    return true;
+  } catch (err) {
+    console.warn('[Nanogram Media] Could not persist media blob:', (err as Error).message);
+    return false;
+  }
+}
+
+export async function readMediaBlobFromCloudSql(urlPath: string): Promise<{
+  mimeType: string;
+  buffer: Buffer;
+} | null> {
+  if (!urlPath.startsWith('/uploads/')) return null;
+
+  // Try local SQLite media_blobs first (fast & restored via snapshot too)
+  try {
+    const sqlite = getDb();
+    const localRow = sqlite
+      .prepare('SELECT mime_type, data_base64 FROM media_blobs WHERE id = ? LIMIT 1')
+      .get(urlPath) as { mime_type: string; data_base64: string } | undefined;
+    if (localRow?.data_base64) {
+      return {
+        mimeType: localRow.mime_type || 'application/octet-stream',
+        buffer: Buffer.from(localRow.data_base64, 'base64'),
+      };
+    }
+  } catch {
+    // fallback to Cloud SQL
+  }
+
+  if (!isCloudSqlConfigured()) return null;
+  try {
+    await ensureCloudSqlSupportTables();
+    const [row] = await pgDb
+      .select({
+        mimeType: nanogramMediaBlobs.mimeType,
+        dataBase64: nanogramMediaBlobs.dataBase64,
+      })
+      .from(nanogramMediaBlobs)
+      .where(eq(nanogramMediaBlobs.id, urlPath))
+      .limit(1);
+    if (!row?.dataBase64) return null;
+    return {
+      mimeType: row.mimeType || 'application/octet-stream',
+      buffer: Buffer.from(row.dataBase64, 'base64'),
+    };
+  } catch {
+    return null;
+  }
+}
 
 interface SnapshotData {
   version: 1;
@@ -81,6 +237,8 @@ function buildSnapshotPayload(): {
         .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
         .get(table);
       if (!exists) continue;
+      // Exclude oversized inline blobs from snapshot when Cloud SQL holds nanogram_media_blobs separately
+      if (table === 'media_blobs' && isCloudSqlConfigured()) continue;
       tables[table] = sqlite.prepare(`SELECT * FROM ${table}`).all() as Array<Record<string, unknown>>;
     } catch {
       // skip missing/incompatible table gracefully
@@ -105,7 +263,7 @@ function buildSnapshotPayload(): {
   };
 }
 
-export async function syncNanogramToCloudSql(): Promise<{
+export async function syncNanogramToCloudSql(options?: { force?: boolean }): Promise<{
   ok: boolean;
   usersCount: number;
   postsCount: number;
@@ -116,7 +274,28 @@ export async function syncNanogramToCloudSql(): Promise<{
   }
 
   try {
+    await ensureCloudSqlSupportTables();
     const built = buildSnapshotPayload();
+
+    if (!options?.force) {
+      const [remoteRow] = await pgDb
+        .select({ usersCount: nanogramSnapshots.usersCount })
+        .from(nanogramSnapshots)
+        .where(eq(nanogramSnapshots.id, SNAPSHOT_ID))
+        .limit(1);
+      if (remoteRow && remoteRow.usersCount > built.usersCount) {
+        console.warn(
+          `[Nanogram Cloud SQL] Blocked automatic snapshot overwrite (remote users=${remoteRow.usersCount} > local users=${built.usersCount}).`
+        );
+        return {
+          ok: false,
+          usersCount: built.usersCount,
+          postsCount: built.postsCount,
+          messagesCount: built.messagesCount,
+        };
+      }
+    }
+
     await pgDb
       .insert(nanogramSnapshots)
       .values({
@@ -140,203 +319,206 @@ export async function syncNanogramToCloudSql(): Promise<{
         },
       });
 
-    // Also mirror normalized relational records so SQL queries/inspection see live Nanogram rows
-    const sqlite = getDb();
-    const userRows = sqlite
-      .prepare(
-        'SELECT id, username, email, display_name, bio, avatar_url, role, is_verified, has_badge FROM users'
-      )
-      .all() as Array<{
-      id: number;
-      username: string;
-      email: string;
-      display_name: string;
-      bio: string;
-      avatar_url: string;
-      role: string;
-      is_verified: number;
-      has_badge: number;
-    }>;
+    // Best-effort normalized table mirroring (never blocks snapshot persistence if Drizzle schema lags)
+    try {
+      const sqlite = getDb();
+      const userRows = sqlite
+        .prepare(
+          'SELECT id, username, email, display_name, bio, avatar_url, role, is_verified, has_badge FROM users'
+        )
+        .all() as Array<{
+        id: number;
+        username: string;
+        email: string;
+        display_name: string;
+        bio: string;
+        avatar_url: string;
+        role: string;
+        is_verified: number;
+        has_badge: number;
+      }>;
 
-    const userIdMap = new Map<number, number>();
-    for (const u of userRows) {
-      const payload = {
-        nanogramUserId: u.id,
-        username: u.username,
-        email: u.email,
-        displayName: u.display_name || u.username,
-        bio: u.bio || '',
-        avatarUrl: u.avatar_url || '',
-        role: u.role || 'user',
-        isVerified: u.is_verified === 1,
-        hasBadge: u.has_badge === 1,
-        updatedAt: new Date(),
-      };
-
-      // Match by stable nanogramUserId first so username renames (e.g. nanobot -> nano_ai) update in place
-      const [existingById] = await pgDb
-        .select({ id: pgUsers.id })
-        .from(pgUsers)
-        .where(eq(pgUsers.nanogramUserId, u.id))
-        .limit(1);
-
-      if (existingById) {
-        await pgDb.update(pgUsers).set(payload).where(eq(pgUsers.id, existingById.id));
-        userIdMap.set(u.id, existingById.id);
-        continue;
-      }
-
-      const [existingByUsername] = await pgDb
-        .select({ id: pgUsers.id })
-        .from(pgUsers)
-        .where(eq(pgUsers.username, u.username))
-        .limit(1);
-
-      if (existingByUsername) {
-        await pgDb.update(pgUsers).set(payload).where(eq(pgUsers.id, existingByUsername.id));
-        userIdMap.set(u.id, existingByUsername.id);
-        continue;
-      }
-
-      const [inserted] = await pgDb
-        .insert(pgUsers)
-        .values(payload)
-        .onConflictDoUpdate({
-          target: pgUsers.nanogramUserId,
-          set: {
-            username: payload.username,
-            email: payload.email,
-            displayName: payload.displayName,
-            bio: payload.bio,
-            avatarUrl: payload.avatarUrl,
-            role: payload.role,
-            isVerified: payload.isVerified,
-            hasBadge: payload.hasBadge,
-            updatedAt: payload.updatedAt,
-          },
-        })
-        .returning({ id: pgUsers.id });
-      if (inserted) userIdMap.set(u.id, inserted.id);
-    }
-
-    const postRows = sqlite
-      .prepare(
-        'SELECT id, user_id, post_type, caption, media_url, media_kind, shares_count, created_at FROM posts'
-      )
-      .all() as Array<{
-      id: number;
-      user_id: number;
-      post_type: string;
-      caption: string;
-      media_url: string;
-      media_kind: string;
-      shares_count: number;
-      created_at: number;
-    }>;
-
-    for (const p of postRows) {
-      const pgAuthorId = userIdMap.get(p.user_id);
-      if (!pgAuthorId) continue;
-      await pgDb
-        .insert(pgPosts)
-        .values({
-          nanogramPostId: p.id,
-          authorId: pgAuthorId,
-          postType: p.post_type || 'post',
-          caption: p.caption || '',
-          mediaUrl: p.media_url || '',
-          mediaKind: p.media_kind || 'image',
-          sharesCount: p.shares_count || 0,
-          createdAtMs: p.created_at || 0,
+      const userIdMap = new Map<number, number>();
+      for (const u of userRows) {
+        const payload = {
+          nanogramUserId: u.id,
+          username: u.username,
+          email: u.email,
+          displayName: u.display_name || u.username,
+          bio: u.bio || '',
+          avatarUrl: u.avatar_url || '',
+          role: u.role || 'user',
+          isVerified: u.is_verified === 1,
+          hasBadge: u.has_badge === 1,
           updatedAt: new Date(),
-        })
-        .onConflictDoUpdate({
-          target: pgPosts.nanogramPostId,
-          set: {
+        };
+
+        const [existingById] = await pgDb
+          .select({ id: pgUsers.id })
+          .from(pgUsers)
+          .where(eq(pgUsers.nanogramUserId, u.id))
+          .limit(1);
+
+        if (existingById) {
+          await pgDb.update(pgUsers).set(payload).where(eq(pgUsers.id, existingById.id));
+          userIdMap.set(u.id, existingById.id);
+          continue;
+        }
+
+        const [existingByUsername] = await pgDb
+          .select({ id: pgUsers.id })
+          .from(pgUsers)
+          .where(eq(pgUsers.username, u.username))
+          .limit(1);
+
+        if (existingByUsername) {
+          await pgDb.update(pgUsers).set(payload).where(eq(pgUsers.id, existingByUsername.id));
+          userIdMap.set(u.id, existingByUsername.id);
+          continue;
+        }
+
+        const [inserted] = await pgDb
+          .insert(pgUsers)
+          .values(payload)
+          .onConflictDoUpdate({
+            target: pgUsers.nanogramUserId,
+            set: {
+              username: payload.username,
+              email: payload.email,
+              displayName: payload.displayName,
+              bio: payload.bio,
+              avatarUrl: payload.avatarUrl,
+              role: payload.role,
+              isVerified: payload.isVerified,
+              hasBadge: payload.hasBadge,
+              updatedAt: payload.updatedAt,
+            },
+          })
+          .returning({ id: pgUsers.id });
+        if (inserted) userIdMap.set(u.id, inserted.id);
+      }
+
+      const postRows = sqlite
+        .prepare(
+          'SELECT id, user_id, post_type, caption, media_url, media_kind, shares_count, created_at FROM posts'
+        )
+        .all() as Array<{
+        id: number;
+        user_id: number;
+        post_type: string;
+        caption: string;
+        media_url: string;
+        media_kind: string;
+        shares_count: number;
+        created_at: number;
+      }>;
+
+      for (const p of postRows) {
+        const pgAuthorId = userIdMap.get(p.user_id);
+        if (!pgAuthorId) continue;
+        await pgDb
+          .insert(pgPosts)
+          .values({
+            nanogramPostId: p.id,
+            authorId: pgAuthorId,
+            postType: p.post_type || 'post',
             caption: p.caption || '',
             mediaUrl: p.media_url || '',
+            mediaKind: p.media_kind || 'image',
             sharesCount: p.shares_count || 0,
+            createdAtMs: p.created_at || 0,
             updatedAt: new Date(),
-          },
-        });
-    }
+          })
+          .onConflictDoUpdate({
+            target: pgPosts.nanogramPostId,
+            set: {
+              caption: p.caption || '',
+              mediaUrl: p.media_url || '',
+              sharesCount: p.shares_count || 0,
+              updatedAt: new Date(),
+            },
+          });
+      }
 
-    const chronRows = sqlite
-      .prepare(
-        'SELECT id, user_id, caption, media_url, media_kind, audio_title, audio_artist, expires_at, created_at FROM chronicles'
-      )
-      .all() as Array<{
-      id: number;
-      user_id: number;
-      caption: string;
-      media_url: string;
-      media_kind: string;
-      audio_title: string | null;
-      audio_artist: string | null;
-      expires_at: number;
-      created_at: number;
-    }>;
+      const chronRows = sqlite
+        .prepare(
+          'SELECT id, user_id, caption, media_url, media_kind, audio_title, audio_artist, expires_at, created_at FROM chronicles'
+        )
+        .all() as Array<{
+        id: number;
+        user_id: number;
+        caption: string;
+        media_url: string;
+        media_kind: string;
+        audio_title: string | null;
+        audio_artist: string | null;
+        expires_at: number;
+        created_at: number;
+      }>;
 
-    for (const c of chronRows) {
-      const pgAuthorId = userIdMap.get(c.user_id);
-      if (!pgAuthorId) continue;
-      await pgDb
-        .insert(pgChronicles)
-        .values({
-          nanogramChronicleId: c.id,
-          authorId: pgAuthorId,
-          caption: c.caption || '',
-          mediaUrl: c.media_url || '',
-          mediaKind: c.media_kind || 'image',
-          audioTitle: c.audio_title || '',
-          audioArtist: c.audio_artist || '',
-          expiresAtMs: c.expires_at || 0,
-          createdAtMs: c.created_at || 0,
-        })
-        .onConflictDoUpdate({
-          target: pgChronicles.nanogramChronicleId,
-          set: {
+      for (const c of chronRows) {
+        const pgAuthorId = userIdMap.get(c.user_id);
+        if (!pgAuthorId) continue;
+        await pgDb
+          .insert(pgChronicles)
+          .values({
+            nanogramChronicleId: c.id,
+            authorId: pgAuthorId,
             caption: c.caption || '',
+            mediaUrl: c.media_url || '',
+            mediaKind: c.media_kind || 'image',
             audioTitle: c.audio_title || '',
             audioArtist: c.audio_artist || '',
-          },
-        });
-    }
+            expiresAtMs: c.expires_at || 0,
+            createdAtMs: c.created_at || 0,
+          })
+          .onConflictDoUpdate({
+            target: pgChronicles.nanogramChronicleId,
+            set: {
+              caption: c.caption || '',
+              audioTitle: c.audio_title || '',
+              audioArtist: c.audio_artist || '',
+            },
+          });
+      }
 
-    const msgRows = sqlite
-      .prepare(
-        'SELECT id, sender_id, receiver_id, body, media_kind, created_at FROM messages WHERE unsent_at IS NULL ORDER BY created_at DESC LIMIT 500'
-      )
-      .all() as Array<{
-      id: number;
-      sender_id: number;
-      receiver_id: number;
-      body: string;
-      media_kind: string | null;
-      created_at: number;
-    }>;
+      const msgRows = sqlite
+        .prepare(
+          'SELECT id, sender_id, receiver_id, body, media_kind, created_at FROM messages WHERE unsent_at IS NULL ORDER BY created_at DESC LIMIT 500'
+        )
+        .all() as Array<{
+        id: number;
+        sender_id: number;
+        receiver_id: number;
+        body: string;
+        media_kind: string | null;
+        created_at: number;
+      }>;
 
-    for (const m of msgRows) {
-      const pgSenderId = userIdMap.get(m.sender_id);
-      const pgReceiverId = userIdMap.get(m.receiver_id);
-      if (!pgSenderId || !pgReceiverId) continue;
-      await pgDb
-        .insert(pgMessages)
-        .values({
-          nanogramMessageId: m.id,
-          senderId: pgSenderId,
-          receiverId: pgReceiverId,
-          body: m.body || '',
-          mediaKind: m.media_kind || '',
-          createdAtMs: m.created_at || 0,
-        })
-        .onConflictDoUpdate({
-          target: pgMessages.nanogramMessageId,
-          set: {
+      for (const m of msgRows) {
+        const pgSenderId = userIdMap.get(m.sender_id);
+        const pgReceiverId = userIdMap.get(m.receiver_id);
+        if (!pgSenderId || !pgReceiverId) continue;
+        await pgDb
+          .insert(pgMessages)
+          .values({
+            nanogramMessageId: m.id,
+            senderId: pgSenderId,
+            receiverId: pgReceiverId,
             body: m.body || '',
             mediaKind: m.media_kind || '',
-          },
-        });
+            createdAtMs: m.created_at || 0,
+          })
+          .onConflictDoUpdate({
+            target: pgMessages.nanogramMessageId,
+            set: {
+              body: m.body || '',
+              mediaKind: m.media_kind || '',
+            },
+          });
+      }
+    } catch (mirrorErr) {
+      console.warn('[Nanogram Cloud SQL] Normalized mirror partial skip:', (mirrorErr as Error).message);
     }
 
     return {
@@ -357,10 +539,12 @@ export async function restoreNanogramFromCloudSql(): Promise<{
   postsCount: number;
 }> {
   if (!isCloudSqlConfigured()) {
+    startupRestoreDone = true;
     return { restored: false, usersCount: 0, postsCount: 0 };
   }
 
   try {
+    await ensureCloudSqlSupportTables();
     const [row] = await pgDb
       .select()
       .from(nanogramSnapshots)
@@ -368,6 +552,8 @@ export async function restoreNanogramFromCloudSql(): Promise<{
       .limit(1);
 
     if (!row) {
+      // Nothing stored remotely yet — safe to start syncing from this seed
+      startupRestoreDone = true;
       return { restored: false, usersCount: 0, postsCount: 0 };
     }
 
@@ -376,6 +562,7 @@ export async function restoreNanogramFromCloudSql(): Promise<{
       .toString('utf8');
     const parsed = JSON.parse(raw) as SnapshotData;
     if (!parsed?.tables || typeof parsed.tables !== 'object') {
+      startupRestoreDone = true;
       return { restored: false, usersCount: 0, postsCount: 0 };
     }
 
@@ -383,6 +570,18 @@ export async function restoreNanogramFromCloudSql(): Promise<{
     const tx = sqlite.transaction(() => {
       sqlite.pragma('foreign_keys = OFF');
       try {
+        if (Array.isArray(parsed.tables.users) && parsed.tables.users.length > 0) {
+          for (const table of [...SNAPSHOT_TABLES].reverse()) {
+            if (table === 'media_blobs') continue;
+            const exists = sqlite
+              .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
+              .get(table);
+            if (!exists) continue;
+            if (parsed.tables[table]) {
+              sqlite.prepare(`DELETE FROM ${table}`).run();
+            }
+          }
+        }
         for (const table of SNAPSHOT_TABLES) {
           const rows = parsed.tables[table];
           if (!Array.isArray(rows) || rows.length === 0) continue;
@@ -408,6 +607,10 @@ export async function restoreNanogramFromCloudSql(): Promise<{
     });
     tx();
 
+    startupRestoreDone = true;
+    console.log(
+      `[Nanogram Cloud SQL] Restored ${row.usersCount} users, ${row.postsCount} posts, ${row.messagesCount} messages.`
+    );
     return {
       restored: true,
       usersCount: row.usersCount,
@@ -420,7 +623,7 @@ export async function restoreNanogramFromCloudSql(): Promise<{
 }
 
 export function scheduleCloudSqlSync(): void {
-  if (!isCloudSqlConfigured()) return;
+  if (!isCloudSqlConfigured() || !startupRestoreDone) return;
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     syncTimer = null;
@@ -440,7 +643,7 @@ export function scheduleCloudSqlSync(): void {
           scheduleCloudSqlSync();
         }
       });
-  }, 2500);
+  }, 2000);
   syncTimer.unref?.();
 }
 
@@ -461,6 +664,7 @@ export async function getCloudSqlSnapshotSummary(): Promise<{
     };
   }
   try {
+    await ensureCloudSqlSupportTables();
     const [row] = await pgDb
       .select({
         usersCount: nanogramSnapshots.usersCount,

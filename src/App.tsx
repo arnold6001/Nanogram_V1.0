@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, X } from 'lucide-react';
+import { Bell, Phone, PhoneOff, Video, X } from 'lucide-react';
+import { Avatar } from './components/Avatar';
+import { ChatCallModal, type CallSessionPayload } from './components/ChatCallModal';
 import { CreateModal, type CreateMode } from './components/CreateModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navigation } from './components/Navigation';
@@ -38,9 +40,22 @@ function NanogramRouter() {
     if (window.location.pathname === '/ai') return 'nano_ai';
     return null;
   });
+  const [messageGroupId, setMessageGroupId] = useState<number | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const gid = Number(params.get('group'));
+    return Number.isInteger(gid) && gid > 0 ? gid : null;
+  });
+  const [messageRoomId, setMessageRoomId] = useState<number | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const rid = Number(params.get('room'));
+    return Number.isInteger(rid) && rid > 0 ? rid : null;
+  });
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [toast, setToast] = useState<{ title: string; body: string; target: string } | null>(null);
+  const [ringingCall, setRingingCall] = useState<CallSessionPayload | null>(null);
+  const [acceptedCall, setAcceptedCall] = useState<CallSessionPayload | null>(null);
+  const handledCallIdsRef = useRef<Set<string>>(new Set());
   const prevUnreadRef = useRef<number | null>(null);
 
   const navigate = useCallback((nextPath: string) => {
@@ -49,6 +64,8 @@ function NanogramRouter() {
     if (normalizedPath === '/ai') {
       normalizedPath = '/messages';
       setMessagePeerId(null);
+      setMessageGroupId(null);
+      setMessageRoomId(null);
       setMessagePeerUsername('nano_ai');
       window.history.pushState({}, '', '/messages?username=nano_ai');
       setPathname('/messages');
@@ -58,16 +75,37 @@ function NanogramRouter() {
     if (queryString) {
       const params = new URLSearchParams(queryString);
       const peer = Number(params.get('peer'));
+      const gid = Number(params.get('group'));
+      const rid = Number(params.get('room'));
       const uname = params.get('username')?.trim();
       if (normalizedPath.startsWith('/messages')) {
-        if (Number.isInteger(peer) && peer > 0) {
+        if (Number.isInteger(gid) && gid > 0) {
+          setMessageGroupId(gid);
+          setMessageRoomId(null);
+          setMessagePeerId(null);
+          setMessagePeerUsername(null);
+        } else if (Number.isInteger(rid) && rid > 0) {
+          setMessageRoomId(rid);
+          setMessageGroupId(null);
+          setMessagePeerId(null);
+          setMessagePeerUsername(null);
+        } else if (Number.isInteger(peer) && peer > 0) {
           setMessagePeerId(peer);
+          setMessageGroupId(null);
+          setMessageRoomId(null);
           setMessagePeerUsername(null);
         } else if (uname) {
           setMessagePeerId(null);
+          setMessageGroupId(null);
+          setMessageRoomId(null);
           setMessagePeerUsername(uname);
         }
       }
+    } else if (normalizedPath.startsWith('/messages')) {
+      setMessageGroupId(null);
+      setMessageRoomId(null);
+      setMessagePeerId(null);
+      setMessagePeerUsername(null);
     }
     const fullUrl = queryString ? `${normalizedPath}?${queryString}` : normalizedPath;
     if (window.location.pathname + window.location.search !== fullUrl) {
@@ -83,17 +121,40 @@ function NanogramRouter() {
       setPathname(currentPath === '/ai' ? '/messages' : currentPath);
       const params = new URLSearchParams(window.location.search);
       const peer = Number(params.get('peer'));
+      const gid = Number(params.get('group'));
+      const rid = Number(params.get('room'));
       const uname = params.get('username')?.trim();
       if (currentPath === '/ai') {
         setMessagePeerId(null);
+        setMessageGroupId(null);
+        setMessageRoomId(null);
         setMessagePeerUsername('nano_ai');
       } else if (currentPath.startsWith('/messages')) {
-        if (Number.isInteger(peer) && peer > 0) {
+        if (Number.isInteger(gid) && gid > 0) {
+          setMessageGroupId(gid);
+          setMessageRoomId(null);
+          setMessagePeerId(null);
+          setMessagePeerUsername(null);
+        } else if (Number.isInteger(rid) && rid > 0) {
+          setMessageRoomId(rid);
+          setMessageGroupId(null);
+          setMessagePeerId(null);
+          setMessagePeerUsername(null);
+        } else if (Number.isInteger(peer) && peer > 0) {
           setMessagePeerId(peer);
+          setMessageGroupId(null);
+          setMessageRoomId(null);
           setMessagePeerUsername(null);
         } else if (uname) {
           setMessagePeerId(null);
+          setMessageGroupId(null);
+          setMessageRoomId(null);
           setMessagePeerUsername(uname);
+        } else {
+          setMessageGroupId(null);
+          setMessageRoomId(null);
+          setMessagePeerId(null);
+          setMessagePeerUsername(null);
         }
       }
     };
@@ -166,6 +227,82 @@ function NanogramRouter() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Poll incoming audio/video calls for the signed-in user
+  useEffect(() => {
+    if (!user) {
+      setRingingCall(null);
+      setAcceptedCall(null);
+      return;
+    }
+    let cancelled = false;
+    const checkIncoming = async () => {
+      if (acceptedCall) return;
+      try {
+        const res = await apiRequest<{ call: CallSessionPayload | null }>('/api/calls/incoming');
+        if (cancelled) return;
+        const incoming = res.call;
+        if (incoming && !handledCallIdsRef.current.has(incoming.id)) {
+          setRingingCall(incoming);
+        } else if (!incoming) {
+          setRingingCall(null);
+        }
+      } catch {
+        // ignore transient errors
+      }
+    };
+    void checkIncoming();
+    const timer = window.setInterval(() => void checkIncoming(), 2200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [user, acceptedCall]);
+
+  // Subtle incoming call chime while ringing
+  useEffect(() => {
+    if (!ringingCall || acceptedCall) return;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    let ctx: AudioContext | null = null;
+    let cancelled = false;
+    try {
+      ctx = new AudioCtx();
+    } catch {
+      return;
+    }
+    const chime = () => {
+      if (cancelled || !ctx || ctx.state === 'closed') return;
+      try {
+        if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
+        const now = ctx.currentTime;
+        [523.25, 659.25].forEach((freq, idx) => {
+          const osc = ctx!.createOscillator();
+          const gain = ctx!.createGain();
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(freq, now + idx * 0.14);
+          gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
+          gain.gain.exponentialRampToValueAtTime(0.04, now + idx * 0.14 + 0.04);
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.35);
+          osc.connect(gain);
+          gain.connect(ctx!.destination);
+          osc.start(now + idx * 0.14);
+          osc.stop(now + idx * 0.14 + 0.38);
+        });
+      } catch {
+        // ignore audio restriction
+      }
+    };
+    chime();
+    const timer = window.setInterval(chime, 2400);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      if (ctx && ctx.state !== 'closed') {
+        void ctx.close().catch(() => {});
+      }
+    };
+  }, [ringingCall, acceptedCall]);
+
   const handleStartMessage = (userId: number) => {
     setMessagePeerId(userId);
     navigate('/messages');
@@ -237,6 +374,8 @@ function NanogramRouter() {
       <MessagesPage
         initialPeerId={messagePeerId}
         initialPeerUsername={messagePeerUsername}
+        initialGroupId={messageGroupId}
+        initialRoomId={messageRoomId}
         onNavigate={navigate}
         onOpenCreate={() => setCreateMode('post')}
         unreadNotificationsCount={unreadNotificationsCount}
@@ -319,13 +458,78 @@ function NanogramRouter() {
 
       <OfflineIndicator />
 
+      {ringingCall && !acceptedCall && (
+        <div
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[90] w-[min(380px,calc(100vw-1.5rem))] rounded-3xl border border-white/15 bg-zinc-950/95 text-white backdrop-blur-xl p-4 shadow-2xl flex items-center justify-between gap-3"
+          role="alertdialog"
+          aria-label={`Incoming ${ringingCall.kind} call from ${ringingCall.caller.displayName}`}
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="relative shrink-0">
+              <div className="absolute -inset-1 rounded-full bg-emerald-500/35 animate-ping" />
+              <Avatar src={ringingCall.caller.avatarUrl} name={ringingCall.caller.displayName} size="md" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-sm font-bold truncate">{ringingCall.caller.displayName}</div>
+              <div className="text-xs text-white/70 truncate flex items-center gap-1">
+                {ringingCall.kind === 'video' ? <Video className="w-3.5 h-3.5 text-emerald-400 shrink-0" /> : <Phone className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                <span>Incoming Nanogram {ringingCall.kind === 'video' ? 'video' : 'voice'} call</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                handledCallIdsRef.current.add(ringingCall.id);
+                const id = ringingCall.id;
+                setRingingCall(null);
+                void apiRequest(`/api/calls/${id}/end`, {
+                  method: 'POST',
+                  body: { reason: 'declined' },
+                }).catch(() => {});
+              }}
+              aria-label="Decline call"
+              className="w-11 h-11 rounded-full bg-rose-600 hover:bg-rose-500 flex items-center justify-center text-white"
+            >
+              <PhoneOff className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handledCallIdsRef.current.add(ringingCall.id);
+                setAcceptedCall(ringingCall);
+                setRingingCall(null);
+              }}
+              aria-label="Accept call"
+              className="w-11 h-11 rounded-full bg-emerald-600 hover:bg-emerald-500 flex items-center justify-center text-white"
+            >
+              {ringingCall.kind === 'video' ? <Video className="w-5 h-5" /> : <Phone className="w-5 h-5" />}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {acceptedCall && (
+        <ChatCallModal
+          peer={acceptedCall.caller}
+          kind={acceptedCall.kind}
+          mode="incoming"
+          incomingCall={acceptedCall}
+          onEnd={() => setAcceptedCall(null)}
+        />
+      )}
+
       {createMode && (
         <CreateModal
           initialMode={createMode}
           onClose={() => setCreateMode(null)}
-          onCreated={(createdMode) => {
+          onCreated={(createdMode, createdGroupId) => {
             setRefreshKey((k) => k + 1);
-            if (createdMode === 'insight') {
+            if (createdMode === 'group' && createdGroupId) {
+              navigate(`/messages?group=${createdGroupId}`);
+            } else if (createdMode === 'insight') {
               navigate('/insights');
             } else {
               navigate('/');

@@ -18,6 +18,7 @@ export interface AuthUser {
   show_activity: number;
   has_badge: number;
   theme_preference: string;
+  profile_accent?: string;
   created_at: number;
 }
 
@@ -93,7 +94,7 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
       s.role AS session_role,
       s.expires_at,
       u.id, u.username, u.email, u.phone_number, u.display_name, u.bio, u.avatar_url,
-      u.role, u.is_verified, u.is_banned, u.is_private, u.show_activity, u.has_badge, u.theme_preference, u.created_at
+      u.role, u.is_verified, u.is_banned, u.is_private, u.show_activity, u.has_badge, u.theme_preference, u.profile_accent, u.created_at
     FROM sessions s
     JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ?
@@ -129,6 +130,7 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     show_activity: row.show_activity === 0 ? 0 : 1,
     has_badge: row.has_badge || 0,
     theme_preference: row.theme_preference,
+    profile_accent: row.profile_accent || 'default',
     created_at: row.created_at,
   };
   req.sessionRole = row.session_role;

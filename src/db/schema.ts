@@ -101,6 +101,15 @@ export const nanogramSnapshots = pgTable('nanogram_snapshots', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+// Durable media blob store in Cloud SQL PostgreSQL so /uploads/* media never vanishes on container sleep/restarts
+export const nanogramMediaBlobs = pgTable('nanogram_media_blobs', {
+  id: text('id').primaryKey(),
+  mimeType: text('mime_type').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  sizeBytes: integer('size_bytes').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   posts: many(posts),
   chronicles: many(chronicles),

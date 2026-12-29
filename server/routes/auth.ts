@@ -17,6 +17,8 @@ import { sendOtpEmail, type OtpPurpose } from '../email.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { computeUserBadges, sanitizeProfileAccent } from '../badges.ts';
+import { syncNanogramToCloudSql } from '../../src/db/cloudSync.ts';
 import {
   generateChallengeToken,
   generateOtpCode,
@@ -352,14 +354,20 @@ function formatPublicUser(row: {
   is_private?: number;
   show_activity?: number;
   theme_preference: string;
+  profile_accent?: string;
   created_at: number;
 }) {
+  const db = getDb();
+  const profileRow = db
+    .prepare('SELECT profile_accent FROM users WHERE id = ?')
+    .get(row.id) as { profile_accent?: string } | undefined;
   return {
     id: row.id,
     username: row.username,
     email: row.email,
     phoneNumber: row.phone_number || '',
     displayName: row.display_name,
+    fullName: (row as { full_name?: string }).full_name || row.display_name,
     bio: row.bio,
     avatarUrl: row.avatar_url,
     role: row.role === 'admin' ? 'admin' : 'user',
@@ -368,6 +376,8 @@ function formatPublicUser(row: {
     isPrivate: row.is_private === 1,
     showActivity: row.show_activity !== 0,
     themePreference: row.theme_preference === 'dark' || row.theme_preference === 'midnight' || row.theme_preference === 'sunset' ? 'dark' : 'light',
+    profileAccent: sanitizeProfileAccent(row.profile_accent || profileRow?.profile_accent),
+    badges: computeUserBadges(db, row.id, row.has_badge, row.created_at),
     createdAt: row.created_at,
   };
 }
@@ -456,9 +466,9 @@ router.post('/google', async (req, res) => {
     const randomPassHash = hashPassword(crypto.randomBytes(32).toString('hex'));
     const now = Date.now();
     const info = db.prepare(`
-      INSERT INTO users (username, email, phone_number, display_name, password_hash, avatar_url, role, is_verified, is_banned, theme_preference, created_at)
-      VALUES (?, ?, '', ?, ?, ?, 'user', 1, 0, 'dark', ?)
-    `).run(candidate, verified.email, displayName, randomPassHash, verified.picture, now);
+      INSERT INTO users (username, email, phone_number, display_name, full_name, password_hash, avatar_url, role, is_verified, is_banned, theme_preference, created_at)
+      VALUES (?, ?, '', ?, ?, ?, ?, 'user', 1, 0, 'dark', ?)
+    `).run(candidate, verified.email, displayName, displayName, randomPassHash, verified.picture, now);
 
     const newId = Number(info.lastInsertRowid);
     user = db.prepare(`
@@ -490,6 +500,8 @@ router.post('/google', async (req, res) => {
     ipAddress: ip,
   });
 
+  setPersistentSessionCookie(req, res, session.token);
+  void syncNanogramToCloudSql().catch(() => {});
   res.status(isNewUser ? 201 : 200).json({
     token: session.token,
     user: formatPublicUser(user),
@@ -552,9 +564,9 @@ router.post('/register', (req, res) => {
   const now = Date.now();
 
   const result = db.prepare(`
-    INSERT INTO users (username, email, phone_number, display_name, password_hash, role, is_verified, is_banned, theme_preference, created_at)
-    VALUES (?, ?, ?, ?, ?, 'user', 1, 0, 'dark', ?)
-  `).run(username, email, phoneNumber, displayName, passwordHash, now);
+    INSERT INTO users (username, email, phone_number, display_name, full_name, password_hash, role, is_verified, is_banned, theme_preference, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'user', 1, 0, 'dark', ?)
+  `).run(username, email, phoneNumber, displayName, displayName, passwordHash, now);
 
   const userId = Number(result.lastInsertRowid);
   const user = db.prepare(`
@@ -575,6 +587,7 @@ router.post('/register', (req, res) => {
   });
 
   setPersistentSessionCookie(req, res, session.token);
+  void syncNanogramToCloudSql().catch(() => {});
   res.status(201).json({
     token: session.token,
     user: formatPublicUser(user),
@@ -657,6 +670,7 @@ router.post('/login', (req, res) => {
   });
 
   setPersistentSessionCookie(req, res, session.token);
+  void syncNanogramToCloudSql().catch(() => {});
   res.json({
     token: session.token,
     user: formatPublicUser(user),
@@ -872,6 +886,7 @@ router.patch('/account', requireAuth, (req: AuthedRequest, res) => {
     ipAddress: getClientIp(req),
   });
 
+  void syncNanogramToCloudSql().catch(() => {});
   res.json({ email, phoneNumber });
 });
 
@@ -909,6 +924,7 @@ router.post('/change-password', requireAuth, (req: AuthedRequest, res) => {
     ipAddress: getClientIp(req),
   });
 
+  void syncNanogramToCloudSql().catch(() => {});
   res.json({ ok: true, message: 'Password updated successfully.' });
 });
 
@@ -966,6 +982,7 @@ router.post('/logout', requireAuth, (req: AuthedRequest, res) => {
     ipAddress: getClientIp(req),
   });
   clearSessionCookie(req, res);
+  void syncNanogramToCloudSql().catch(() => {});
   res.json({ ok: true });
 });
 
@@ -1130,6 +1147,7 @@ router.post('/linked-accounts/login', requireAuth, (req: AuthedRequest, res) => 
   if (parsed.data.switchNow && target.id !== req.user!.id) {
     const { token } = createSession(target.id, 'user');
     setPersistentSessionCookie(req, res, token);
+    void syncNanogramToCloudSql().catch(() => {});
     res.json({
       switched: true,
       token,
@@ -1139,6 +1157,7 @@ router.post('/linked-accounts/login', requireAuth, (req: AuthedRequest, res) => 
     return;
   }
 
+  void syncNanogramToCloudSql().catch(() => {});
   res.json({
     switched: false,
     accounts: listLinkedAccountsForUser(req.user!.id),
@@ -1229,6 +1248,7 @@ router.post('/linked-accounts/create', requireAuth, (req: AuthedRequest, res) =>
   if (parsed.data.switchNow) {
     const { token } = createSession(newUserId, 'user');
     setPersistentSessionCookie(req, res, token);
+    void syncNanogramToCloudSql().catch(() => {});
     res.status(201).json({
       switched: true,
       token,
@@ -1238,6 +1258,7 @@ router.post('/linked-accounts/create', requireAuth, (req: AuthedRequest, res) =>
     return;
   }
 
+  void syncNanogramToCloudSql().catch(() => {});
   res.status(201).json({
     switched: false,
     user: formatPublicUser(newUserRow),

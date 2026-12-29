@@ -59,12 +59,25 @@ router.get('/unread-count', requireAuth, (req: AuthedRequest, res) => {
     .get(userId) as { cnt: number };
 
   const unreadMessages = db
-    .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE receiver_id = ? AND read_at IS NULL')
+    .prepare('SELECT COUNT(*) AS cnt FROM messages WHERE receiver_id = ? AND read_at IS NULL AND unsent_at IS NULL')
     .get(userId) as { cnt: number };
+
+  const unreadGroupMessages = db
+    .prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM group_messages gm
+      JOIN group_members mem ON mem.group_id = gm.group_id AND mem.user_id = ?
+      WHERE gm.sender_id != ?
+        AND gm.unsent_at IS NULL
+        AND gm.is_system = 0
+        AND gm.created_at > mem.last_read_at
+        AND mem.muted = 0
+    `)
+    .get(userId, userId) as { cnt: number };
 
   res.json({
     unreadCount: unreadNotif.cnt,
-    unreadMessagesCount: unreadMessages.cnt,
+    unreadMessagesCount: unreadMessages.cnt + unreadGroupMessages.cnt,
   });
 });
 

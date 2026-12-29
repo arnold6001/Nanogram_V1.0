@@ -1,5 +1,5 @@
 import { useEffect, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
-import { Clapperboard, Clock, FileText, ImagePlus, Sparkles, Tag, Trash2, UploadCloud, X } from 'lucide-react';
+import { Clapperboard, Clock, FileText, ImagePlus, MapPin, Plus, Sparkles, Tag, Trash2, UploadCloud, Users, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../lib/offlineCache';
 import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
 import { ChronicleAlsoShareSheet } from './ChronicleShareSheets';
+import { CreateGroupForm } from './CreateGroupModal';
 import { VideoTrimmerModal } from './VideoTrimmerModal';
 import {
   applyMentionSelection,
@@ -19,12 +20,12 @@ import {
   type SearchableUser,
 } from './RichText';
 
-export type CreateMode = 'post' | 'chronicle' | 'insight';
+export type CreateMode = 'post' | 'chronicle' | 'insight' | 'group';
 
 interface CreateModalProps {
   initialMode?: CreateMode;
   onClose: () => void;
-  onCreated: (mode: CreateMode) => void;
+  onCreated: (mode: CreateMode, groupId?: number) => void;
 }
 
 interface PendingTag {
@@ -38,11 +39,14 @@ interface PendingTag {
 export function CreateModal({ initialMode = 'post', onClose, onCreated }: CreateModalProps) {
   const { user } = useAuth();
   const [mode, setMode] = useState<CreateMode>(initialMode);
-  const [file, setFile] = useState<File | null>(null);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [mediaSlides, setMediaSlides] = useState<Array<{ file: File; previewUrl: string; kind: 'image' | 'video' }>>([]);
+  const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [location, setLocation] = useState('');
   const [caption, setCaption] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const file = mediaSlides[activeSlideIdx]?.file ?? mediaSlides[0]?.file ?? null;
+  const previewUrl = mediaSlides[activeSlideIdx]?.previewUrl ?? mediaSlides[0]?.previewUrl ?? null;
   const [draftNotice, setDraftNotice] = useState('');
   const [draftBusy, setDraftBusy] = useState(false);
   const [aiCaptionBusy, setAiCaptionBusy] = useState(false);
@@ -92,10 +96,12 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   }, [user]);
 
   const handleSaveDraft = async () => {
+    if (mode === 'group') return;
     if (!caption.trim()) {
       setError('Write a caption first to save a draft.');
       return;
     }
+    const draftMode: 'post' | 'chronicle' | 'insight' = mode;
     setDraftBusy(true);
     setError('');
     setDraftNotice('');
@@ -104,17 +110,17 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       if (online && user) {
         const res = await apiRequest<{ draft: { id: number; mode: CreateMode; caption: string; updatedAt: number } }>('/api/drafts', {
           method: 'POST',
-          body: { mode, caption },
+          body: { mode: draftMode, caption },
         });
         setDrafts((prev) => [res.draft, ...prev.filter((d) => String(d.id) !== String(res.draft.id))]);
         setDraftNotice('Draft saved permanently in Cloud SQL.');
       } else {
-        const local = addOfflineDraft({ mode, caption });
+        const local = addOfflineDraft({ mode: draftMode, caption });
         setOfflineDrafts((prev) => [local, ...prev.filter((d) => d.id !== local.id)]);
         setDraftNotice('Saved offline on this device — ready when you reconnect.');
       }
     } catch {
-      const local = addOfflineDraft({ mode, caption });
+      const local = addOfflineDraft({ mode: draftMode, caption });
       setOfflineDrafts((prev) => [local, ...prev.filter((d) => d.id !== local.id)]);
       setDraftNotice('Saved offline on this device — will sync when online.');
     } finally {
@@ -163,9 +169,9 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   };
 
   const resetMedia = () => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setFile(null);
-    setPreviewUrl(null);
+    mediaSlides.forEach((slide) => URL.revokeObjectURL(slide.previewUrl));
+    setMediaSlides([]);
+    setActiveSlideIdx(0);
     setTrimSourceFile(null);
     setTrimRange(null);
     setTags([]);
@@ -176,13 +182,14 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const selected = e.target.files?.[0];
-    if (!selected) return;
+    const selectedFiles = Array.from(e.target.files || []);
+    if (selectedFiles.length === 0) return;
     setError('');
     setTags([]);
     setPendingPin(null);
     setTrimRange(null);
 
+    const selected = selectedFiles[0];
     if (selected.type.startsWith('video/') && mode === 'chronicle') {
       const probeUrl = URL.createObjectURL(selected);
       const probe = document.createElement('video');
@@ -191,26 +198,44 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       probe.onloadedmetadata = () => {
         URL.revokeObjectURL(probeUrl);
         if (Number.isFinite(probe.duration) && probe.duration > 60) {
-          // Open the 60-second trimmer automatically instead of rejecting the upload!
           setTrimSourceFile(selected);
         } else {
-          if (previewUrl) URL.revokeObjectURL(previewUrl);
-          setFile(selected);
-          setPreviewUrl(URL.createObjectURL(selected));
+          mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+          setMediaSlides([{ file: selected, previewUrl: URL.createObjectURL(selected), kind: 'video' }]);
+          setActiveSlideIdx(0);
         }
       };
       probe.onerror = () => {
         URL.revokeObjectURL(probeUrl);
-        if (previewUrl) URL.revokeObjectURL(previewUrl);
-        setFile(selected);
-        setPreviewUrl(URL.createObjectURL(selected));
+        mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+        setMediaSlides([{ file: selected, previewUrl: URL.createObjectURL(selected), kind: 'video' }]);
+        setActiveSlideIdx(0);
       };
       return;
     }
 
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setFile(selected);
-    setPreviewUrl(URL.createObjectURL(selected));
+    if (mode === 'post') {
+      const added = selectedFiles.map((f) => ({
+        file: f,
+        previewUrl: URL.createObjectURL(f),
+        kind: f.type.startsWith('video/') ? ('video' as const) : ('image' as const),
+      }));
+      setMediaSlides((prev) => {
+        const merged = [...prev, ...added].slice(0, 6);
+        return merged;
+      });
+      return;
+    }
+
+    mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
+    setMediaSlides([
+      {
+        file: selected,
+        previewUrl: URL.createObjectURL(selected),
+        kind: selected.type.startsWith('video/') ? 'video' : 'image',
+      },
+    ]);
+    setActiveSlideIdx(0);
   };
 
   const handlePreviewTap = (e: MouseEvent<HTMLDivElement>) => {
@@ -269,7 +294,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       const res = await apiRequest<{
         chronicle?: { id: number; mediaUrl: string; mediaKind: 'image' | 'video'; caption: string };
       }>('/api/chronicles', { method: 'POST', body: formData });
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
       if (result.crosspostEcho) {
         void apiRequest('/api/echoes', {
           method: 'POST',
@@ -301,7 +326,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!file) {
+    if (mediaSlides.length === 0) {
       setError('Select a photo or video file first.');
       return;
     }
@@ -310,7 +335,14 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     setError('');
 
     const formData = new FormData();
-    formData.append('media', file);
+    if (mode === 'post') {
+      mediaSlides.slice(0, 6).forEach((slide) => formData.append('media', slide.file));
+      if (location.trim()) {
+        formData.append('location', location.trim());
+      }
+    } else {
+      formData.append('media', mediaSlides[0].file);
+    }
     formData.append('caption', caption.trim());
     if (tags.length > 0) {
       formData.append(
@@ -329,7 +361,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
 
     try {
       await apiRequest(endpoint, { method: 'POST', body: formData });
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
       onCreated(mode);
       onClose();
     } catch (err) {
@@ -366,10 +398,10 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           setDraftNotice('Trim cancelled — pick a shorter clip or try again.');
         }}
         onTrimComplete={({ file: trimmedFile, startSec, endSec, wasEncoded }) => {
-          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          mediaSlides.forEach((s) => URL.revokeObjectURL(s.previewUrl));
           setTrimSourceFile(null);
-          setFile(trimmedFile);
-          setPreviewUrl(URL.createObjectURL(trimmedFile));
+          setMediaSlides([{ file: trimmedFile, previewUrl: URL.createObjectURL(trimmedFile), kind: 'video' }]);
+          setActiveSlideIdx(0);
           setTrimRange(wasEncoded ? null : { startSec, endSec });
           setDraftNotice(`Ready! Clip trimmed to ${Math.round(endSec - startSec)}s for your Chronicle.`);
         }}
@@ -417,11 +449,12 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         </div>
 
         {/* Mode Segmented Control */}
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl ng-surface-alt border ng-border">
+        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl ng-surface-alt border ng-border">
           {[
             { id: 'post' as const, label: 'Post', icon: ImagePlus },
             { id: 'chronicle' as const, label: 'Chronicle', icon: Clock },
             { id: 'insight' as const, label: 'Insight', icon: Clapperboard },
+            { id: 'group' as const, label: 'Group', icon: Users },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = mode === tab.id;
@@ -433,6 +466,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                   setMode(tab.id);
                   setTaggingMode(false);
                   setPendingPin(null);
+                  setShowDrafts(false);
                 }}
                 className="flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold transition-colors min-h-[38px]"
                 style={{
@@ -441,13 +475,24 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                   boxShadow: active ? 'var(--ng-shadow)' : 'none',
                 }}
               >
-                <Icon className="w-3.5 h-3.5" />
+                <Icon className="w-3.5 h-3.5 shrink-0" />
                 <span>{tab.label}</span>
               </button>
             );
           })}
         </div>
 
+        {mode === 'group' ? (
+          <CreateGroupForm
+            embedded
+            onCancel={() => setMode('post')}
+            onCreated={(group) => {
+              onCreated('group', group.id);
+              onClose();
+            }}
+          />
+        ) : (
+        <>
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs ng-muted">
             {mode === 'post' && 'Photos or videos published to the main feed. Tap the image to tag people or type @ to mention.'}
@@ -592,7 +637,14 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    resetMedia();
+                    if (mode === 'post' && mediaSlides.length > 1) {
+                      const target = mediaSlides[activeSlideIdx];
+                      if (target) URL.revokeObjectURL(target.previewUrl);
+                      setMediaSlides((prev) => prev.filter((_, idx) => idx !== activeSlideIdx));
+                      setActiveSlideIdx((idx) => Math.max(0, idx - 1));
+                    } else {
+                      resetMedia();
+                    }
                   }}
                   aria-label="Remove media"
                   className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-black/65 text-white flex items-center justify-center hover:bg-black/85"
@@ -600,6 +652,44 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                   <X className="w-4 h-4" />
                 </button>
               </div>
+
+              {/* FrameStack Multi-slide strip (Post mode) */}
+              {mode === 'post' && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+                  {mediaSlides.map((slide, idx) => (
+                    <button
+                      key={slide.previewUrl}
+                      type="button"
+                      onClick={() => setActiveSlideIdx(idx)}
+                      className={`relative w-12 h-12 rounded-xl overflow-hidden shrink-0 border-2 transition-all ${
+                        idx === activeSlideIdx ? 'border-[#0095f6]' : 'border-transparent opacity-70'
+                      }`}
+                    >
+                      {slide.kind === 'video' ? (
+                        <video src={slide.previewUrl} muted className="w-full h-full object-cover" />
+                      ) : (
+                        <img src={slide.previewUrl} alt={`Slide ${idx + 1}`} className="w-full h-full object-cover" />
+                      )}
+                      <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/70 text-[9px] text-white font-mono-num">
+                        {idx + 1}
+                      </span>
+                    </button>
+                  ))}
+                  {mediaSlides.length < 6 && (
+                    <label className="w-12 h-12 rounded-xl border border-dashed ng-border ng-surface-alt flex flex-col items-center justify-center cursor-pointer shrink-0 hover:opacity-85">
+                      <input
+                        type="file"
+                        multiple
+                        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                        onChange={handleFileChange}
+                        className="sr-only"
+                      />
+                      <Plus className="w-4 h-4 ng-muted" />
+                      <span className="text-[9px] ng-muted">{mediaSlides.length}/6</span>
+                    </label>
+                  )}
+                </div>
+              )}
 
               {/* People tagging toolbar */}
               <div className="flex flex-wrap items-center gap-2">
@@ -680,6 +770,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             >
               <input
                 type="file"
+                multiple={mode === 'post'}
                 accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
                 onChange={handleFileChange}
                 className="sr-only"
@@ -687,7 +778,11 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
               <div className="py-12 px-6 flex flex-col items-center justify-center gap-2 text-center">
                 <UploadCloud className="w-8 h-8 ng-muted" />
                 <span className="text-sm font-semibold">
-                  {mode === 'chronicle' ? 'Choose photo or video to edit' : 'Choose photo or video'}
+                  {mode === 'chronicle'
+                    ? 'Choose photo or video to edit'
+                    : mode === 'post'
+                      ? 'Choose photo, video, or FrameStack (up to 6)'
+                      : 'Choose photo or video'}
                 </span>
                 <span className="text-xs ng-muted">JPG, PNG, WEBP, GIF, MP4, WEBM, or MOV</span>
               </div>
@@ -746,6 +841,21 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             )}
           </div>
 
+          {mode === 'post' && (
+            <div className="relative">
+              <MapPin className="w-4 h-4 ng-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                maxLength={80}
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder="Add location (optional)"
+                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs outline-none min-h-[40px]"
+                style={{ color: 'var(--ng-text)' }}
+              />
+            </div>
+          )}
+
           {draftNotice && (
             <p className="text-xs px-3 py-2 rounded-lg" style={{ color: 'var(--ng-brand-blue)', backgroundColor: 'var(--ng-surface-alt)' }}>
               {draftNotice}
@@ -787,6 +897,8 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             </div>
           </div>
         </form>
+        </>
+        )}
       </div>
     </div>
   );
