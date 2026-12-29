@@ -3,6 +3,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
+import { createAndPushNotification } from '../notifications.ts';
 
 const router = Router();
 
@@ -159,6 +160,14 @@ router.post('/start', requireAuth, (req: AuthedRequest, res) => {
 
   if (!isAiPeer) {
     activeCalls.set(callId, session);
+    createAndPushNotification({
+      recipientId: callee.id,
+      actorId: caller.id,
+      type: 'message',
+      title: `Incoming ${kind === 'video' ? 'video' : 'voice'} call`,
+      body: `Tap to answer ${kind === 'video' ? 'video' : 'voice'} call from @${caller.username}`,
+      targetUrl: `/messages?peer=${caller.id}`,
+    });
   }
 
   res.status(201).json({ call: session, isAiPeer });

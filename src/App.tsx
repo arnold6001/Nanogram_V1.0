@@ -6,10 +6,12 @@ import { CreateModal, type CreateMode } from './components/CreateModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Navigation } from './components/Navigation';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { PushPermissionModal } from './components/PushPermissionModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { PreferencesProvider } from './context/PreferencesContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { apiRequest } from './lib/api';
+import { syncExistingPushSubscription, syncMedianPushIdentity, updateAppBadge } from './lib/push';
 import { AdminPage } from './pages/AdminPage';
 import { AuthPages } from './pages/AuthPages';
 import { EchoesPage } from './pages/EchoesPage';
@@ -52,7 +54,12 @@ function NanogramRouter() {
   });
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
-  const [toast, setToast] = useState<{ title: string; body: string; target: string } | null>(null);
+  const [toast, setToast] = useState<{
+    title: string;
+    body: string;
+    target: string;
+    avatarUrl?: string;
+  } | null>(null);
   const [ringingCall, setRingingCall] = useState<CallSessionPayload | null>(null);
   const [acceptedCall, setAcceptedCall] = useState<CallSessionPayload | null>(null);
   const handledCallIdsRef = useRef<Set<string>>(new Set());
@@ -174,11 +181,20 @@ function NanogramRouter() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, [navigate]);
 
+  // Auto-sync Web Push subscription & Median OneSignal identity when signed in
+  useEffect(() => {
+    syncMedianPushIdentity(user ? user.id : null);
+    if (user) {
+      void syncExistingPushSubscription();
+    }
+  }, [user]);
+
   // Poll unread notifications and message counts while signed in
   useEffect(() => {
     if (!user) {
       setUnreadNotificationsCount(0);
       setUnreadMessagesCount(0);
+      updateAppBadge(0);
       prevUnreadRef.current = null;
       return;
     }
@@ -186,20 +202,39 @@ function NanogramRouter() {
     let cancelled = false;
     const fetchCounts = async () => {
       try {
-        const res = await apiRequest<{ unreadCount: number; unreadMessagesCount: number }>(
-          '/api/notifications/unread-count'
-        );
+        const res = await apiRequest<{
+          unreadCount: number;
+          unreadMessagesCount: number;
+          latestUnread?: {
+            id: number;
+            title: string;
+            body: string;
+            targetUrl: string;
+            avatarUrl?: string;
+          } | null;
+        }>('/api/notifications/unread-count');
         if (cancelled) return;
         setUnreadNotificationsCount(res.unreadCount);
         setUnreadMessagesCount(res.unreadMessagesCount);
+        updateAppBadge(res.unreadCount + res.unreadMessagesCount);
 
         if (prevUnreadRef.current !== null && res.unreadCount > prevUnreadRef.current) {
           if (!window.location.pathname.startsWith('/notifications')) {
-            setToast({
-              title: 'New notification on Nanogram',
-              body: res.unreadMessagesCount > 0 ? 'Check your messages or activity.' : 'Tap to view your latest activity.',
-              target: '/notifications',
-            });
+            const latest = res.latestUnread;
+            setToast(
+              latest
+                ? {
+                    title: latest.title,
+                    body: latest.body,
+                    target: latest.targetUrl,
+                    avatarUrl: latest.avatarUrl,
+                  }
+                : {
+                    title: 'New notification on Nanogram',
+                    body: res.unreadMessagesCount > 0 ? 'Check your messages or activity.' : 'Tap to view your latest activity.',
+                    target: '/notifications',
+                  }
+            );
           }
         }
         prevUnreadRef.current = res.unreadCount;
@@ -223,9 +258,34 @@ function NanogramRouter() {
   // Auto-dismiss live in-app toast
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4500);
+    const timer = window.setTimeout(() => setToast(null), 5000);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  // Global keyboard shortcuts: / opens Search, Escape dismisses live toast
+  useEffect(() => {
+    if (!user) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (event.key === 'Escape' && toast) {
+        setToast(null);
+        return;
+      }
+      if (!isTyping && !event.metaKey && !event.ctrlKey && !event.altKey && event.key === '/') {
+        event.preventDefault();
+        navigate('/search');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [user, toast, navigate]);
 
   // Poll incoming audio/video calls for the signed-in user
   useEffect(() => {
@@ -388,6 +448,7 @@ function NanogramRouter() {
         onStartMessage={handleStartMessage}
         onUnreadChange={(cnt) => {
           setUnreadNotificationsCount(cnt);
+          updateAppBadge(cnt + unreadMessagesCount);
           prevUnreadRef.current = cnt;
         }}
       />
@@ -434,12 +495,16 @@ function NanogramRouter() {
             }}
             className="flex items-start gap-3 flex-1 min-w-0 text-left"
           >
-            <span
-              className="w-8 h-8 rounded-full flex items-center justify-center text-white shrink-0"
-              style={{ backgroundColor: '#ff3040' }}
-            >
-              <Bell className="w-4 h-4" />
-            </span>
+            {toast.avatarUrl ? (
+              <Avatar src={toast.avatarUrl} name={toast.title} size="sm" className="shrink-0" />
+            ) : (
+              <span
+                className="w-8 h-8 rounded-full flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: '#ff3040' }}
+              >
+                <Bell className="w-4 h-4" />
+              </span>
+            )}
             <div className="min-w-0">
               <div className="text-xs font-bold truncate">{toast.title}</div>
               <div className="text-xs ng-muted truncate">{toast.body}</div>
@@ -457,6 +522,8 @@ function NanogramRouter() {
       )}
 
       <OfflineIndicator />
+
+      <PushPermissionModal userId={user.id} />
 
       {ringingCall && !acceptedCall && (
         <div

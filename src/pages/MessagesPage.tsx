@@ -1699,7 +1699,7 @@ export function MessagesPage({
                   {inboxFilter === 'unread'
                     ? 'All messages'
                     : totalUnreadMessages > 0
-                      ? `Requests (${totalUnreadMessages})`
+                      ? `Unread (${totalUnreadMessages})`
                       : 'Unread'}
                 </button>
               )}

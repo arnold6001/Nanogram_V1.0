@@ -125,6 +125,21 @@ export function signInWithGooglePopup(): Promise<UserCredential> {
 export function formatGoogleAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
   const msg = err instanceof Error ? err.message : String(err || 'Google sign-in failed.');
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isEmbeddedWebView = /median|gonative|;\s*wv\)/i.test(ua);
+
+  if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
+    return `Google Sign-In is not enabled yet in Firebase Console. Open project "${FIREBASE_PROJECT_ID}" → Authentication → Sign-in method → enable Google.`;
+  }
+  if (code === 'auth/account-exists-with-different-credential') {
+    return 'An account already exists with this email using a different sign-in method. Sign in with your email and password below.';
+  }
+  if (
+    msg.toLowerCase().includes('disallowed_useragent') ||
+    (isEmbeddedWebView && (code === 'auth/popup-blocked' || code === 'auth/popup-closed-by-user'))
+  ) {
+    return 'Google blocks popup sign-in inside embedded Android WebView apps (like Median). Sign in with your email, username, or phone below — or open Nanogram in Chrome.';
+  }
   if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
     return 'Google sign-in window was closed before finishing. Please try again.';
   }

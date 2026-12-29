@@ -1,6 +1,6 @@
-const SHELL_CACHE = 'nanogram-shell-v4';
-const API_CACHE = 'nanogram-api-v4';
-const MEDIA_CACHE = 'nanogram-media-v4';
+const SHELL_CACHE = 'nanogram-shell-v6';
+const API_CACHE = 'nanogram-api-v6';
+const MEDIA_CACHE = 'nanogram-media-v6';
 const MAX_MEDIA_ENTRIES = 80;
 
 const SHELL_ASSETS = [
@@ -58,11 +58,13 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache Firebase Auth handlers or admin/auth API endpoints
+  // Never cache Firebase Auth handlers, live calls, messages, or admin/auth API endpoints
   if (
     url.pathname.startsWith('/__/') ||
     url.pathname.startsWith('/api/auth/') ||
     url.pathname.startsWith('/api/admin/') ||
+    url.pathname.startsWith('/api/calls/') ||
+    url.pathname.startsWith('/api/messages') ||
     url.pathname.startsWith('/api/v2/')
   ) {
     return;
@@ -179,12 +181,14 @@ self.addEventListener('fetch', (event) => {
   }
 });
 
-// Real Web Push notification handler (Android/WhatsApp-style grouped cards with Reply / Mark as read / Mute)
+// Real Web Push notification handler (native grouped cards with inline Reply / Mark as read / Mute)
 self.addEventListener('push', (event) => {
   let payload = {
     notificationId: null,
     actorId: null,
     actorName: 'Nanogram',
+    actorUsername: '',
+    groupId: null,
     title: 'Nanogram',
     body: 'You have a new notification.',
     url: '/notifications',
@@ -207,7 +211,7 @@ self.addEventListener('push', (event) => {
     }
   }
 
-  // Format grouped multi-line preview when several unread messages arrive from the same person
+  // Format grouped multi-line preview when several unread alerts arrive from the same person
   const stackedLines = Array.isArray(payload.lines) ? payload.lines : [];
   const bodyText =
     stackedLines.length > 1
@@ -220,39 +224,68 @@ self.addEventListener('push', (event) => {
       action: 'reply',
       type: 'text',
       title: 'Reply',
-      placeholder: 'Write a reply...',
+      placeholder: 'Reply...',
     });
   }
-  actions.push({ action: 'mark_read', title: 'Mark as read' });
+  actions.push({ action: 'mark_read', title: 'Mark as Read' });
   if (payload.canMute) {
     actions.push({ action: 'mute', title: 'Mute' });
   }
 
-  event.waitUntil(
-    self.registration.showNotification(payload.title || 'Nanogram', {
-      body: bodyText,
-      icon: payload.icon || '/pwa-192x192.png',
-      badge: payload.badge || '/pwa-192x192.png',
+  const safeIcon =
+    typeof payload.icon === 'string' &&
+    payload.icon &&
+    !payload.icon.startsWith('/src/') &&
+    (payload.icon.startsWith('https://') || payload.icon.startsWith('/'))
+      ? payload.icon
+      : '/pwa-192x192.png';
+
+  const notifOptions = {
+    body: bodyText,
+    icon: safeIcon,
+    badge: '/pwa-192x192.png',
+    tag: payload.tag || 'nanogram-alert',
+    renotify: !payload.silent,
+    silent: Boolean(payload.silent),
+    requireInteraction: false,
+    timestamp: payload.timestamp || Date.now(),
+    vibrate: payload.silent ? undefined : [140, 60, 140],
+    actions,
+    data: {
+      url: payload.url || '/notifications',
+      notificationId: payload.notificationId || null,
+      actorId: payload.actorId || null,
+      actorUsername: payload.actorUsername || '',
+      groupId: payload.groupId || null,
       tag: payload.tag || 'nanogram-alert',
-      renotify: !payload.silent,
-      silent: Boolean(payload.silent),
-      timestamp: payload.timestamp || Date.now(),
-      vibrate: payload.silent ? undefined : [140, 60, 140],
-      actions,
-      data: {
-        url: payload.url || '/notifications',
-        notificationId: payload.notificationId || null,
-        actorId: payload.actorId || null,
-      },
-    })
+    },
+  };
+
+  event.waitUntil(
+    self.registration
+      .showNotification(payload.title || 'Nanogram', notifOptions)
+      .catch(() =>
+        self.registration.showNotification(payload.title || 'Nanogram', {
+          body: bodyText || 'New notification on Nanogram',
+          icon: '/pwa-192x192.png',
+          badge: '/pwa-192x192.png',
+          tag: payload.tag || 'nanogram-alert',
+          data: notifOptions.data,
+        })
+      )
   );
 });
 
-// Handle tapping notification or its Reply / Mark as read / Mute actions
+// Handle tapping notification or its Reply / Mark as Read / Mute actions
 self.addEventListener('notificationclick', (event) => {
   const action = event.action || '';
   const data = event.notification.data || {};
   event.notification.close();
+
+  const targetPath = data.url || '/notifications';
+  const safePath =
+    typeof targetPath === 'string' && targetPath.startsWith('/') ? targetPath : '/notifications';
+  const targetUrl = new URL(safePath, self.location.origin).href;
 
   if (action === 'mark_read') {
     const body = data.actorId
@@ -283,32 +316,70 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  if (action === 'reply' && event.reply && data.actorId) {
+  if (action === 'reply' && event.reply && (data.groupId || data.actorId)) {
     const replyText = String(event.reply).trim();
     if (replyText) {
+      const replyRequest = data.groupId
+        ? fetch(`/api/groups/${Number(data.groupId)}/messages`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+            body: JSON.stringify({ body: replyText }),
+          })
+        : fetch('/api/messages', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+            body: JSON.stringify({ receiverId: Number(data.actorId), body: replyText }),
+          });
+
+      const readBody = data.notificationId
+        ? { ids: [data.notificationId] }
+        : data.actorId
+          ? { actorId: data.actorId }
+          : {};
+
       event.waitUntil(
-        Promise.allSettled([
-          fetch('/api/messages', {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
-            body: JSON.stringify({ receiverId: data.actorId, body: replyText }),
-          }),
-          fetch('/api/notifications/mark-read', {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
-            body: JSON.stringify({ actorId: data.actorId }),
-          }),
-        ])
+        (async () => {
+          try {
+            const res = await replyRequest;
+            if (!res.ok) {
+              throw new Error(`Reply failed (${res.status})`);
+            }
+            await fetch('/api/notifications/mark-read', {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+              body: JSON.stringify(readBody),
+            }).catch(() => {});
+
+            const confirmTitle = data.groupId
+              ? 'Reply sent to circle'
+              : data.actorUsername
+                ? `Sent to @${data.actorUsername}`
+                : 'Reply sent';
+            await self.registration.showNotification(confirmTitle, {
+              body: replyText,
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: data.tag || 'nanogram-reply-confirm',
+              silent: true,
+              data: { url: safePath },
+            });
+          } catch {
+            await self.registration.showNotification("Couldn't send reply", {
+              body: 'Tap to open Nanogram and finish sending your message.',
+              icon: '/pwa-192x192.png',
+              badge: '/pwa-192x192.png',
+              tag: data.tag || 'nanogram-reply-error',
+              data: { url: safePath },
+            });
+          }
+        })()
       );
       return;
     }
   }
-
-  const targetPath = data.url || '/notifications';
-  const safePath = typeof targetPath === 'string' && targetPath.startsWith('/') ? targetPath : '/notifications';
-  const targetUrl = new URL(safePath, self.location.origin).href;
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
@@ -323,5 +394,47 @@ self.addEventListener('notificationclick', (event) => {
       }
       return undefined;
     })
+  );
+});
+
+// Automatically re-register push subscription if the browser rotates keys/endpoint
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        let appServerKey = event.oldSubscription?.options?.applicationServerKey;
+        if (!appServerKey) {
+          const res = await fetch('/api/notifications/vapid-public-key', {
+            credentials: 'include',
+          });
+          if (!res.ok) return;
+          const { publicKey } = await res.json();
+          if (typeof publicKey !== 'string' || !publicKey) return;
+          const padding = '='.repeat((4 - (publicKey.length % 4)) % 4);
+          const base64 = (publicKey + padding).replace(/-/g, '+').replace(/_/g, '/');
+          const raw = atob(base64);
+          const bytes = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+          appServerKey = bytes;
+        }
+        const renewed = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey,
+        });
+        const json = renewed.toJSON();
+        if (!json.endpoint || !json.keys?.p256dh || !json.keys?.auth) return;
+        await fetch('/api/notifications/subscribe', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+          body: JSON.stringify({
+            endpoint: json.endpoint,
+            keys: { p256dh: json.keys.p256dh, auth: json.keys.auth },
+          }),
+        });
+      } catch {
+        // silent fail — app will re-sync on next open
+      }
+    })()
   );
 });

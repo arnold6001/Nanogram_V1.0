@@ -76,6 +76,14 @@ export function getPublicVapidKey(): string {
   return ensureVapidConfigured().publicKey;
 }
 
+export function getVapidStatus(): { ready: boolean; source: 'env' | 'auto' } {
+  ensureVapidConfigured();
+  const hasEnvKeys = Boolean(
+    (process.env.VAPID_PUBLIC_KEY || '').trim() && (process.env.VAPID_PRIVATE_KEY || '').trim()
+  );
+  return { ready: true, source: hasEnvKeys ? 'env' : 'auto' };
+}
+
 export async function dispatchWebPush(
   recipientId: number,
   payload: {
@@ -87,26 +95,62 @@ export async function dispatchWebPush(
     url: string;
     silent?: boolean;
   }
-): Promise<{ sent: number; failed: number }> {
+): Promise<{ sent: number; failed: number; lastError?: string }> {
   ensureVapidConfigured();
   const db = getDb();
 
-  // Check DND / snooze preference
+  // Check DND / snooze and per-category push preferences
   const pref = db
-    .prepare('SELECT snoozed_until FROM notification_prefs WHERE user_id = ?')
-    .get(recipientId) as { snoozed_until: number } | undefined;
+    .prepare(`
+      SELECT
+        snoozed_until,
+        push_messages,
+        push_groups,
+        push_likes,
+        push_comments,
+        push_nantags,
+        push_shares
+      FROM notification_prefs
+      WHERE user_id = ?
+    `)
+    .get(recipientId) as
+    | {
+        snoozed_until: number;
+        push_messages?: number;
+        push_groups?: number;
+        push_likes?: number;
+        push_comments?: number;
+        push_nantags?: number;
+        push_shares?: number;
+      }
+    | undefined;
   const isSnoozed = Boolean(pref && pref.snoozed_until > Date.now());
 
-  // Check sender mute
-  const isMuted = payload.actorId
-    ? Boolean(
-        db
-          .prepare('SELECT 1 FROM notification_mutes WHERE user_id = ? AND muted_actor_id = ?')
-          .get(recipientId, payload.actorId)
-      )
-    : false;
+  const groupMatch = /^\/messages\?group=(\d+)/.exec(payload.url || '');
+  const groupId = groupMatch ? Number(groupMatch[1]) : null;
+  const isGroupMessage = payload.type === 'message' && Number.isInteger(groupId) && (groupId as number) > 0;
 
-  if (isSnoozed || isMuted) {
+  // Check category opt-out (defaults to enabled when no preference row exists)
+  if (pref && payload.type !== 'system') {
+    if (isGroupMessage && pref.push_groups === 0) return { sent: 0, failed: 0 };
+    if (payload.type === 'message' && !isGroupMessage && pref.push_messages === 0) return { sent: 0, failed: 0 };
+    if (payload.type === 'like' && pref.push_likes === 0) return { sent: 0, failed: 0 };
+    if (payload.type === 'comment' && pref.push_comments === 0) return { sent: 0, failed: 0 };
+    if (payload.type === 'nantag' && pref.push_nantags === 0) return { sent: 0, failed: 0 };
+    if (payload.type === 'share' && pref.push_shares === 0) return { sent: 0, failed: 0 };
+  }
+
+  // Check sender mute (never block self-triggered test/system alerts)
+  const isMuted =
+    payload.type !== 'system' && payload.actorId
+      ? Boolean(
+          db
+            .prepare('SELECT 1 FROM notification_mutes WHERE user_id = ? AND muted_actor_id = ?')
+            .get(recipientId, payload.actorId)
+        )
+      : false;
+
+  if (payload.type !== 'system' && (isSnoozed || isMuted)) {
     return { sent: 0, failed: 0 };
   }
 
@@ -114,12 +158,19 @@ export async function dispatchWebPush(
     .prepare('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?')
     .all(recipientId) as Array<{ id: number; endpoint: string; p256dh: string; auth: string }>;
 
-  if (subs.length === 0) {
-    return { sent: 0, failed: 0 };
+  const oneSignalAppId = (
+    process.env.ONESIGNAL_APP_ID || 'd0e6e090-5122-4ed3-a4e1-e897273d0b32'
+  ).trim();
+  const oneSignalApiKey = (process.env.ONESIGNAL_REST_API_KEY || '').trim();
+  const hasOneSignal = Boolean(oneSignalAppId && oneSignalApiKey);
+
+  if (subs.length === 0 && !hasOneSignal) {
+    return { sent: 0, failed: 0, lastError: 'No active push subscription found for this account.' };
   }
 
   let actorAvatar = '/pwa-192x192.png';
   let actorName = payload.title;
+  let actorUsername = '';
   let recentLines: Array<{ sender: string; text: string }> = [];
 
   if (payload.actorId) {
@@ -127,38 +178,61 @@ export async function dispatchWebPush(
       .prepare('SELECT display_name, username, avatar_url FROM users WHERE id = ?')
       .get(payload.actorId) as { display_name: string; username: string; avatar_url: string } | undefined;
     if (actor) {
-      actorName = actor.display_name || actor.username;
-      if (actor.avatar_url && (actor.avatar_url.startsWith('https://') || actor.avatar_url.startsWith('/'))) {
-        actorAvatar = actor.avatar_url;
+      actorUsername = actor.username || '';
+      actorName = actor.display_name || actor.username || payload.title;
+      const rawAvatar = (actor.avatar_url || '').trim();
+      if (
+        rawAvatar &&
+        !rawAvatar.startsWith('/src/') &&
+        (rawAvatar.startsWith('https://') || rawAvatar.startsWith('/'))
+      ) {
+        actorAvatar = rawAvatar;
       }
     }
-    const grouped = db
-      .prepare(`
-        SELECT body FROM notifications
-        WHERE recipient_id = ? AND actor_id = ? AND read_at IS NULL
-        ORDER BY created_at DESC
-        LIMIT 3
-      `)
-      .all(recipientId, payload.actorId) as Array<{ body: string }>;
-    recentLines = grouped
-      .reverse()
-      .map((g) => ({ sender: actorName, text: g.body }))
-      .filter((g) => g.text);
+    if (!isGroupMessage && subs.length > 0 && payload.type !== 'system') {
+      const grouped = db
+        .prepare(`
+          SELECT body FROM notifications
+          WHERE recipient_id = ? AND actor_id = ? AND type = ? AND read_at IS NULL
+          ORDER BY created_at DESC
+          LIMIT 3
+        `)
+        .all(recipientId, payload.actorId, payload.type) as Array<{ body: string }>;
+      recentLines = grouped
+        .reverse()
+        .map((g) => ({ sender: actorUsername || actorName, text: g.body }))
+        .filter((g) => g.text);
+    }
   }
 
   const isDm = payload.type === 'message';
-  const groupTag = payload.actorId
-    ? `nanogram-actor-${payload.actorId}`
-    : isDm
-      ? `nanogram-dm-${payload.url}`
-      : `nanogram-${payload.notificationId || Date.now()}`;
+  const groupTag = isGroupMessage
+    ? `nanogram-group-${groupId}`
+    : isDm && payload.actorId
+      ? `nanogram-dm-${payload.actorId}`
+      : payload.actorId && payload.type !== 'system'
+        ? `nanogram-actor-${payload.actorId}-${payload.type}`
+        : `nanogram-${payload.notificationId || Date.now()}`;
+
+  // Use sender's username as the notification title for direct social events
+  const displayTitle =
+    !isGroupMessage && actorUsername && (isDm || payload.type === 'like' || payload.type === 'comment' || payload.type === 'nantag' || payload.type === 'share')
+      ? `@${actorUsername}`
+      : payload.title;
+
+  const displayBody =
+    payload.body && payload.body.trim().length > 0
+      ? payload.body.trim()
+      : payload.title;
 
   const jsonPayload = JSON.stringify({
     notificationId: payload.notificationId,
     actorId: payload.actorId ?? null,
     actorName,
-    title: payload.title,
-    body: payload.body,
+    actorUsername,
+    groupId: isGroupMessage ? groupId : null,
+    title: displayTitle,
+    body: displayBody,
     url: payload.url,
     type: payload.type,
     tag: groupTag,
@@ -167,39 +241,112 @@ export async function dispatchWebPush(
     silent: Boolean(payload.silent),
     timestamp: Date.now(),
     lines: recentLines,
-    canReply: isDm && Boolean(payload.actorId),
-    canMute: Boolean(payload.actorId),
+    canReply: isDm && (isGroupMessage || Boolean(payload.actorId)),
+    canMute: Boolean(payload.actorId) && !isGroupMessage && payload.type !== 'system',
   });
 
   let sent = 0;
   let failed = 0;
+  let lastError: string | undefined;
 
-  await Promise.all(
-    subs.map(async (sub) => {
-      try {
-        await webpush.sendNotification(
-          {
-            endpoint: sub.endpoint,
-            keys: {
-              p256dh: sub.p256dh,
-              auth: sub.auth,
+  if (subs.length > 0) {
+    await Promise.all(
+      subs.map(async (sub) => {
+        try {
+          await webpush.sendNotification(
+            {
+              endpoint: sub.endpoint,
+              keys: {
+                p256dh: sub.p256dh,
+                auth: sub.auth,
+              },
             },
-          },
-          jsonPayload,
-          { TTL: 60 * 60 * 24 }
-        );
-        sent += 1;
-      } catch (err) {
-        failed += 1;
-        const statusCode = (err as { statusCode?: number }).statusCode;
-        if (statusCode === 404 || statusCode === 410) {
-          db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
+            jsonPayload,
+            {
+              TTL: 60 * 60 * 24,
+              urgency: 'high',
+            }
+          );
+          sent += 1;
+        } catch (err) {
+          failed += 1;
+          const pushErr = err as { statusCode?: number; body?: string; message?: string };
+          const statusCode = pushErr.statusCode;
+          const errBody = String(pushErr.body || pushErr.message || '').slice(0, 180);
+          lastError = statusCode ? `Push service returned ${statusCode}: ${errBody}` : errBody || 'Push delivery failed.';
+          console.warn(`[Nanogram Push] Failed for user ${recipientId} (sub ${sub.id}): ${lastError}`);
+          if (
+            statusCode === 404 ||
+            statusCode === 410 ||
+            (statusCode === 403 && errBody.includes('VapidPkHashMismatch')) ||
+            (statusCode === 400 && errBody.includes('VAPID'))
+          ) {
+            db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(sub.id);
+          }
         }
-      }
-    })
-  );
+      })
+    );
+  }
 
-  return { sent, failed };
+  // Optional native Android/iOS push via OneSignal (for Median.co APKs configured with OneSignal)
+  if (hasOneSignal) {
+    try {
+      const baseUrl = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+      const safePath = payload.url && payload.url.startsWith('/') ? payload.url : '/notifications';
+      const launchUrl = baseUrl.startsWith('https://') ? `${baseUrl}${safePath}` : undefined;
+      const largeIcon = actorAvatar.startsWith('https://')
+        ? actorAvatar
+        : baseUrl.startsWith('https://') && actorAvatar.startsWith('/')
+          ? `${baseUrl}${actorAvatar}`
+          : undefined;
+
+      const authHeader = oneSignalApiKey.startsWith('os_v2_')
+        ? `Key ${oneSignalApiKey}`
+        : `Basic ${oneSignalApiKey}`;
+
+      const osRes = await fetch('https://api.onesignal.com/notifications', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: authHeader,
+        },
+        body: JSON.stringify({
+          app_id: oneSignalAppId,
+          target_channel: 'push',
+          include_aliases: { external_id: [String(recipientId)] },
+          headings: { en: displayTitle },
+          contents: { en: displayBody },
+          priority: 10,
+          ...(launchUrl ? { data: { targetUrl: launchUrl, url: launchUrl } } : {}),
+          ...(largeIcon ? { large_icon: largeIcon } : {}),
+          android_group: groupTag,
+        }),
+      });
+      if (osRes.ok) {
+        const osJson = (await osRes.json().catch(() => null)) as {
+          id?: string;
+          errors?: unknown;
+        } | null;
+        if (osJson && osJson.id) {
+          sent += 1;
+        } else if (osJson?.errors) {
+          failed += 1;
+          lastError = `OneSignal: ${JSON.stringify(osJson.errors).slice(0, 140)}`;
+        } else {
+          sent += 1;
+        }
+      } else {
+        const errText = await osRes.text().catch(() => '');
+        failed += 1;
+        lastError = `OneSignal returned ${osRes.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+      }
+    } catch (err) {
+      failed += 1;
+      lastError = (err as Error).message || 'OneSignal push failed.';
+    }
+  }
+
+  return { sent, failed, lastError };
 }
 
 export function createAndPushNotification(params: {

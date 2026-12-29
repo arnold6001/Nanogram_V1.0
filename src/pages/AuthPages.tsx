@@ -12,7 +12,38 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
+import { formatGoogleAuthError, signInWithGooglePopup } from '../lib/firebase';
 import type { AuthUser } from '../types';
+import nightStreetImg from '../assets/images/insight_night_street_1797926374871.jpg';
+import tokyoCafeImg from '../assets/images/feed_tokyo_cafe_1797926375871.jpg';
+import coastalDriveImg from '../assets/images/feed_coastal_drive_1797926375618.jpg';
+import avatarMayaImg from '../assets/images/avatar_maya_1797926376310.jpg';
+import archGlassImg from '../assets/images/feed_architecture_glass_1797926376389.jpg';
+
+const LAST_LOGIN_METHOD_KEY = 'ng_last_login_method';
+
+function GoogleGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" className="w-[18px] h-[18px] shrink-0" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.52 12.27c0-.85-.08-1.68-.22-2.48H12v4.69h6.46a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.58-5.15 3.58-8.83z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.94-2.9l-3.87-3c-1.07.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.27v3.11A12 12 0 0 0 12 24z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.27 14.29a7.2 7.2 0 0 1 0-4.58V6.6H1.27a12 12 0 0 0 0 10.8l4-3.11z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.27 6.6l4 3.11c.95-2.85 3.6-4.96 6.73-4.96z"
+      />
+    </svg>
+  );
+}
 
 type AuthMode = 'login' | 'register' | 'forgot';
 
@@ -39,7 +70,15 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
   const [mode, setMode] = useState<AuthMode>(initialMode);
 
   // Registration & Login fields
-  const [loginMethod, setLoginMethod] = useState<'email' | 'username' | 'phone'>('email');
+  const [loginMethod, setLoginMethod] = useState<'email' | 'username' | 'phone'>(() => {
+    try {
+      const saved = window.localStorage.getItem(LAST_LOGIN_METHOD_KEY);
+      if (saved === 'email' || saved === 'username' || saved === 'phone') return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 'email';
+  });
   const [displayName, setDisplayName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [username, setUsername] = useState('');
@@ -63,6 +102,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
   const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const passwordStrength = useMemo(() => getPasswordStrength(password), [password]);
   const passwordsMismatch = mode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
@@ -118,6 +158,43 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     if (path) onNavigate(path);
   };
 
+
+  const handleSelectLoginMethod = (next: 'email' | 'username' | 'phone') => {
+    setLoginMethod(next);
+    setError('');
+    try {
+      window.localStorage.setItem(LAST_LOGIN_METHOD_KEY, next);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const handleGoogleAuth = () => {
+    if (busy || googleBusy) return;
+    setError('');
+    setStatusMessage('');
+    setGoogleBusy(true);
+    // Start popup synchronously inside the click gesture so browsers allow it
+    signInWithGooglePopup()
+      .then(async (cred) => {
+        const idToken = await cred.user.getIdToken();
+        const res = await apiRequest<{ token: string; user: AuthUser; isNewUser?: boolean }>(
+          '/api/auth/google',
+          {
+            method: 'POST',
+            body: { idToken },
+          }
+        );
+        signIn(res.token, res.user);
+        onNavigate(res.isNewUser ? `/profile/${encodeURIComponent(res.user.username)}` : '/');
+      })
+      .catch((err) => {
+        setError(formatGoogleAuthError(err));
+      })
+      .finally(() => {
+        setGoogleBusy(false);
+      });
+  };
 
   const handleRegister = async (e: FormEvent) => {
     e.preventDefault();
@@ -217,7 +294,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
     <div className="min-h-screen ng-glass-stage relative overflow-hidden flex flex-col justify-between text-white">
       {/* Subtle full-bleed photographic atmosphere */}
       <img
-        src="/src/assets/images/insight_night_street_1797926374871.jpg"
+        src={nightStreetImg}
         alt=""
         aria-hidden="true"
         referrerPolicy="no-referrer"
@@ -265,7 +342,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
             <div className="relative h-[320px] mt-2">
               <div className="absolute left-0 top-6 w-[210px] h-[270px] rounded-3xl overflow-hidden border border-white/25 shadow-2xl -rotate-6 bg-black/40">
                 <img
-                  src="/src/assets/images/feed_tokyo_cafe_1797926375871.jpg"
+                  src={tokyoCafeImg}
                   alt="Morning cafe moment"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
@@ -273,14 +350,14 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
               </div>
               <div className="absolute left-[135px] top-0 w-[225px] h-[290px] rounded-3xl overflow-hidden border border-white/30 shadow-2xl rotate-2 z-10 bg-black/40">
                 <img
-                  src="/src/assets/images/feed_coastal_drive_1797926375618.jpg"
+                  src={coastalDriveImg}
                   alt="Golden hour coast"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-x-0 bottom-0 p-3.5 bg-gradient-to-t from-black/75 to-transparent flex items-center gap-2">
                   <img
-                    src="/src/assets/images/avatar_maya_1797926376310.jpg"
+                    src={avatarMayaImg}
                     alt="Maya"
                     referrerPolicy="no-referrer"
                     className="w-7 h-7 rounded-full object-cover ring-2 ring-white/70"
@@ -290,7 +367,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
               </div>
               <div className="absolute left-[290px] top-12 w-[170px] h-[225px] rounded-3xl overflow-hidden border border-white/20 shadow-2xl rotate-6 bg-black/40">
                 <img
-                  src="/src/assets/images/feed_architecture_glass_1797926376389.jpg"
+                  src={archGlassImg}
                   alt="Architectural courtyard"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
@@ -387,6 +464,37 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                 </div>
               )}
 
+              {mode !== 'forgot' && (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    disabled={busy || googleBusy}
+                    onClick={handleGoogleAuth}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-white hover:bg-zinc-100 active:scale-[0.99] text-zinc-900 font-semibold text-sm flex items-center justify-center gap-2.5 shadow-md transition-all disabled:opacity-60"
+                  >
+                    {googleBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-zinc-700" />
+                    ) : (
+                      <GoogleGlyph />
+                    )}
+                    <span>
+                      {googleBusy
+                        ? 'Connecting to Google...'
+                        : mode === 'register'
+                          ? 'Sign up with Google'
+                          : 'Continue with Google'}
+                    </span>
+                  </button>
+                  <div className="flex items-center gap-3">
+                    <div className="h-px flex-1 bg-white/15" />
+                    <span className="text-[11px] font-medium tracking-wider text-white/55">
+                      {mode === 'register' ? 'OR WITH EMAIL' : 'OR'}
+                    </span>
+                    <div className="h-px flex-1 bg-white/15" />
+                  </div>
+                </div>
+              )}
+
               {/* LOGIN */}
               {mode === 'login' && (
                 <form onSubmit={handleLogin} className="space-y-4">
@@ -410,10 +518,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
                           type="button"
                           role="tab"
                           aria-selected={active}
-                          onClick={() => {
-                            setLoginMethod(opt.id);
-                            setError('');
-                          }}
+                          onClick={() => handleSelectLoginMethod(opt.id)}
                           className={`py-2 rounded-lg text-xs font-semibold transition-all ${
                             active
                               ? 'bg-white text-zinc-950 shadow-sm'

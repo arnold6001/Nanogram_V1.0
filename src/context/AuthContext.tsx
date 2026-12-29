@@ -1,5 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import { signOut as firebaseSignOut } from 'firebase/auth';
 import { apiRequest, setAuthToken } from '../lib/api';
+import { auth } from '../lib/firebase';
 import type { AuthUser } from '../types';
 import { useTheme } from './ThemeContext';
 
@@ -61,6 +63,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await apiRequest('/api/auth/logout', { method: 'POST' });
     } catch {
       // ignore sign-out error
+    }
+    try {
+      await firebaseSignOut(auth);
+    } catch {
+      // ignore Firebase sign-out error
     }
     setAuthToken(null);
     setUser(null);

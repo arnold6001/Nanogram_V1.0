@@ -407,23 +407,9 @@ router.get('/check-username', (req, res) => {
   res.json({ available: true, normalized, message: 'Username is available!' });
 });
 
-// POST /api/auth/google — Verify Firebase Google ID token and sign in or create Nanogram account
-router.post('/google', async (req, res) => {
-  const parsed = googleAuthSchema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Google sign-in request.' });
-    return;
-  }
-
-  let verified: VerifiedGoogleToken;
-  try {
-    verified = await verifyFirebaseGoogleIdToken(parsed.data.idToken);
-  } catch (err) {
-    res.status(401).json({ error: (err as Error).message || 'Could not verify Google account.' });
-    return;
-  }
-
-  const ip = getClientIp(req);
+function findOrCreateGoogleUser(verified: VerifiedGoogleToken, ip: string):
+  | { ok: true; user: Parameters<typeof formatPublicUser>[0] & { is_banned: number }; isNewUser: boolean }
+  | { ok: false; status: number; error: string } {
   const db = getDb();
   let user = db.prepare(`
     SELECT id, username, email, phone_number, display_name, bio, avatar_url, role, is_verified, has_badge, is_private, show_activity, is_banned, theme_preference, created_at
@@ -436,12 +422,15 @@ router.post('/google', async (req, res) => {
 
   if (user) {
     if (user.is_banned === 1) {
-      res.status(403).json({ error: 'Your account has been restricted by an administrator.' });
-      return;
+      return { ok: false, status: 403, error: 'Your account has been restricted by an administrator.' };
     }
     if (!user.avatar_url && verified.picture) {
       db.prepare('UPDATE users SET avatar_url = ? WHERE id = ?').run(verified.picture, user.id);
       user.avatar_url = verified.picture;
+    }
+    if (user.is_verified === 0) {
+      db.prepare('UPDATE users SET is_verified = 1 WHERE id = ?').run(user.id);
+      user.is_verified = 1;
     }
   } else {
     isNewUser = true;
@@ -452,6 +441,8 @@ router.post('/google', async (req, res) => {
     let attempt = 0;
     while (
       (ENV_ADMIN.username && candidate === ENV_ADMIN.username) ||
+      candidate === 'nano_ai' ||
+      candidate === 'nanobot' ||
       db.prepare('SELECT id FROM users WHERE LOWER(username) = ?').get(candidate)
     ) {
       attempt += 1;
@@ -476,6 +467,16 @@ router.post('/google', async (req, res) => {
       FROM users WHERE id = ?
     `).get(newId) as Parameters<typeof formatPublicUser>[0] & { is_banned: number };
 
+    createAndPushNotification({
+      recipientId: newId,
+      actorId: null,
+      type: 'system',
+      title: 'Welcome to Nanogram',
+      body: `You're signed in as @${candidate}. Customize your profile or enable push alerts anytime in Settings.`,
+      targetUrl: `/profile/${candidate}`,
+      postId: null,
+    });
+
     recordActivityLog({
       level: 'info',
       category: 'auth',
@@ -486,6 +487,33 @@ router.post('/google', async (req, res) => {
       ipAddress: ip,
     });
   }
+
+  return { ok: true, user, isNewUser };
+}
+
+// POST /api/auth/google — Verify Firebase Google ID token and sign in or create Nanogram account
+router.post('/google', async (req, res) => {
+  const parsed = googleAuthSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Google sign-in request.' });
+    return;
+  }
+
+  let verified: VerifiedGoogleToken;
+  try {
+    verified = await verifyFirebaseGoogleIdToken(parsed.data.idToken);
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message || 'Could not verify Google account.' });
+    return;
+  }
+
+  const ip = getClientIp(req);
+  const resolved = findOrCreateGoogleUser(verified, ip);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+  const { user, isNewUser } = resolved;
 
   const session = createSession(user.id, 'user');
   setPersistentSessionCookie(req, res, session.token);
@@ -500,7 +528,6 @@ router.post('/google', async (req, res) => {
     ipAddress: ip,
   });
 
-  setPersistentSessionCookie(req, res, session.token);
   void syncNanogramToCloudSql().catch(() => {});
   res.status(isNewUser ? 201 : 200).json({
     token: session.token,
@@ -1262,6 +1289,72 @@ router.post('/linked-accounts/create', requireAuth, (req: AuthedRequest, res) =>
   res.status(201).json({
     switched: false,
     user: formatPublicUser(newUserRow),
+    accounts: listLinkedAccountsForUser(req.user!.id),
+  });
+});
+
+// POST /api/auth/linked-accounts/google — link or create a Google profile and switch in one tap
+router.post('/linked-accounts/google', requireAuth, async (req: AuthedRequest, res) => {
+  const parsed = googleAuthSchema.extend({
+    switchNow: z.boolean().optional().default(true),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid Google sign-in request.' });
+    return;
+  }
+
+  let verified: VerifiedGoogleToken;
+  try {
+    verified = await verifyFirebaseGoogleIdToken(parsed.data.idToken);
+  } catch (err) {
+    res.status(401).json({ error: (err as Error).message || 'Could not verify Google account.' });
+    return;
+  }
+
+  const ip = getClientIp(req);
+  const currentCluster = getClusterUserIds(req.user!.id);
+  const resolved = findOrCreateGoogleUser(verified, ip);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
+  }
+  const { user: target, isNewUser } = resolved;
+
+  if (!currentCluster.includes(target.id) && currentCluster.length >= 6) {
+    res.status(400).json({ error: 'You can link up to 6 Nanogram profiles per device group.' });
+    return;
+  }
+
+  linkAccountCluster(req.user!.id, target.id);
+
+  recordActivityLog({
+    level: 'info',
+    category: 'auth',
+    action: isNewUser ? 'linked_google_created' : 'linked_google_login',
+    actorUsername: req.user!.username,
+    targetLabel: `@${target.username}`,
+    details: 'Linked profile via verified Firebase Google Sign-In.',
+    ipAddress: ip,
+  });
+
+  if (parsed.data.switchNow && target.id !== req.user!.id) {
+    const { token } = createSession(target.id, 'user');
+    setPersistentSessionCookie(req, res, token);
+    void syncNanogramToCloudSql().catch(() => {});
+    res.status(isNewUser ? 201 : 200).json({
+      switched: true,
+      isNewUser,
+      token,
+      user: formatPublicUser(target),
+      accounts: listLinkedAccountsForUser(target.id),
+    });
+    return;
+  }
+
+  void syncNanogramToCloudSql().catch(() => {});
+  res.status(isNewUser ? 201 : 200).json({
+    switched: false,
+    isNewUser,
     accounts: listLinkedAccountsForUser(req.user!.id),
   });
 });

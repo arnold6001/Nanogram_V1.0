@@ -15,11 +15,13 @@ import {
   Settings2,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { EnableNotificationsBanner } from '../components/EnableNotificationsBanner';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { apiRequest } from '../lib/api';
@@ -160,6 +162,7 @@ export function NotificationsPage({
     permission: 'default',
     subscribed: false,
   });
+  const [subscriptionCount, setSubscriptionCount] = useState(0);
   const [pushBusy, setPushBusy] = useState(false);
   const [snoozeBusy, setSnoozeBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
@@ -186,6 +189,7 @@ export function NotificationsPage({
       setItems(notifRes.notifications);
       setMutedActorIds(notifRes.mutedActorIds ?? []);
       setSnoozedUntil(notifRes.snoozedUntil ?? 0);
+      setSubscriptionCount(notifRes.subscriptionCount ?? 0);
       setNotFollowingBack(sugRes.notFollowingBack ?? []);
       setSuggestions(sugRes.suggestions ?? []);
       onUnreadChange(notifRes.unreadCount);
@@ -207,6 +211,12 @@ export function NotificationsPage({
   useEffect(() => {
     void loadAll();
     void getPushStatus().then(setPushStatus);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadAll();
+      }
+    }, 15000);
+    return () => window.clearInterval(interval);
   }, [loadAll]);
 
   const mutedSet = useMemo(() => new Set(mutedActorIds), [mutedActorIds]);
@@ -294,6 +304,46 @@ export function NotificationsPage({
     }
   };
 
+  const handleClearRead = async () => {
+    try {
+      const res = await apiRequest<{ ok: boolean; deleted: number }>('/api/notifications/clear-read', {
+        method: 'DELETE',
+      });
+      setItems((prev) => prev.filter((n) => !n.readAt));
+      showNotice(res.deleted > 0 ? `Cleared ${res.deleted} read ${res.deleted === 1 ? 'alert' : 'alerts'}.` : 'No read alerts to clear.');
+    } catch {
+      setError('Could not clear read notifications.');
+    }
+  };
+
+  const handleDeleteNotification = async (item: NotificationItem) => {
+    const prevItems = items;
+    setItems((prev) => prev.filter((n) => n.id !== item.id));
+    if (!item.readAt) {
+      onUnreadChange(Math.max(0, unreadCount - 1));
+    }
+    try {
+      await apiRequest(`/api/notifications/${item.id}`, { method: 'DELETE' });
+    } catch {
+      setItems(prevItems);
+      setError('Could not delete notification.');
+    }
+  };
+
+  const handleToggleMuteActor = async (actorId: number, username: string) => {
+    const currentlyMuted = mutedSet.has(actorId);
+    try {
+      const res = await apiRequest<{ mutedActorIds: number[] }>('/api/notifications/mute', {
+        method: 'POST',
+        body: { actorId, muted: !currentlyMuted },
+      });
+      setMutedActorIds(res.mutedActorIds ?? []);
+      showNotice(currentlyMuted ? `Unmuted @${username}.` : `Muted alerts from @${username}.`);
+    } catch {
+      setError('Could not update mute preference.');
+    }
+  };
+
   const handleOpenNotification = async (item: NotificationItem) => {
     if (!item.readAt) {
       setItems((prev) => prev.map((n) => (n.id === item.id ? { ...n, readAt: Date.now() } : n)));
@@ -349,9 +399,15 @@ export function NotificationsPage({
   const handleTestAlert = async () => {
     setTestBusy(true);
     try {
-      await triggerTestPushNotification();
+      const res = await triggerTestPushNotification();
       await loadAll();
-      showNotice('Test notification sent.');
+      if (res.sent > 0) {
+        showNotice(`Background push sent to ${res.sent} ${res.sent === 1 ? 'device' : 'devices'}.`);
+      } else if (res.lastError) {
+        setError(res.lastError);
+      } else {
+        setError('No active background push subscription yet. Tap Enable push first.');
+      }
     } catch {
       setError('Could not send test alert.');
     } finally {
@@ -461,56 +517,87 @@ export function NotificationsPage({
             <button
               type="button"
               onClick={() => onStartMessage(actor.id)}
-              className="mt-0.5 text-[12.5px] font-medium ng-muted hover:opacity-80"
+              className="mt-0.5 mr-3 text-[12.5px] font-medium ng-muted hover:opacity-80"
             >
               Message
             </button>
           )}
+          {actor && (
+            <button
+              type="button"
+              onClick={() => void handleToggleMuteActor(actor.id, actor.username)}
+              className="mt-0.5 text-[12px] font-medium ng-muted hover:opacity-100 opacity-75 inline-flex items-center gap-1"
+            >
+              {mutedSet.has(actor.id) ? (
+                <>
+                  <Volume2 className="w-3 h-3" />
+                  Unmute
+                </>
+              ) : (
+                <>
+                  <VolumeX className="w-3 h-3" />
+                  Mute
+                </>
+              )}
+            </button>
+          )}
         </div>
 
-        {/* Right Control: Thumbnail OR Nantag back OR Message */}
-        {item.postPreview ? (
-          <button
-            type="button"
-            onClick={() => onNavigate(`/post/${item.postPreview!.id}`)}
-            aria-label="Open post"
-            className="w-[46px] h-[46px] rounded-xl overflow-hidden border ng-border shrink-0 bg-black/15"
-          >
-            <MediaFrame
-              src={item.postPreview.mediaUrl}
-              kind={item.postPreview.mediaKind}
-              alt="Post preview"
-              controls={false}
-            />
-          </button>
-        ) : isNantagEvent && actor ? (
-          isFollowing ? (
+        {/* Right Control: Thumbnail OR Nantag back OR Message + Dismiss */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {item.postPreview ? (
+            <button
+              type="button"
+              onClick={() => onNavigate(`/post/${item.postPreview!.id}`)}
+              aria-label="Open post"
+              className="w-[46px] h-[46px] rounded-xl overflow-hidden border ng-border shrink-0 bg-black/15"
+            >
+              <MediaFrame
+                src={item.postPreview.mediaUrl}
+                kind={item.postPreview.mediaKind}
+                alt="Post preview"
+                controls={false}
+              />
+            </button>
+          ) : isNantagEvent && actor ? (
+            isFollowing ? (
+              <button
+                type="button"
+                onClick={() => onStartMessage(actor.id)}
+                className="h-[34px] min-w-[96px] px-4 rounded-xl text-[13.5px] font-semibold ng-surface-alt border ng-border hover:opacity-90 shrink-0"
+              >
+                Message
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={busyFollowIds[actor.id]}
+                onClick={() => void handleToggleNantag(actor.id, actor.displayName)}
+                className="h-[34px] min-w-[106px] px-4 rounded-xl text-[13.5px] font-semibold text-white bg-[#4f6ef7] hover:bg-[#5f7cff] disabled:opacity-50 shrink-0 transition-colors"
+              >
+                Nantag back
+              </button>
+            )
+          ) : isMessageEvent && actor ? (
             <button
               type="button"
               onClick={() => onStartMessage(actor.id)}
-              className="h-[34px] min-w-[96px] px-4 rounded-xl text-[13.5px] font-semibold ng-surface-alt border ng-border hover:opacity-90 shrink-0"
+              className="h-[34px] px-4 rounded-xl text-[13.5px] font-semibold ng-surface-alt border ng-border hover:opacity-90 shrink-0"
             >
               Message
             </button>
-          ) : (
-            <button
-              type="button"
-              disabled={busyFollowIds[actor.id]}
-              onClick={() => void handleToggleNantag(actor.id, actor.displayName)}
-              className="h-[34px] min-w-[106px] px-4 rounded-xl text-[13.5px] font-semibold text-white bg-[#4f6ef7] hover:bg-[#5f7cff] disabled:opacity-50 shrink-0 transition-colors"
-            >
-              Nantag back
-            </button>
-          )
-        ) : isMessageEvent && actor ? (
+          ) : null}
+
           <button
             type="button"
-            onClick={() => onStartMessage(actor.id)}
-            className="h-[34px] px-4 rounded-xl text-[13.5px] font-semibold ng-surface-alt border ng-border hover:opacity-90 shrink-0"
+            onClick={() => void handleDeleteNotification(item)}
+            aria-label="Delete notification"
+            title="Remove notification"
+            className="w-8 h-8 rounded-full flex items-center justify-center ng-muted opacity-40 hover:opacity-100 hover:bg-black/10 dark:hover:bg-white/10 transition-opacity shrink-0"
           >
-            Message
+            <X className="w-3.5 h-3.5" />
           </button>
-        ) : null}
+        </div>
       </div>
     );
   };
@@ -667,6 +754,16 @@ export function NotificationsPage({
                 Mark all read
               </button>
             )}
+            {items.some((i) => Boolean(i.readAt)) && (
+              <button
+                type="button"
+                onClick={() => void handleClearRead()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ng-surface-alt border ng-border"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Clear read
+              </button>
+            )}
             <button
               type="button"
               disabled={snoozeBusy}
@@ -702,11 +799,20 @@ export function NotificationsPage({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold ng-surface-alt border ng-border ml-auto"
             >
               <Settings2 className="w-3.5 h-3.5" />
-              Settings
+              {subscriptionCount > 0 ? `Alerts (${subscriptionCount} ${subscriptionCount === 1 ? 'device' : 'devices'})` : 'Settings'}
             </button>
           </div>
         </div>
       )}
+
+      {/* Enable Push Notifications Banner */}
+      <EnableNotificationsBanner
+        variant="inline"
+        onStatusChange={(next) => {
+          setPushStatus(next);
+          if (next.subscribed) void loadAll();
+        }}
+      />
 
       {/* Status banners */}
       {isSnoozed && (

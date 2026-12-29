@@ -68,9 +68,17 @@ import { isDataSaverEnabled, setDataSaverEnabled } from '../lib/offlineCache';
 import {
   disablePushNotifications,
   enablePushNotifications,
+  fetchNotificationPrefs,
   getPushStatus,
+  requestMedianNativePushPermission,
+  revokePushDevice,
+  snoozeNotifications,
+  syncExistingPushSubscription,
   triggerTestPushNotification,
+  updateNotificationPrefs,
+  type NotificationPrefs,
   type PushClientStatus,
+  type PushDevice,
 } from '../lib/push';
 import type { ActivitySummary, UserListType } from '../types';
 
@@ -262,6 +270,17 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
     permission: 'default',
     subscribed: false,
   });
+  const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>({
+    pushMessages: true,
+    pushGroups: true,
+    pushLikes: true,
+    pushComments: true,
+    pushNantags: true,
+    pushShares: true,
+  });
+  const [pushDevices, setPushDevices] = useState<PushDevice[]>([]);
+  const [pushKeysInfo, setPushKeysInfo] = useState<{ ready: boolean; source: 'env' | 'auto' } | null>(null);
+  const [snoozedUntil, setSnoozedUntil] = useState(0);
 
   // Feedback
   const [busy, setBusy] = useState(false);
@@ -282,6 +301,18 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
   useEffect(() => {
     void getPushStatus().then(setPushStatus);
   }, []);
+
+  useEffect(() => {
+    if (panel !== 'notifications' || !user) return;
+    fetchNotificationPrefs()
+      .then((res) => {
+        setNotifPrefs(res.prefs);
+        setPushDevices(res.devices);
+        setSnoozedUntil(res.snoozedUntil || 0);
+        if (res.pushKeys) setPushKeysInfo(res.pushKeys);
+      })
+      .catch(() => {});
+  }, [panel, user]);
 
   useEffect(() => {
     if (panel === 'blocked' || panel === 'privacy') {
@@ -1095,11 +1126,15 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                   <div>
                     <div className="text-sm font-semibold">Push alerts</div>
                     <div className="text-xs ng-muted">
-                      {!pushStatus.supported
-                        ? 'Not supported in this browser.'
-                        : pushStatus.subscribed
-                          ? 'Active on this device'
-                          : 'Off on this device'}
+                      {!pushStatus.supported && pushStatus.medianApp
+                        ? 'Disabled in Median WebView APK (needs OneSignal or TWA).'
+                        : !pushStatus.supported
+                          ? 'Not supported in this browser.'
+                          : pushStatus.subscribed
+                            ? pushStatus.medianNativePush
+                              ? 'Active via Median native push'
+                              : 'Active on this device'
+                            : 'Off on this device'}
                     </div>
                   </div>
                   {pushStatus.supported && pushStatus.permission !== 'denied' && (
@@ -1109,7 +1144,11 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                       onClick={async () => {
                         setBusy(true);
                         clearFeedback();
-                        if (pushStatus.subscribed) {
+                        if (pushStatus.medianApp && pushStatus.medianNativePush) {
+                          const ok = await requestMedianNativePushPermission();
+                          if (ok) setNotice('Requested native Android notification permission.');
+                          else setError('Could not trigger native notification prompt.');
+                        } else if (pushStatus.subscribed) {
                           await disablePushNotifications();
                           setNotice('Push alerts turned off.');
                         } else {
@@ -1118,6 +1157,12 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                           else setError(r.error);
                         }
                         setPushStatus(await getPushStatus());
+                        fetchNotificationPrefs()
+                          .then((res) => {
+                            setNotifPrefs(res.prefs);
+                            setPushDevices(res.devices);
+                          })
+                          .catch(() => {});
                         setBusy(false);
                       }}
                       className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary min-h-[40px]"
@@ -1126,7 +1171,15 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                     </button>
                   )}
                 </div>
-                <div className="flex items-center gap-2 pt-2 border-t ng-border">
+                {!pushStatus.supported && pushStatus.medianApp && (
+                  <div className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 text-[11.5px] leading-relaxed">
+                    <strong>Why Android shows &ldquo;This app does not send notifications&rdquo;:</strong>{' '}
+                    Median wraps the site in a WebView that lacks Web Push permission unless you enable{' '}
+                    <strong>OneSignal Push</strong> and rebuild the APK — or install directly from Chrome /{' '}
+                    <strong>PWABuilder.com (TWA)</strong> for native Android push + inline replies.
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t ng-border">
                   <button
                     type="button"
                     disabled={busy}
@@ -1134,8 +1187,14 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                       setBusy(true);
                       clearFeedback();
                       try {
-                        await triggerTestPushNotification();
-                        setNotice('Test alert added to Notifications.');
+                        const r = await triggerTestPushNotification();
+                        if (r.sent > 0) {
+                          setNotice(`Background push sent to ${r.sent} ${r.sent === 1 ? 'device' : 'devices'}!`);
+                        } else if (r.lastError) {
+                          setError(r.lastError);
+                        } else {
+                          setError('No active background push subscription yet. Tap Enable push or Re-sync.');
+                        }
                       } catch (err) {
                         setError((err as Error).message);
                       } finally {
@@ -1146,6 +1205,30 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                   >
                     Send test alert
                   </button>
+                  {pushStatus.supported && pushStatus.permission === 'granted' && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        clearFeedback();
+                        const ok = await syncExistingPushSubscription();
+                        setPushStatus(await getPushStatus());
+                        fetchNotificationPrefs()
+                          .then((res) => {
+                            setNotifPrefs(res.prefs);
+                            setPushDevices(res.devices);
+                          })
+                          .catch(() => {});
+                        if (ok) setNotice('Push subscription refreshed with latest server key.');
+                        else setError('Could not refresh push subscription.');
+                        setBusy(false);
+                      }}
+                      className="px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold min-h-[38px]"
+                    >
+                      Re-sync push
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onNavigate('/notifications')}
@@ -1154,7 +1237,157 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                     Open Notifications tray
                   </button>
                 </div>
+                {pushKeysInfo?.ready && (
+                  <div className="flex items-center gap-2 pt-2 border-t ng-border text-[11.5px] ng-muted">
+                    <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                    <span>
+                      {pushKeysInfo.source === 'env'
+                        ? 'Push encryption active using server environment keys.'
+                        : 'Push keys are auto-generated and secured on the server — no manual setup needed.'}
+                    </span>
+                  </div>
+                )}
               </div>
+
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                <div>
+                  <div className="text-sm font-semibold">Do Not Disturb</div>
+                  <div className="text-xs ng-muted">
+                    {snoozedUntil > Date.now()
+                      ? `Paused until ${new Date(snoozedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.`
+                      : 'Pause background push alerts temporarily.'}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { label: 'Off', mins: 0 },
+                    { label: '30m', mins: 30 },
+                    { label: '1h', mins: 60 },
+                    { label: '8h', mins: 480 },
+                    { label: '24h', mins: 1440 },
+                  ].map((opt) => {
+                    const isOffActive = opt.mins === 0 && snoozedUntil <= Date.now();
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          clearFeedback();
+                          try {
+                            const res = await snoozeNotifications(opt.mins);
+                            setSnoozedUntil(res.snoozedUntil);
+                            setNotice(
+                              opt.mins === 0
+                                ? 'Notifications resumed.'
+                                : `Do Not Disturb active for ${opt.label}.`
+                            );
+                          } catch {
+                            setError('Could not update Do Not Disturb.');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-semibold border min-h-[38px] transition-colors ${
+                          isOffActive
+                            ? 'bg-[#4f6ef7] text-white border-transparent'
+                            : 'ng-surface-alt ng-border'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-2">
+                <div className="text-sm font-semibold">Alert categories</div>
+                <div className="text-xs ng-muted pb-1">
+                  Choose which background push notifications wake this device.
+                </div>
+                <div className="divide-y ng-border">
+                  {(
+                    [
+                      { key: 'pushMessages', label: 'Direct messages', desc: '1-on-1 DMs with inline reply' },
+                      { key: 'pushGroups', label: 'Circle group chats', desc: 'Messages from unmuted circles' },
+                      { key: 'pushLikes', label: 'Likes & Chronicle reactions', desc: 'When someone likes your post or Chronicle' },
+                      { key: 'pushComments', label: 'Comments', desc: 'New comments on posts, Insights, or Chronicles' },
+                      { key: 'pushNantags', label: 'Nantags (Follows)', desc: 'New followers and follow requests' },
+                      { key: 'pushShares', label: 'Shares & invites', desc: 'Shared posts and Chronicle invites' },
+                    ] as Array<{ key: keyof NotificationPrefs; label: string; desc: string }>
+                  ).map((item) => (
+                    <div key={item.key} className="flex items-center justify-between gap-4 py-3">
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium">{item.label}</div>
+                        <div className="text-xs ng-muted">{item.desc}</div>
+                      </div>
+                      <ToggleSwitch
+                        checked={notifPrefs[item.key]}
+                        label={item.label}
+                        onToggle={() => {
+                          const nextVal = !notifPrefs[item.key];
+                          setNotifPrefs((prev) => ({ ...prev, [item.key]: nextVal }));
+                          void updateNotificationPrefs({ [item.key]: nextVal }).catch(() => {
+                            setNotifPrefs((prev) => ({ ...prev, [item.key]: !nextVal }));
+                            setError('Could not save notification preference.');
+                          });
+                        }}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-semibold">Subscribed devices</div>
+                    <div className="text-xs ng-muted">
+                      {pushDevices.length === 0
+                        ? 'No devices registered yet.'
+                        : `${pushDevices.length} ${pushDevices.length === 1 ? 'device' : 'devices'} receiving alerts`}
+                    </div>
+                  </div>
+                </div>
+                {pushDevices.length > 0 && (
+                  <div className="space-y-2">
+                    {pushDevices.map((dev) => (
+                      <div
+                        key={dev.id}
+                        className="flex items-center justify-between gap-3 px-3 py-2.5 rounded-xl border ng-border ng-surface-alt"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Smartphone className="w-4 h-4 ng-muted shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold truncate">{dev.label}</div>
+                            <div className="text-[11px] ng-muted">
+                              Added {new Date(dev.createdAt).toLocaleDateString()}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              const res = await revokePushDevice(dev.id);
+                              setPushDevices(res.devices);
+                              setNotice('Device removed.');
+                            } catch {
+                              setError('Could not remove device.');
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-[11px] font-semibold border ng-border hover:opacity-80 min-h-[34px]"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <PWAInstallButton />
             </div>
           )}

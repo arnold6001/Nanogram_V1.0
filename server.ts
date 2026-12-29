@@ -181,6 +181,59 @@ async function startServer() {
     res.send(blob.buffer);
   });
 
+  // Android Digital Asset Links for PWABuilder TWA fullscreen (hides Chrome URL bar when verified)
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+
+    try {
+      const staticFile = path.join(ROOT_DIR, 'public', '.well-known', 'assetlinks.json');
+      if (fs.existsSync(staticFile)) {
+        const raw = fs.readFileSync(staticFile, 'utf8').trim();
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          res.json(parsed);
+          return;
+        }
+      }
+    } catch {
+      // fall through to env / db config
+    }
+
+    const db = getDb();
+    const envPkg = (process.env.TWA_PACKAGE_NAME || '').trim();
+    const envSha = (process.env.TWA_SHA256_FINGERPRINTS || '').trim();
+    const dbPkgRow = db.prepare("SELECT value FROM app_config WHERE key = 'twa_package_name'").get() as
+      | { value: string }
+      | undefined;
+    const dbShaRow = db.prepare("SELECT value FROM app_config WHERE key = 'twa_sha256_fingerprints'").get() as
+      | { value: string }
+      | undefined;
+
+    const packageName = envPkg || (dbPkgRow?.value || '').trim();
+    const fingerprintsRaw = envSha || (dbShaRow?.value || '').trim();
+    const fingerprints = fingerprintsRaw
+      .split(/[\s,;]+/)
+      .map((fp) => fp.trim().toUpperCase())
+      .filter((fp) => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(fp));
+
+    if (packageName && fingerprints.length > 0 && /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(packageName)) {
+      res.json([
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: packageName,
+            sha256_cert_fingerprints: fingerprints,
+          },
+        },
+      ]);
+      return;
+    }
+
+    res.json([]);
+  });
+
   // Health check for container platforms (reports active database mode without exposing credentials)
   app.get('/api/health', (_req, res) => {
     const pgStatus = getPostgresStatus();

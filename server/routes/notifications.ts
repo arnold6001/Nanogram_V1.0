@@ -6,6 +6,7 @@ import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import {
   dispatchWebPush,
   getPublicVapidKey,
+  getVapidStatus,
 } from '../notifications.ts';
 import { getClientIp } from '../security.ts';
 
@@ -44,6 +45,40 @@ const snoozeSchema = z.object({
   minutes: z.number().int().min(0).max(1440),
 });
 
+const prefsSchema = z.object({
+  pushMessages: z.boolean().optional(),
+  pushGroups: z.boolean().optional(),
+  pushLikes: z.boolean().optional(),
+  pushComments: z.boolean().optional(),
+  pushNantags: z.boolean().optional(),
+  pushShares: z.boolean().optional(),
+});
+
+function summarizeUserAgent(ua: string): string {
+  const s = (ua || '').toLowerCase();
+  const os = s.includes('android')
+    ? 'Android'
+    : s.includes('iphone') || s.includes('ipad')
+      ? 'iOS'
+      : s.includes('windows')
+        ? 'Windows'
+        : s.includes('mac os')
+          ? 'macOS'
+          : s.includes('linux')
+            ? 'Linux'
+            : 'Device';
+  const browser = s.includes('edg/')
+    ? 'Edge'
+    : s.includes('chrome/') && !s.includes('edg/')
+      ? 'Chrome'
+      : s.includes('firefox/')
+        ? 'Firefox'
+        : s.includes('safari/') && !s.includes('chrome/')
+          ? 'Safari'
+          : 'Browser';
+  return `${browser} · ${os}`;
+}
+
 // GET /api/notifications/vapid-public-key
 router.get('/vapid-public-key', requireAuth, (_req, res) => {
   res.json({ publicKey: getPublicVapidKey() });
@@ -75,9 +110,40 @@ router.get('/unread-count', requireAuth, (req: AuthedRequest, res) => {
     `)
     .get(userId, userId) as { cnt: number };
 
+  const latestRow = db
+    .prepare(`
+      SELECT
+        n.id, n.title, n.body, n.target_url,
+        a.username AS actor_username, a.avatar_url AS actor_avatar_url
+      FROM notifications n
+      LEFT JOIN users a ON a.id = n.actor_id
+      WHERE n.recipient_id = ? AND n.read_at IS NULL
+      ORDER BY n.created_at DESC
+      LIMIT 1
+    `)
+    .get(userId) as
+    | {
+        id: number;
+        title: string;
+        body: string;
+        target_url: string;
+        actor_username: string | null;
+        actor_avatar_url: string | null;
+      }
+    | undefined;
+
   res.json({
     unreadCount: unreadNotif.cnt,
     unreadMessagesCount: unreadMessages.cnt + unreadGroupMessages.cnt,
+    latestUnread: latestRow
+      ? {
+          id: latestRow.id,
+          title: latestRow.actor_username ? `@${latestRow.actor_username}` : latestRow.title,
+          body: latestRow.body || latestRow.title,
+          targetUrl: latestRow.target_url && latestRow.target_url.startsWith('/') ? latestRow.target_url : '/notifications',
+          avatarUrl: latestRow.actor_avatar_url || '',
+        }
+      : null,
   });
 });
 
@@ -382,6 +448,161 @@ router.post('/snooze', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true, snoozedUntil });
 });
 
+// GET /api/notifications/prefs — category push preferences & registered devices
+router.get('/prefs', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const userId = req.user!.id;
+
+  const row = db
+    .prepare(`
+      SELECT
+        snoozed_until,
+        push_messages,
+        push_groups,
+        push_likes,
+        push_comments,
+        push_nantags,
+        push_shares
+      FROM notification_prefs
+      WHERE user_id = ?
+    `)
+    .get(userId) as
+    | {
+        snoozed_until: number;
+        push_messages: number;
+        push_groups: number;
+        push_likes: number;
+        push_comments: number;
+        push_nantags: number;
+        push_shares: number;
+      }
+    | undefined;
+
+  const deviceRows = db
+    .prepare(`
+      SELECT id, user_agent, created_at
+      FROM push_subscriptions
+      WHERE user_id = ?
+      ORDER BY created_at DESC
+    `)
+    .all(userId) as Array<{ id: number; user_agent: string; created_at: number }>;
+
+  res.json({
+    snoozedUntil: row && row.snoozed_until > Date.now() ? row.snoozed_until : 0,
+    pushKeys: getVapidStatus(),
+    prefs: {
+      pushMessages: row ? row.push_messages !== 0 : true,
+      pushGroups: row ? row.push_groups !== 0 : true,
+      pushLikes: row ? row.push_likes !== 0 : true,
+      pushComments: row ? row.push_comments !== 0 : true,
+      pushNantags: row ? row.push_nantags !== 0 : true,
+      pushShares: row ? row.push_shares !== 0 : true,
+    },
+    devices: deviceRows.map((d) => ({
+      id: d.id,
+      label: summarizeUserAgent(d.user_agent),
+      createdAt: d.created_at,
+    })),
+  });
+});
+
+// PATCH /api/notifications/prefs — update per-category push toggles
+router.patch('/prefs', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = prefsSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid notification preferences.' });
+    return;
+  }
+
+  const db = getDb();
+  const userId = req.user!.id;
+  const now = Date.now();
+
+  const existing = db
+    .prepare(`
+      SELECT
+        push_messages,
+        push_groups,
+        push_likes,
+        push_comments,
+        push_nantags,
+        push_shares
+      FROM notification_prefs
+      WHERE user_id = ?
+    `)
+    .get(userId) as
+    | {
+        push_messages: number;
+        push_groups: number;
+        push_likes: number;
+        push_comments: number;
+        push_nantags: number;
+        push_shares: number;
+      }
+    | undefined;
+
+  const next = {
+    pushMessages: parsed.data.pushMessages ?? (existing ? existing.push_messages !== 0 : true),
+    pushGroups: parsed.data.pushGroups ?? (existing ? existing.push_groups !== 0 : true),
+    pushLikes: parsed.data.pushLikes ?? (existing ? existing.push_likes !== 0 : true),
+    pushComments: parsed.data.pushComments ?? (existing ? existing.push_comments !== 0 : true),
+    pushNantags: parsed.data.pushNantags ?? (existing ? existing.push_nantags !== 0 : true),
+    pushShares: parsed.data.pushShares ?? (existing ? existing.push_shares !== 0 : true),
+  };
+
+  db.prepare(`
+    INSERT INTO notification_prefs (
+      user_id, snoozed_until, push_messages, push_groups, push_likes, push_comments, push_nantags, push_shares, updated_at
+    )
+    VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET
+      push_messages = excluded.push_messages,
+      push_groups = excluded.push_groups,
+      push_likes = excluded.push_likes,
+      push_comments = excluded.push_comments,
+      push_nantags = excluded.push_nantags,
+      push_shares = excluded.push_shares,
+      updated_at = excluded.updated_at
+  `).run(
+    userId,
+    next.pushMessages ? 1 : 0,
+    next.pushGroups ? 1 : 0,
+    next.pushLikes ? 1 : 0,
+    next.pushComments ? 1 : 0,
+    next.pushNantags ? 1 : 0,
+    next.pushShares ? 1 : 0,
+    now
+  );
+
+  res.json({ ok: true, prefs: next });
+});
+
+// DELETE /api/notifications/devices/:id — remove a single subscribed device
+router.delete('/devices/:id', requireAuth, (req: AuthedRequest, res) => {
+  const deviceId = Number(req.params.id);
+  if (!Number.isInteger(deviceId) || deviceId <= 0) {
+    res.status(400).json({ error: 'Invalid device ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const userId = req.user!.id;
+  db.prepare('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ?').run(deviceId, userId);
+
+  const deviceRows = db
+    .prepare('SELECT id, user_agent, created_at FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC')
+    .all(userId) as Array<{ id: number; user_agent: string; created_at: number }>;
+
+  res.json({
+    ok: true,
+    devices: deviceRows.map((d) => ({
+      id: d.id,
+      label: summarizeUserAgent(d.user_agent),
+      createdAt: d.created_at,
+    })),
+  });
+});
+
 // POST /api/notifications/subscribe
 router.post('/subscribe', requireAuth, (req: AuthedRequest, res) => {
   const parsed = subscribeSchema.safeParse(req.body);
@@ -470,11 +691,26 @@ router.post('/test', requireAuth, async (req: AuthedRequest, res) => {
     url: '/notifications',
   });
 
+  const subsCount = db
+    .prepare('SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?')
+    .get(userId) as { cnt: number };
+
   res.json({
     ok: true,
     sent: result.sent,
     failed: result.failed,
+    subscriptionCount: subsCount.cnt,
+    lastError: result.lastError || '',
   });
+});
+
+// DELETE /api/notifications/clear-read — remove all already-read notifications
+router.delete('/clear-read', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const info = db
+    .prepare('DELETE FROM notifications WHERE recipient_id = ? AND read_at IS NOT NULL')
+    .run(req.user!.id);
+  res.json({ ok: true, deleted: Number(info.changes || 0) });
 });
 
 // DELETE /api/notifications/:id

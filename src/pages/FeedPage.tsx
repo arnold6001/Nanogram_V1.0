@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react
 import { ImagePlus, RefreshCw } from 'lucide-react';
 import { ChronicleBar } from '../components/ChronicleBar';
 import { ChronicleViewer } from '../components/ChronicleViewer';
+import { EnableNotificationsBanner } from '../components/EnableNotificationsBanner';
 import { NotesBar } from '../components/NotesBar';
 import { PostCard } from '../components/PostCard';
 import { RightRail } from '../components/RightRail';
@@ -186,6 +187,8 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           </div>
         )}
 
+        <EnableNotificationsBanner variant="feed" />
+
         <NotesBar
           onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
           onReplyInMessages={(username) => onNavigate(`/messages?username=${encodeURIComponent(username)}`)}
@@ -331,6 +334,10 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           onClose={() => setActiveChronicleIdx(null)}
           onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
           onNavigateTag={(tag) => onNavigate(`/search/tag/${encodeURIComponent(tag)}`)}
+          onAddChronicle={() => onOpenCreate('chronicle')}
+          onOpenMessages={(username) =>
+            onNavigate(`/messages?username=${encodeURIComponent(username)}`)
+          }
           onUpdateItem={(userId: number, itemId: number, patch: Partial<ChronicleItem>) => {
             setChronicles((prev) =>
               prev.map((group) =>
@@ -343,6 +350,17 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
                       ),
                     }
               )
+            );
+          }}
+          onDeleteItem={(userId: number, itemId: number) => {
+            setChronicles((prev) =>
+              prev
+                .map((group) =>
+                  group.user.id !== userId
+                    ? group
+                    : { ...group, items: group.items.filter((item) => item.id !== itemId) }
+                )
+                .filter((group) => group.items.length > 0)
             );
           }}
         />

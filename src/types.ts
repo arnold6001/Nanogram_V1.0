@@ -192,8 +192,23 @@ export interface ChronicleItem {
   createdAt: number;
   reactionsCount?: number;
   commentsCount?: number;
+  viewsCount?: number;
+  viewerAvatars?: Array<{ id: number; avatarUrl: string; displayName: string }>;
+  hasViewed?: boolean;
   myReaction?: string | null;
   reactionBreakdown?: ChronicleReactionBreakdown[];
+}
+
+export interface ChronicleViewerEntry {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge: boolean;
+  viewedAt: number;
+  reactionEmoji: string | null;
+  hasActiveChronicle: boolean;
+  isHidden: boolean;
 }
 
 export interface SharedChronicleThreadInfo {

@@ -292,6 +292,28 @@ function initializeSchema(db: Database.Database): void {
 
     CREATE INDEX IF NOT EXISTS idx_chronicle_comments_chronicle ON chronicle_comments(chronicle_id, created_at ASC);
 
+    CREATE TABLE IF NOT EXISTS chronicle_views (
+      chronicle_id INTEGER NOT NULL,
+      viewer_id INTEGER NOT NULL,
+      viewed_at INTEGER NOT NULL,
+      PRIMARY KEY (chronicle_id, viewer_id),
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE,
+      FOREIGN KEY (viewer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chronicle_views_chronicle ON chronicle_views(chronicle_id, viewed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS chronicle_hidden_users (
+      owner_id INTEGER NOT NULL,
+      hidden_user_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (owner_id, hidden_user_id),
+      FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (hidden_user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_chronicle_hidden_owner ON chronicle_hidden_users(owner_id);
+
     CREATE TABLE IF NOT EXISTS likes (
       user_id INTEGER NOT NULL,
       post_id INTEGER NOT NULL,
@@ -428,6 +450,12 @@ function initializeSchema(db: Database.Database): void {
     CREATE TABLE IF NOT EXISTS notification_prefs (
       user_id INTEGER PRIMARY KEY,
       snoozed_until INTEGER NOT NULL DEFAULT 0,
+      push_messages INTEGER NOT NULL DEFAULT 1,
+      push_groups INTEGER NOT NULL DEFAULT 1,
+      push_likes INTEGER NOT NULL DEFAULT 1,
+      push_comments INTEGER NOT NULL DEFAULT 1,
+      push_nantags INTEGER NOT NULL DEFAULT 1,
+      push_shares INTEGER NOT NULL DEFAULT 1,
       updated_at INTEGER NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
@@ -859,6 +887,21 @@ function initializeSchema(db: Database.Database): void {
   }
   if (!messageCols.some((c) => c.name === 'whisper_revealed_at')) {
     db.exec('ALTER TABLE messages ADD COLUMN whisper_revealed_at INTEGER');
+  }
+
+  const notifPrefCols = db.prepare('PRAGMA table_info(notification_prefs)').all() as Array<{ name: string }>;
+  const prefFlagCols = [
+    'push_messages',
+    'push_groups',
+    'push_likes',
+    'push_comments',
+    'push_nantags',
+    'push_shares',
+  ];
+  for (const col of prefFlagCols) {
+    if (!notifPrefCols.some((c) => c.name === col)) {
+      db.exec(`ALTER TABLE notification_prefs ADD COLUMN ${col} INTEGER NOT NULL DEFAULT 1`);
+    }
   }
 
   const noteCols = db.prepare('PRAGMA table_info(status_notes)').all() as Array<{ name: string }>;

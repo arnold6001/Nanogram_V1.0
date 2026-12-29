@@ -2130,6 +2130,10 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
            c.expires_at, c.created_at,
            u.username, u.display_name, u.avatar_url, u.has_badge,
            (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count,
+           (SELECT COUNT(*) FROM chronicle_views cv WHERE cv.chronicle_id = c.id) AS views_count,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM chronicle_views cv2 WHERE cv2.chronicle_id = c.id AND cv2.viewer_id = ?
+           ) THEN 1 ELSE 0 END AS has_viewed,
            CASE WHEN c.prompt_id != '' THEN (
              SELECT COUNT(*) FROM chronicles cp WHERE cp.prompt_id = c.prompt_id AND cp.expires_at > ?
            ) ELSE 0 END AS prompt_count
@@ -2149,13 +2153,17 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       ) OR EXISTS (
         SELECT 1 FROM user_lists ul WHERE ul.user_id = u.id AND ul.target_id = ? AND ul.list_type = 'inner_circle'
       ))
+      AND (u.id = ? OR NOT EXISTS (
+        SELECT 1 FROM chronicle_hidden_users chu
+        WHERE chu.owner_id = u.id AND chu.hidden_user_id = ?
+      ))
       AND NOT EXISTS (
         SELECT 1 FROM user_blocks b
         WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
            OR (b.blocker_id = u.id AND b.blocked_id = ?)
       )
     ORDER BY c.created_at ASC
-  `).all(now, now, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Array<{
+  `).all(viewerId, now, now, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Array<{
     id: number; user_id: number; caption: string; media_url: string;
     media_kind: 'image' | 'video';
     audio_url: string; audio_title: string; audio_artist: string;
@@ -2165,6 +2173,8 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     expires_at: number; created_at: number;
     username: string; display_name: string; avatar_url: string; has_badge: number;
     comments_count: number;
+    views_count: number;
+    has_viewed: number;
   }>;
 
   // Hydrate active collaborative shared threads that the viewer belongs to
@@ -2238,15 +2248,37 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
         poll: ReturnType<typeof getChroniclePoll>;
         expiresAt: number; createdAt: number;
         reactionsCount: number; commentsCount: number; myReaction: string | null;
+        viewsCount: number;
+        viewerAvatars: Array<{ id: number; avatarUrl: string; displayName: string }>;
+        hasViewed: boolean;
         reactionBreakdown: Array<{ emoji: string; count: number }>;
       }>;
     }
   >();
 
+  const ownerViewerStmt = db.prepare(`
+    SELECT u.id, u.avatar_url, u.display_name
+    FROM chronicle_views cv
+    JOIN users u ON u.id = cv.viewer_id
+    WHERE cv.chronicle_id = ? AND u.is_banned = 0
+    ORDER BY cv.viewed_at DESC
+    LIMIT 3
+  `);
+
   for (const row of rows) {
     const reactions = getChronicleReactionSummary(row.id, viewerId);
     const sharedThread = row.shared_thread_id ? sharedThreadMap.get(row.shared_thread_id) || null : null;
     const key = sharedThread ? `shared:${sharedThread.id}` : `user:${row.user_id}`;
+    const isOwner = row.user_id === viewerId;
+    const viewerAvatars = isOwner
+      ? (ownerViewerStmt.all(row.id) as Array<{ id: number; avatar_url: string; display_name: string }>).map(
+          (v) => ({
+            id: v.id,
+            avatarUrl: v.avatar_url || '',
+            displayName: v.display_name || 'Member',
+          })
+        )
+      : [];
 
     if (!grouped.has(key)) {
       grouped.set(key, {
@@ -2291,6 +2323,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       createdAt: row.created_at,
       reactionsCount: reactions.reactionsCount,
       commentsCount: row.comments_count,
+      viewsCount: isOwner ? row.views_count || 0 : 0,
+      viewerAvatars,
+      hasViewed: isOwner ? true : row.has_viewed === 1,
       myReaction: reactions.myReaction,
       reactionBreakdown: reactions.reactionBreakdown,
     });
@@ -2732,6 +2767,250 @@ router.delete('/chronicles/:id/comments/:commentId', requireAuth, (req: AuthedRe
     cnt: number;
   };
   res.json({ ok: true, commentsCount: countRow.cnt });
+});
+
+// GET /api/chronicles/hidden-users — list users hidden from viewing my Chronicles
+router.get('/chronicles/hidden-users', requireAuth, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const rows = db.prepare(`
+    SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, chu.created_at
+    FROM chronicle_hidden_users chu
+    JOIN users u ON u.id = chu.hidden_user_id
+    WHERE chu.owner_id = ? AND u.is_banned = 0
+    ORDER BY chu.created_at DESC
+  `).all(req.user!.id) as Array<{
+    id: number; username: string; display_name: string; avatar_url: string; has_badge: number; created_at: number;
+  }>;
+
+  res.json({
+    users: rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      avatarUrl: r.avatar_url || '',
+      hasBadge: r.has_badge === 1,
+      hiddenAt: r.created_at,
+    })),
+  });
+});
+
+// POST /api/chronicles/hidden-users/:targetId — hide future Chronicles from a user
+router.post('/chronicles/hidden-users/:targetId', requireAuth, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.targetId);
+  if (!Number.isInteger(targetId) || targetId <= 0 || targetId === req.user!.id) {
+    res.status(400).json({ error: 'Invalid user.' });
+    return;
+  }
+  const db = getDb();
+  const target = db.prepare('SELECT id FROM users WHERE id = ?').get(targetId);
+  if (!target) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  db.prepare(`
+    INSERT OR IGNORE INTO chronicle_hidden_users (owner_id, hidden_user_id, created_at)
+    VALUES (?, ?, ?)
+  `).run(req.user!.id, targetId, Date.now());
+  res.json({ ok: true, hidden: true });
+});
+
+// DELETE /api/chronicles/hidden-users/:targetId — unhide Chronicles for a user
+router.delete('/chronicles/hidden-users/:targetId', requireAuth, (req: AuthedRequest, res) => {
+  const targetId = Number(req.params.targetId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    res.status(400).json({ error: 'Invalid user.' });
+    return;
+  }
+  const db = getDb();
+  db.prepare('DELETE FROM chronicle_hidden_users WHERE owner_id = ? AND hidden_user_id = ?').run(
+    req.user!.id,
+    targetId
+  );
+  res.json({ ok: true, hidden: false });
+});
+
+// POST /api/chronicles/:id/view — record that viewer saw this Chronicle
+router.post('/chronicles/:id/view', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+  const db = getDb();
+  const row = db.prepare('SELECT id, user_id FROM chronicles WHERE id = ?').get(chronicleId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Chronicle not found.' });
+    return;
+  }
+  if (row.user_id !== req.user!.id) {
+    db.prepare(`
+      INSERT INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
+      VALUES (?, ?, ?)
+      ON CONFLICT(chronicle_id, viewer_id) DO UPDATE SET viewed_at = excluded.viewed_at
+    `).run(chronicleId, req.user!.id, Date.now());
+  }
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM chronicle_views WHERE chronicle_id = ?').get(chronicleId) as {
+    cnt: number;
+  };
+  res.json({ ok: true, viewsCount: countRow.cnt });
+});
+
+// GET /api/chronicles/:id/viewers — owner-only "Who viewed your Chronicle" list
+router.get('/chronicles/:id/viewers', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+  const db = getDb();
+  const now = Date.now();
+  const chron = db.prepare('SELECT id, user_id FROM chronicles WHERE id = ?').get(chronicleId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!chron) {
+    res.status(404).json({ error: 'Chronicle not found.' });
+    return;
+  }
+  if (chron.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'Only the Chronicle owner can view the viewers list.' });
+    return;
+  }
+
+  const rows = db.prepare(`
+    SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge,
+           cv.viewed_at,
+           cr.emoji AS reaction_emoji,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM chronicles c2
+             WHERE c2.user_id = u.id AND c2.expires_at > ?
+           ) THEN 1 ELSE 0 END AS has_active_chronicle,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM chronicle_hidden_users chu
+             WHERE chu.owner_id = ? AND chu.hidden_user_id = u.id
+           ) THEN 1 ELSE 0 END AS is_hidden
+    FROM chronicle_views cv
+    JOIN users u ON u.id = cv.viewer_id
+    LEFT JOIN chronicle_reactions cr ON cr.chronicle_id = cv.chronicle_id AND cr.user_id = cv.viewer_id
+    WHERE cv.chronicle_id = ? AND u.is_banned = 0
+    ORDER BY (CASE WHEN cr.emoji IS NOT NULL THEN 0 ELSE 1 END) ASC, cv.viewed_at DESC
+    LIMIT 200
+  `).all(now, req.user!.id, chronicleId) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    viewed_at: number;
+    reaction_emoji: string | null;
+    has_active_chronicle: number;
+    is_hidden: number;
+  }>;
+
+  res.json({
+    viewsCount: rows.length,
+    viewers: rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      avatarUrl: r.avatar_url || '',
+      hasBadge: r.has_badge === 1,
+      viewedAt: r.viewed_at,
+      reactionEmoji: r.reaction_emoji || null,
+      hasActiveChronicle: r.has_active_chronicle === 1,
+      isHidden: r.is_hidden === 1,
+    })),
+  });
+});
+
+// POST /api/chronicles/:id/mention — owner mentions friend(s) in an active Chronicle
+router.post('/chronicles/:id/mention', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+  const parsed = z.object({
+    userIds: z.array(z.number().int().positive()).min(1).max(15),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Select at least one person to mention.' });
+    return;
+  }
+
+  const db = getDb();
+  const chron = db.prepare('SELECT id, user_id, caption FROM chronicles WHERE id = ?').get(chronicleId) as
+    | { id: number; user_id: number; caption: string }
+    | undefined;
+  if (!chron) {
+    res.status(404).json({ error: 'Chronicle not found.' });
+    return;
+  }
+  if (chron.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'Only the owner can mention friends in this Chronicle.' });
+    return;
+  }
+
+  const now = Date.now();
+  const uniqueIds = Array.from(new Set(parsed.data.userIds)).filter((id) => id !== req.user!.id);
+  let mentioned = 0;
+
+  for (const targetId of uniqueIds) {
+    const target = db.prepare('SELECT id FROM users WHERE id = ? AND is_banned = 0').get(targetId);
+    if (!target) continue;
+    mentioned += 1;
+    createAndPushNotification({
+      recipientId: targetId,
+      actorId: req.user!.id,
+      type: 'nantag',
+      title: `@${req.user!.username}`,
+      body: 'mentioned you in their Chronicle',
+      targetUrl: `/profile/${encodeURIComponent(req.user!.username)}`,
+      postId: null,
+    });
+    db.prepare(`
+      INSERT INTO messages (sender_id, receiver_id, body, created_at)
+      VALUES (?, ?, ?, ?)
+    `).run(
+      req.user!.id,
+      targetId,
+      `Mentioned you in a Chronicle! Tap my profile ring to view it.`,
+      now
+    );
+  }
+
+  res.json({ ok: true, mentioned });
+});
+
+// POST /api/chronicles/:id/quick-note — owner edits the bottom caption ("Say something...")
+router.post('/chronicles/:id/quick-note', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+  const parsed = z.object({
+    caption: z.string().trim().max(240),
+  }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Caption must be 240 characters or less.' });
+    return;
+  }
+  const db = getDb();
+  const chron = db.prepare('SELECT id, user_id FROM chronicles WHERE id = ?').get(chronicleId) as
+    | { id: number; user_id: number }
+    | undefined;
+  if (!chron) {
+    res.status(404).json({ error: 'Chronicle not found.' });
+    return;
+  }
+  if (chron.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'Only the owner can edit this Chronicle caption.' });
+    return;
+  }
+  db.prepare('UPDATE chronicles SET caption = ? WHERE id = ?').run(parsed.data.caption, chronicleId);
+  res.json({ ok: true, caption: parsed.data.caption });
 });
 
 export default router;

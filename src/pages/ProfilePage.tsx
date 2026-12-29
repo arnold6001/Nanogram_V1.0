@@ -1631,6 +1631,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
           onClose={() => setActiveHighlightIdx(null)}
           onNavigateProfile={(uname) => onNavigate(`/profile/${encodeURIComponent(uname)}`)}
           onNavigateTag={(tag) => onNavigate(`/search/tag/${encodeURIComponent(tag)}`)}
+          isHighlightViewer
         />
       )}
 

@@ -1,19 +1,31 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type TouchEvent } from 'react';
 import {
+  AtSign,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  Gem,
   MapPin,
   MessageCircle,
+  MoreVertical,
   Music,
   Pause,
   Play,
+  Plus,
+  Search,
   Send,
+  Share2,
   Star,
   Trash2,
+  Users,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { toPlayableAudioUrl } from '../lib/audio';
 import { formatRelativeTime } from '../lib/format';
@@ -23,8 +35,10 @@ import type {
   ChronicleItem,
   ChroniclePoll,
   ChronicleTextOverlay,
+  UserSummary,
 } from '../types';
 import { Avatar } from './Avatar';
+import { ChronicleActivitySheet } from './ChronicleActivitySheet';
 import { MediaFrame } from './MediaFrame';
 import { RichText } from './RichText';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -36,6 +50,10 @@ interface ChronicleViewerProps {
   onNavigateProfile: (username: string) => void;
   onNavigateTag?: (tag: string) => void;
   onUpdateItem?: (userId: number, itemId: number, patch: Partial<ChronicleItem>) => void;
+  onDeleteItem?: (userId: number, itemId: number) => void;
+  onAddChronicle?: () => void;
+  onOpenMessages?: (username: string) => void;
+  isHighlightViewer?: boolean;
 }
 
 const SLIDE_DURATION_MS = 6000;
@@ -63,7 +81,12 @@ export function ChronicleViewer({
   onNavigateProfile,
   onNavigateTag,
   onUpdateItem,
+  onDeleteItem,
+  onAddChronicle,
+  onOpenMessages,
+  isHighlightViewer = false,
 }: ChronicleViewerProps) {
+  const { user: authUser } = useAuth();
   const [groupIndex, setGroupIndex] = useState(initialGroupIndex);
   const [itemIndex, setItemIndex] = useState(0);
   const [progress, setProgress] = useState(0);
@@ -71,6 +94,25 @@ export function ChronicleViewer({
   const [inputFocused, setInputFocused] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+
+  // Owner dock sheets (Activity / Share on / Send / Mention / More)
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [sendOpen, setSendOpen] = useState(false);
+  const [mentionOpen, setMentionOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [ownerHighlightTitle, setOwnerHighlightTitle] = useState('');
+  const [ownerHighlightOpen, setOwnerHighlightOpen] = useState(false);
+  const [ownerNoteText, setOwnerNoteText] = useState('');
+  const [ownerNoteSaving, setOwnerNoteSaving] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  // Friend search state shared by Send & Mention sheets
+  const [peopleQuery, setPeopleQuery] = useState('');
+  const [peopleResults, setPeopleResults] = useState<UserSummary[]>([]);
+  const [sentToIds, setSentToIds] = useState<number[]>([]);
+  const [mentionedIds, setMentionedIds] = useState<number[]>([]);
+  const [sheetBusyId, setSheetBusyId] = useState<number | null>(null);
 
   const [comments, setComments] = useState<ChronicleCommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -86,10 +128,21 @@ export function ChronicleViewer({
   const lastTickRef = useRef(Date.now());
   const commentsScrollRef = useRef<HTMLDivElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const recordedViewsRef = useRef<Set<number>>(new Set());
+  const touchStartYRef = useRef<number | null>(null);
+  const lastTapRef = useRef<number>(0);
 
   const currentGroup = groups[groupIndex];
   const currentItem = currentGroup?.items[itemIndex];
-  const isPaused = manualPaused || inputFocused || commentsOpen;
+  const isOwner = Boolean(
+    authUser &&
+      !isHighlightViewer &&
+      !currentGroup?.sharedThread &&
+      currentGroup?.user.id === authUser.id
+  );
+  const anySheetOpen =
+    commentsOpen || activityOpen || shareOpen || sendOpen || mentionOpen || moreOpen;
+  const isPaused = manualPaused || inputFocused || anySheetOpen;
 
   const handleNavigatePath = useCallback(
     (path: string) => {
@@ -140,7 +193,37 @@ export function ChronicleViewer({
     setComments([]);
     setCommentText('');
     setFeedbackError('');
-  }, [groupIndex, itemIndex]);
+    setOwnerNoteText(currentItem?.caption || '');
+    setSentToIds([]);
+    setMentionedIds([]);
+  }, [groupIndex, itemIndex, currentItem?.caption]);
+
+  // Record view automatically for non-owner active Chronicles
+  useEffect(() => {
+    if (!currentItem || !currentGroup || isOwner || isHighlightViewer) return;
+    if (recordedViewsRef.current.has(currentItem.id)) return;
+    recordedViewsRef.current.add(currentItem.id);
+    apiRequest<{ ok: boolean; viewsCount: number }>(`/api/chronicles/${currentItem.id}/view`, {
+      method: 'POST',
+    })
+      .then(() => {
+        onUpdateItem?.(currentGroup.user.id, currentItem.id, { hasViewed: true });
+      })
+      .catch(() => {});
+  }, [currentItem?.id, currentGroup?.user.id, isOwner, isHighlightViewer, onUpdateItem]);
+
+  // Load people list when Send or Mention sheet is open
+  useEffect(() => {
+    if (!sendOpen && !mentionOpen) return;
+    const timer = window.setTimeout(() => {
+      apiRequest<{ users: UserSummary[] }>(
+        `/api/users/search?q=${encodeURIComponent(peopleQuery.trim())}`
+      )
+        .then((res) => setPeopleResults((res.users || []).filter((u) => !u.isSelf)))
+        .catch(() => {});
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [sendOpen, mentionOpen, peopleQuery]);
 
   // Play background audio directly from SQLite audioUrl via Range proxy when needed
   useEffect(() => {
@@ -211,20 +294,22 @@ export function ChronicleViewer({
       const typing =
         target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
       if (e.key === 'Escape') {
-        if (commentsOpen) {
-          setCommentsOpen(false);
-        } else {
-          onClose();
-        }
+        if (moreOpen) setMoreOpen(false);
+        else if (mentionOpen) setMentionOpen(false);
+        else if (sendOpen) setSendOpen(false);
+        else if (shareOpen) setShareOpen(false);
+        else if (activityOpen) setActivityOpen(false);
+        else if (commentsOpen) setCommentsOpen(false);
+        else onClose();
         return;
       }
-      if (typing || commentsOpen) return;
+      if (typing || anySheetOpen) return;
       if (e.key === 'ArrowRight') goNext();
       if (e.key === 'ArrowLeft') goPrev();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [commentsOpen, goNext, goPrev, onClose]);
+  }, [commentsOpen, activityOpen, shareOpen, sendOpen, mentionOpen, moreOpen, anySheetOpen, goNext, goPrev, onClose]);
 
   const loadComments = useCallback(async (chronicleId: number) => {
     setCommentsLoading(true);
@@ -343,7 +428,165 @@ export function ChronicleViewer({
     }
   };
 
+  const handleSaveOwnerNote = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!currentGroup || !currentItem || ownerNoteSaving) return;
+    setOwnerNoteSaving(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; caption: string }>(
+        `/api/chronicles/${currentItem.id}/quick-note`,
+        {
+          method: 'POST',
+          body: { caption: ownerNoteText.trim() },
+        }
+      );
+      onUpdateItem?.(currentGroup.user.id, currentItem.id, { caption: res.caption });
+      setQuickSentNotice(res.caption ? 'Caption updated' : 'Caption cleared');
+      window.setTimeout(() => setQuickSentNotice(''), 2000);
+    } catch (err) {
+      setFeedbackError((err as Error).message);
+    } finally {
+      setOwnerNoteSaving(false);
+    }
+  };
+
+  const handleSendChronicleDm = async (target: UserSummary) => {
+    if (!currentItem || sheetBusyId || sentToIds.includes(target.id)) return;
+    setSheetBusyId(target.id);
+    try {
+      await apiRequest('/api/messages', {
+        method: 'POST',
+        body: {
+          receiverId: target.id,
+          body: currentItem.caption
+            ? `Shared a Chronicle: "${currentItem.caption.slice(0, 140)}"`
+            : `Shared a Chronicle with you — tap @${currentGroup.user.username}'s ring to view!`,
+        },
+      });
+      setSentToIds((prev) => [...prev, target.id]);
+    } catch {
+      setFeedbackError('Could not send Chronicle.');
+    } finally {
+      setSheetBusyId(null);
+    }
+  };
+
+  const handleMentionUser = async (target: UserSummary) => {
+    if (!currentItem || sheetBusyId || mentionedIds.includes(target.id)) return;
+    setSheetBusyId(target.id);
+    try {
+      await apiRequest(`/api/chronicles/${currentItem.id}/mention`, {
+        method: 'POST',
+        body: { userIds: [target.id] },
+      });
+      setMentionedIds((prev) => [...prev, target.id]);
+    } catch (err) {
+      setFeedbackError((err as Error).message);
+    } finally {
+      setSheetBusyId(null);
+    }
+  };
+
+  const handleDeleteChronicleItem = async (itemId: number) => {
+    if (!currentGroup) return;
+    try {
+      await apiRequest(`/api/chronicles/${itemId}`, { method: 'DELETE' });
+      const remaining = currentGroup.items.filter((i) => i.id !== itemId);
+      onDeleteItem?.(currentGroup.user.id, itemId);
+      setMoreOpen(false);
+      if (remaining.length === 0) {
+        setActivityOpen(false);
+        onClose();
+      } else {
+        setItemIndex((idx) => Math.max(0, Math.min(idx, remaining.length - 1)));
+      }
+    } catch (err) {
+      setFeedbackError((err as Error).message);
+    }
+  };
+
+  const handleCopyChronicleLink = async () => {
+    const url = `${window.location.origin}/profile/${encodeURIComponent(currentGroup.user.username)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleDownloadMedia = () => {
+    if (!currentItem) return;
+    const link = document.createElement('a');
+    link.href = currentItem.mediaUrl;
+    link.download = `nanogram-chronicle-${currentItem.id}.${currentItem.mediaKind === 'video' ? 'mp4' : 'jpg'}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setMoreOpen(false);
+    setQuickSentNotice('Download started');
+    window.setTimeout(() => setQuickSentNotice(''), 2000);
+  };
+
+  const handleOwnerAddHighlight = async () => {
+    if (!currentItem) return;
+    const title = ownerHighlightTitle.trim() || 'Favorites';
+    try {
+      await apiRequest('/api/highlights', {
+        method: 'POST',
+        body: { title, chronicleIds: [currentItem.id] },
+      });
+      setOwnerHighlightTitle('');
+      setOwnerHighlightOpen(false);
+      setMoreOpen(false);
+      setQuickSentNotice(`Added to "${title}" highlight!`);
+      window.setTimeout(() => setQuickSentNotice(''), 2200);
+    } catch (err) {
+      setFeedbackError((err as Error).message);
+    }
+  };
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  };
+
+  const handleTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
+    if (touchStartYRef.current === null) return;
+    const endY = e.changedTouches[0]?.clientY ?? touchStartYRef.current;
+    const deltaY = touchStartYRef.current - endY;
+    touchStartYRef.current = null;
+    if (deltaY > 70) {
+      if (isOwner) {
+        setActivityOpen(true);
+      } else {
+        setCommentsOpen(true);
+      }
+    }
+  };
+
+  const handleMediaTap = () => {
+    const now = Date.now();
+    if (!isOwner && now - lastTapRef.current < 260) {
+      lastTapRef.current = 0;
+      void handleReact('❤️');
+      return;
+    }
+    lastTapRef.current = now;
+    goNext();
+  };
+
   if (!currentGroup || !currentItem) return null;
+
+  const sharePageUrl =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/profile/${encodeURIComponent(currentGroup.user.username)}`
+      : '';
+  const shareText = currentItem.caption
+    ? `Check out my Chronicle on Nanogram: "${currentItem.caption}"`
+    : `Check out @${currentGroup.user.username}'s Chronicle on Nanogram!`;
+  const ownerViewerAvatars = currentItem.viewerAvatars ?? [];
+  const ownerViewsCount = currentItem.viewsCount ?? 0;
 
   const breakdown = currentItem.reactionBreakdown ?? [];
   const commentsCount = currentItem.commentsCount ?? 0;
@@ -398,25 +641,57 @@ export function ChronicleViewer({
           </div>
 
           <div className="flex items-center justify-between gap-2 pr-12 sm:pr-0">
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onNavigateProfile(currentGroup.user.username);
-              }}
-              className="flex items-center gap-2.5 text-left min-w-0"
-            >
-              <Avatar src={currentGroup.user.avatarUrl} name={currentGroup.user.displayName} size="sm" />
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-sm font-semibold text-white truncate">
-                  <span className="truncate">{currentGroup.user.displayName}</span>
-                  {currentGroup.user.hasBadge && <VerifiedBadge size="xs" />}
-                </div>
-                <div className="text-xs text-white/75 font-mono-num truncate">
-                  @{currentGroup.user.username} · {formatRelativeTime(currentItem.createdAt)}
-                </div>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onNavigateProfile(currentGroup.user.username);
+                  }}
+                  aria-label={`Open ${currentGroup.user.displayName}'s profile`}
+                >
+                  <Avatar src={currentGroup.user.avatarUrl} name={currentGroup.user.displayName} size="sm" />
+                </button>
+                {isOwner && onAddChronicle && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClose();
+                      onAddChronicle();
+                    }}
+                    aria-label="Add another Chronicle"
+                    className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-white text-zinc-950 border border-black/50 flex items-center justify-center shadow"
+                  >
+                    <Plus className="w-2.5 h-2.5" strokeWidth={3} />
+                  </button>
+                )}
               </div>
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onNavigateProfile(currentGroup.user.username);
+                }}
+                className="min-w-0 text-left"
+              >
+                <div className="flex items-center gap-1.5 text-sm font-semibold text-white truncate">
+                  <span className="truncate">{isOwner ? currentGroup.user.username : currentGroup.user.displayName}</span>
+                  {currentGroup.user.hasBadge && <VerifiedBadge size="xs" />}
+                  {isOwner && (
+                    <span className="text-xs font-normal text-white/70 font-mono-num shrink-0">
+                      {formatRelativeTime(currentItem.createdAt)}
+                    </span>
+                  )}
+                </div>
+                {!isOwner && (
+                  <div className="text-xs text-white/75 font-mono-num truncate">
+                    @{currentGroup.user.username} · {formatRelativeTime(currentItem.createdAt)}
+                  </div>
+                )}
+              </button>
+            </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               {currentItem.audience === 'close_friends' && (
@@ -469,7 +744,12 @@ export function ChronicleViewer({
         </div>
 
         {/* Media Surface + Overlays */}
-        <div className="flex-1 w-full h-full relative overflow-hidden" onClick={goNext}>
+        <div
+          className="flex-1 w-full h-full relative overflow-hidden"
+          onClick={handleMediaTap}
+          onTouchStart={handleTouchStart}
+          onTouchEnd={handleTouchEnd}
+        >
           <div
             className="w-full h-full flex items-center justify-center"
             style={
@@ -707,106 +987,249 @@ export function ChronicleViewer({
           )}
         </div>
 
-        {/* Bottom Caption + Reactions + Quick Comment Bar */}
-        <div
-          className="absolute bottom-0 left-0 right-0 z-20 px-4 pt-12 pb-4 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-2.5"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {currentItem.caption && (
-            <p className="text-sm text-white leading-snug drop-shadow">
-              <RichText text={currentItem.caption} onNavigate={handleNavigatePath} lightOnDark />
-            </p>
-          )}
-
-          {/* Reaction summary strip */}
-          {breakdown.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {breakdown.slice(0, 5).map((item) => (
-                <button
-                  key={item.emoji}
-                  type="button"
-                  onClick={() => handleReact(item.emoji)}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-mono-num text-white border transition-colors"
-                  style={{
-                    backgroundColor:
-                      currentItem.myReaction === item.emoji
-                        ? 'rgba(0, 149, 246, 0.35)'
-                        : 'rgba(255, 255, 255, 0.14)',
-                    borderColor:
-                      currentItem.myReaction === item.emoji
-                        ? 'rgba(120, 200, 255, 0.7)'
-                        : 'rgba(255, 255, 255, 0.2)',
-                  }}
-                >
-                  <span>{item.emoji}</span>
-                  <span>{item.count}</span>
-                </button>
-              ))}
+        {/* Bottom Controls: Owner Dock (matching Instagram-style screenshot) vs Viewer Dock */}
+        {isOwner ? (
+          <div
+            className="absolute bottom-0 left-0 right-0 z-20 flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Subtle inline "Say something..." caption input above dock */}
+            <div className="px-4 pb-2.5 pt-10 bg-gradient-to-t from-black/90 via-black/40 to-transparent space-y-1.5">
+              {feedbackError && (
+                <div className="text-[11px] text-rose-300 px-1">{feedbackError}</div>
+              )}
+              {quickSentNotice && (
+                <div className="text-[11px] text-emerald-300 px-1">{quickSentNotice}</div>
+              )}
+              <form onSubmit={handleSaveOwnerNote} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={ownerNoteText}
+                  onChange={(e) => setOwnerNoteText(e.target.value)}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  maxLength={240}
+                  placeholder="Say something..."
+                  className="flex-1 bg-transparent text-sm font-medium text-white placeholder:text-white/70 outline-none drop-shadow"
+                />
+                {ownerNoteText.trim() !== (currentItem.caption || '').trim() && (
+                  <button
+                    type="submit"
+                    disabled={ownerNoteSaving}
+                    className="px-2.5 py-1 rounded-full bg-white text-zinc-950 text-[11px] font-bold shrink-0"
+                  >
+                    {ownerNoteSaving ? '...' : 'Save'}
+                  </button>
+                )}
+              </form>
             </div>
-          )}
 
-          {/* Quick emoji reaction picker */}
-          <div className="flex items-center justify-between gap-1 rounded-full bg-white/10 backdrop-blur-md border border-white/15 px-2 py-1">
-            {REACTION_EMOJIS.map((emoji) => {
-              const active = currentItem.myReaction === emoji;
-              return (
-                <button
-                  key={emoji}
-                  type="button"
-                  disabled={reactBusy}
-                  onClick={() => handleReact(emoji)}
-                  aria-label={`React with ${emoji}`}
-                  className={`flex-1 h-9 rounded-full text-xl flex items-center justify-center transition-transform active:scale-125 hover:scale-110 ${
-                    active ? 'bg-white/25 ring-1 ring-white/60 scale-105' : 'hover:bg-white/10'
-                  }`}
-                >
-                  {emoji}
-                </button>
-              );
-            })}
-          </div>
-
-          {feedbackError && !commentsOpen && (
-            <div className="text-[11px] text-red-300 px-1">{feedbackError}</div>
-          )}
-          {quickSentNotice && !commentsOpen && (
-            <div className="text-[11px] text-emerald-300 px-1">{quickSentNotice}</div>
-          )}
-
-          {/* Quick Comment Input + Comments Sheet Trigger */}
-          <div className="flex items-center gap-2">
-            <form onSubmit={handleSendComment} className="flex-1 flex items-center gap-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/25 pl-4 pr-1.5 py-1">
-              <input
-                type="text"
-                value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
-                onFocus={() => setInputFocused(true)}
-                onBlur={() => setInputFocused(false)}
-                maxLength={400}
-                placeholder={`Comment on @${currentGroup.user.username}'s Chronicle...`}
-                className="flex-1 bg-transparent text-sm text-white placeholder:text-white/60 outline-none min-h-[36px]"
-              />
+            {/* Sleek Black 5-Action Owner Dock */}
+            <div className="bg-black border-t border-white/10 px-2 pt-2.5 pb-3 grid grid-cols-5 gap-1">
+              {/* Activity (overlapping viewer avatars!) */}
               <button
-                type="submit"
-                disabled={commentBusy || !commentText.trim()}
-                aria-label="Send Chronicle comment"
-                className="w-9 h-9 rounded-full bg-[#0095f6] text-white flex items-center justify-center hover:bg-[#1aa1ff] disabled:opacity-35 shrink-0"
+                type="button"
+                onClick={() => setActivityOpen(true)}
+                className="flex flex-col items-center justify-center gap-1 py-1 text-white/90 hover:text-white"
               >
-                <Send className="w-4 h-4" />
+                <div className="h-7 flex items-center justify-center">
+                  {ownerViewerAvatars.length > 0 ? (
+                    <div className="flex items-center -space-x-2">
+                      {ownerViewerAvatars.slice(0, 3).map((v) => (
+                        <div
+                          key={v.id}
+                          className="w-6 h-6 rounded-full ring-2 ring-black overflow-hidden bg-zinc-800"
+                        >
+                          {v.avatarUrl ? (
+                            <img src={v.avatarUrl} alt={v.displayName} className="w-full h-full object-cover" />
+                          ) : (
+                            <div className="w-full h-full flex items-center justify-center text-[9px] font-bold text-white/80">
+                              {v.displayName.slice(0, 1).toUpperCase()}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <Users className="w-6 h-6" />
+                  )}
+                </div>
+                <span className="text-[10.5px] font-medium leading-none">
+                  {ownerViewsCount > 0 ? `Activity (${ownerViewsCount})` : 'Activity'}
+                </span>
               </button>
-            </form>
 
-            <button
-              type="button"
-              onClick={() => setCommentsOpen(true)}
-              aria-label="Open Chronicle comments"
-              className="relative h-11 px-3 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-white flex items-center gap-1.5 hover:bg-white/20 shrink-0"
-            >
-              <MessageCircle className="w-5 h-5" />
-              <span className="text-xs font-mono-num font-semibold">{commentsCount}</span>
-            </button>
+              {/* Share on... */}
+              <button
+                type="button"
+                onClick={() => setShareOpen(true)}
+                className="flex flex-col items-center justify-center gap-1 py-1 text-white/90 hover:text-white"
+              >
+                <div className="h-7 flex items-center justify-center">
+                  <Share2 className="w-5 h-5" />
+                </div>
+                <span className="text-[10.5px] font-medium leading-none">Share on...</span>
+              </button>
+
+              {/* Send via DM */}
+              <button
+                type="button"
+                onClick={() => {
+                  setPeopleQuery('');
+                  setSendOpen(true);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-1 text-white/90 hover:text-white"
+              >
+                <div className="h-7 flex items-center justify-center">
+                  <Send className="w-5 h-5" />
+                </div>
+                <span className="text-[10.5px] font-medium leading-none">Send</span>
+              </button>
+
+              {/* Mention */}
+              <button
+                type="button"
+                onClick={() => {
+                  setPeopleQuery('');
+                  setMentionOpen(true);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-1 text-white/90 hover:text-white"
+              >
+                <div className="h-7 flex items-center justify-center">
+                  <AtSign className="w-5 h-5" />
+                </div>
+                <span className="text-[10.5px] font-medium leading-none">Mention</span>
+              </button>
+
+              {/* More */}
+              <button
+                type="button"
+                onClick={() => {
+                  setOwnerHighlightOpen(false);
+                  setMoreOpen(true);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-1 text-white/90 hover:text-white"
+              >
+                <div className="h-7 flex items-center justify-center">
+                  <MoreVertical className="w-5 h-5" />
+                </div>
+                <span className="text-[10.5px] font-medium leading-none">More</span>
+              </button>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div
+            className="absolute bottom-0 left-0 right-0 z-20 px-4 pt-12 pb-4 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-2.5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {currentItem.caption && (
+              <p className="text-sm text-white leading-snug drop-shadow">
+                <RichText text={currentItem.caption} onNavigate={handleNavigatePath} lightOnDark />
+              </p>
+            )}
+
+            {/* Reaction summary strip */}
+            {breakdown.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {breakdown.slice(0, 5).map((item) => (
+                  <button
+                    key={item.emoji}
+                    type="button"
+                    onClick={() => handleReact(item.emoji)}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-mono-num text-white border transition-colors"
+                    style={{
+                      backgroundColor:
+                        currentItem.myReaction === item.emoji
+                          ? 'rgba(0, 149, 246, 0.35)'
+                          : 'rgba(255, 255, 255, 0.14)',
+                      borderColor:
+                        currentItem.myReaction === item.emoji
+                          ? 'rgba(120, 200, 255, 0.7)'
+                          : 'rgba(255, 255, 255, 0.2)',
+                    }}
+                  >
+                    <span>{item.emoji}</span>
+                    <span>{item.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Quick emoji reaction picker */}
+            <div className="flex items-center justify-between gap-1 rounded-full bg-white/10 backdrop-blur-md border border-white/15 px-2 py-1">
+              {REACTION_EMOJIS.map((emoji) => {
+                const active = currentItem.myReaction === emoji;
+                return (
+                  <button
+                    key={emoji}
+                    type="button"
+                    disabled={reactBusy}
+                    onClick={() => handleReact(emoji)}
+                    aria-label={`React with ${emoji}`}
+                    className={`flex-1 h-9 rounded-full text-xl flex items-center justify-center transition-transform active:scale-125 hover:scale-110 ${
+                      active ? 'bg-white/25 ring-1 ring-white/60 scale-105' : 'hover:bg-white/10'
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                );
+              })}
+            </div>
+
+            {feedbackError && !commentsOpen && (
+              <div className="text-[11px] text-red-300 px-1">{feedbackError}</div>
+            )}
+            {quickSentNotice && !commentsOpen && (
+              <div className="text-[11px] text-emerald-300 px-1">{quickSentNotice}</div>
+            )}
+
+            {/* Quick Comment Input + Comments + Send */}
+            <div className="flex items-center gap-2">
+              <form onSubmit={handleSendComment} className="flex-1 flex items-center gap-1.5 rounded-full bg-white/12 backdrop-blur-md border border-white/25 pl-4 pr-1.5 py-1">
+                <input
+                  type="text"
+                  value={commentText}
+                  onChange={(e) => setCommentText(e.target.value)}
+                  onFocus={() => setInputFocused(true)}
+                  onBlur={() => setInputFocused(false)}
+                  maxLength={400}
+                  placeholder={`Reply to @${currentGroup.user.username}...`}
+                  className="flex-1 bg-transparent text-sm text-white placeholder:text-white/60 outline-none min-h-[36px]"
+                />
+                <button
+                  type="submit"
+                  disabled={commentBusy || !commentText.trim()}
+                  aria-label="Send Chronicle comment"
+                  className="w-9 h-9 rounded-full bg-[#0095f6] text-white flex items-center justify-center hover:bg-[#1aa1ff] disabled:opacity-35 shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+
+              <button
+                type="button"
+                onClick={() => setCommentsOpen(true)}
+                aria-label="Open Chronicle comments"
+                className="relative h-11 px-3 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-white flex items-center gap-1.5 hover:bg-white/20 shrink-0"
+              >
+                <MessageCircle className="w-5 h-5" />
+                <span className="text-xs font-mono-num font-semibold">{commentsCount}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPeopleQuery('');
+                  setSendOpen(true);
+                }}
+                aria-label="Send Chronicle to a friend"
+                className="w-11 h-11 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-white flex items-center justify-center hover:bg-white/20 shrink-0"
+              >
+                <Share2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Slide-up Comments Drawer */}
         {commentsOpen && (
@@ -932,7 +1355,274 @@ export function ChronicleViewer({
             </div>
           </div>
         )}
+        {/* Share on... Sheet */}
+        {shareOpen && (
+          <div
+            className="absolute inset-0 z-40 bg-black/65 backdrop-blur-xs flex flex-col justify-end"
+            onClick={() => setShareOpen(false)}
+          >
+            <div
+              className="bg-zinc-900 border-t border-white/15 rounded-t-3xl p-5 space-y-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
+              <h3 className="text-center text-sm font-bold">Share on...</h3>
+              <div className="grid grid-cols-3 gap-2.5 pt-1">
+                <a
+                  href={`https://wa.me/?text=${encodeURIComponent(`${shareText} ${sharePageUrl}`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center gap-1.5 p-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/25 text-xs font-semibold"
+                >
+                  <ExternalLink className="w-5 h-5 text-emerald-300" />
+                  <span>WhatsApp</span>
+                </a>
+                <a
+                  href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(sharePageUrl)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center gap-1.5 p-3 rounded-2xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-400/25 text-xs font-semibold"
+                >
+                  <ExternalLink className="w-5 h-5 text-blue-300" />
+                  <span>Facebook</span>
+                </a>
+                <a
+                  href={`https://t.me/share/url?url=${encodeURIComponent(sharePageUrl)}&text=${encodeURIComponent(shareText)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center gap-1.5 p-3 rounded-2xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/25 text-xs font-semibold"
+                >
+                  <Send className="w-5 h-5 text-sky-300" />
+                  <span>Telegram</span>
+                </a>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyChronicleLink()}
+                className="w-full h-11 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold flex items-center justify-center gap-2"
+              >
+                {linkCopied ? <Check className="w-4 h-4 text-emerald-300" /> : <Copy className="w-4 h-4" />}
+                {linkCopied ? 'Link copied!' : 'Copy Chronicle link'}
+              </button>
+              {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator
+                      .share({ title: 'Nanogram Chronicle', text: shareText, url: sharePageUrl })
+                      .catch(() => {});
+                  }}
+                  className="w-full h-11 rounded-xl bg-[#4f6ef7] hover:bg-[#5f7cff] text-xs font-semibold"
+                >
+                  More share options
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Send / Mention Sheet */}
+        {(sendOpen || mentionOpen) && (
+          <div
+            className="absolute inset-0 z-40 bg-black/65 backdrop-blur-xs flex flex-col justify-end"
+            onClick={() => {
+              setSendOpen(false);
+              setMentionOpen(false);
+            }}
+          >
+            <div
+              className="bg-zinc-900 border-t border-white/15 rounded-t-3xl p-4 space-y-3 text-white max-h-[70%] flex flex-col"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 rounded-full bg-white/25 mx-auto shrink-0" />
+              <div className="flex items-center justify-between shrink-0">
+                <h3 className="text-sm font-bold">
+                  {mentionOpen ? 'Mention friends in Chronicle' : 'Send Chronicle to...'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSendOpen(false);
+                    setMentionOpen(false);
+                  }}
+                  className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="relative shrink-0">
+                <Search className="w-4 h-4 text-white/45 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={peopleQuery}
+                  onChange={(e) => setPeopleQuery(e.target.value)}
+                  placeholder="Search friends..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/10 text-sm outline-none placeholder:text-white/45"
+                />
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-2 min-h-[140px]">
+                {peopleResults.length === 0 ? (
+                  <p className="text-xs text-white/50 text-center py-6">No matching members.</p>
+                ) : (
+                  peopleResults.slice(0, 15).map((member) => {
+                    const done = mentionOpen
+                      ? mentionedIds.includes(member.id)
+                      : sentToIds.includes(member.id);
+                    return (
+                      <div key={member.id} className="flex items-center justify-between gap-3 py-1">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Avatar src={member.avatarUrl} name={member.displayName} size="sm" />
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold truncate">{member.displayName}</div>
+                            <div className="text-xs text-white/55 truncate">@{member.username}</div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={done || sheetBusyId === member.id}
+                          onClick={() =>
+                            mentionOpen
+                              ? void handleMentionUser(member)
+                              : void handleSendChronicleDm(member)
+                          }
+                          className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${
+                            done
+                              ? 'bg-white/10 text-white/70'
+                              : 'bg-[#4f6ef7] hover:bg-[#5f7cff] text-white'
+                          }`}
+                        >
+                          {done
+                            ? mentionOpen
+                              ? 'Mentioned'
+                              : 'Sent'
+                            : sheetBusyId === member.id
+                              ? '...'
+                              : mentionOpen
+                                ? 'Mention'
+                                : 'Send'}
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Owner More Menu */}
+        {moreOpen && (
+          <div
+            className="absolute inset-0 z-40 bg-black/65 backdrop-blur-xs flex flex-col justify-end"
+            onClick={() => setMoreOpen(false)}
+          >
+            <div
+              className="bg-zinc-900 border-t border-white/15 rounded-t-3xl p-4 space-y-2 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-1" />
+              <button
+                type="button"
+                onClick={() => {
+                  setMoreOpen(false);
+                  setActivityOpen(true);
+                }}
+                className="w-full px-3.5 py-3 rounded-2xl hover:bg-white/10 flex items-center gap-3 text-sm font-medium text-left"
+              >
+                <Users className="w-5 h-5 text-white/80" />
+                <span>Who viewed ({ownerViewsCount})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setOwnerHighlightOpen((v) => !v)}
+                className="w-full px-3.5 py-3 rounded-2xl hover:bg-white/10 flex items-center gap-3 text-sm font-medium text-left"
+              >
+                <Gem className="w-5 h-5 text-white/80" />
+                <span>Add to Highlight</span>
+              </button>
+              {ownerHighlightOpen && (
+                <div className="flex gap-2 px-2 pb-1">
+                  <input
+                    type="text"
+                    value={ownerHighlightTitle}
+                    onChange={(e) => setOwnerHighlightTitle(e.target.value)}
+                    maxLength={28}
+                    placeholder="Highlight title (e.g. Trips)"
+                    className="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-xs outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleOwnerAddHighlight()}
+                    className="px-3.5 py-2 rounded-xl bg-[#4f6ef7] text-xs font-semibold"
+                  >
+                    Save
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleDownloadMedia}
+                className="w-full px-3.5 py-3 rounded-2xl hover:bg-white/10 flex items-center gap-3 text-sm font-medium text-left"
+              >
+                <Download className="w-5 h-5 text-white/80" />
+                <span>Save media</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyChronicleLink()}
+                className="w-full px-3.5 py-3 rounded-2xl hover:bg-white/10 flex items-center gap-3 text-sm font-medium text-left"
+              >
+                <Copy className="w-5 h-5 text-white/80" />
+                <span>{linkCopied ? 'Link copied!' : 'Copy link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleDeleteChronicleItem(currentItem.id)}
+                className="w-full px-3.5 py-3 rounded-2xl hover:bg-rose-500/20 flex items-center gap-3 text-sm font-semibold text-rose-400 text-left"
+              >
+                <Trash2 className="w-5 h-5" />
+                <span>Delete Chronicle</span>
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Full-Screen Owner Activity / Viewers Sheet (matches Screenshot 2) */}
+      {isOwner && activityOpen && (
+        <ChronicleActivitySheet
+          items={currentGroup.items}
+          activeIndex={itemIndex}
+          onSelectIndex={(idx) => setItemIndex(idx)}
+          onClose={() => setActivityOpen(false)}
+          onDeleteChronicle={handleDeleteChronicleItem}
+          onNavigateProfile={(uname) => {
+            onClose();
+            onNavigateProfile(uname);
+          }}
+          onOpenMessages={
+            onOpenMessages
+              ? (uname) => {
+                  onClose();
+                  onOpenMessages(uname);
+                }
+              : undefined
+          }
+          onOpenViewerChronicle={(viewerId) => {
+            const targetIdx = groups.findIndex(
+              (g) => !g.sharedThread && g.user.id === viewerId
+            );
+            if (targetIdx >= 0) {
+              setActivityOpen(false);
+              setGroupIndex(targetIdx);
+              setItemIndex(0);
+            }
+          }}
+          onSyncViewCount={(id, count) => {
+            onUpdateItem?.(currentGroup.user.id, id, { viewsCount: count });
+          }}
+        />
+      )}
 
       <button
         type="button"
