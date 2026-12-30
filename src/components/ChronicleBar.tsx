@@ -38,6 +38,7 @@ export function ChronicleBar({ groups, onOpenGroup, onAddChronicle }: ChronicleB
                 name={user.displayName}
                 size="lg"
                 ring={ownIdx >= 0}
+                ringColor="green"
               />
             </button>
             <button
@@ -83,6 +84,7 @@ export function ChronicleBar({ groups, onOpenGroup, onAddChronicle }: ChronicleB
                   name={group.user.displayName}
                   size="lg"
                   ring={!allViewed}
+                  ringColor="green"
                   className={
                     allViewed
                       ? 'rounded-full ring-2 ring-[var(--ng-surface)]'

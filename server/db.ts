@@ -829,6 +829,56 @@ function initializeSchema(db: Database.Database): void {
       FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
       FOREIGN KEY (peer_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    CREATE TABLE IF NOT EXISTS live_streams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      host_id INTEGER NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      mode TEXT NOT NULL DEFAULT 'screen' CHECK(mode IN ('camera', 'screen')),
+      screen_scope TEXT NOT NULL DEFAULT 'entire_screen' CHECK(screen_scope IN ('entire_screen', 'single_app')),
+      audio_mode TEXT NOT NULL DEFAULT 'mic' CHECK(audio_mode IN ('none', 'device', 'mic', 'both')),
+      facecam_mode TEXT NOT NULL DEFAULT 'off' CHECK(facecam_mode IN ('off', 'front', 'back')),
+      show_touches INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'live' CHECK(status IN ('live', 'paused', 'ended')),
+      audience TEXT NOT NULL DEFAULT 'public' CHECK(audience IN ('public', 'friends', 'inner_circle')),
+      likes_count INTEGER NOT NULL DEFAULT 0,
+      started_at INTEGER NOT NULL,
+      ended_at INTEGER,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (host_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_live_streams_status ON live_streams(status, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS live_stream_viewers (
+      stream_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      last_seen_at INTEGER NOT NULL,
+      PRIMARY KEY (stream_id, user_id),
+      FOREIGN KEY (stream_id) REFERENCES live_streams(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS live_stream_comments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      stream_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      body TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (stream_id) REFERENCES live_streams(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_live_stream_comments_stream ON live_stream_comments(stream_id, created_at ASC);
+
+    CREATE TABLE IF NOT EXISTS dismissed_suggestions (
+      user_id INTEGER NOT NULL,
+      target_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, target_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (target_id) REFERENCES users(id) ON DELETE CASCADE
+    );
   `);
 
   const echoCols = db.prepare('PRAGMA table_info(echoes)').all() as Array<{ name: string }>;
@@ -1043,6 +1093,14 @@ function initializeSchema(db: Database.Database): void {
   if (!groupMemberCols.some((c) => c.name === 'nickname')) {
     db.exec("ALTER TABLE group_members ADD COLUMN nickname TEXT NOT NULL DEFAULT ''");
   }
+  if (!groupMemberCols.some((c) => c.name === 'added_by_id')) {
+    db.exec('ALTER TABLE group_members ADD COLUMN added_by_id INTEGER');
+  }
+
+  const groupChatCols = db.prepare('PRAGMA table_info(group_chats)').all() as Array<{ name: string }>;
+  if (!groupChatCols.some((c) => c.name === 'quick_reaction')) {
+    db.exec("ALTER TABLE group_chats ADD COLUMN quick_reaction TEXT NOT NULL DEFAULT '👍'");
+  }
 
   // Ensure users table has full_name and vibe_status
   if (!userCols.some((c) => c.name === 'full_name')) {
@@ -1100,12 +1158,30 @@ function initializeSchema(db: Database.Database): void {
   }
   db.exec("CREATE INDEX IF NOT EXISTS idx_likes_target ON likes(target_type, target_id, user_id)");
 
-  // Ensure comments table has target_id, target_type, content
+  // Ensure comments table has target_id, target_type, content, media_url, sticker
   const commentCols = db.prepare('PRAGMA table_info(comments)').all() as Array<{ name: string }>;
   if (!commentCols.some((c) => c.name === 'target_id')) {
     db.exec("ALTER TABLE comments ADD COLUMN target_id INTEGER");
     db.exec("UPDATE comments SET target_id = post_id WHERE target_id IS NULL");
   }
+  if (!commentCols.some((c) => c.name === 'media_url')) {
+    db.exec("ALTER TABLE comments ADD COLUMN media_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!commentCols.some((c) => c.name === 'sticker')) {
+    db.exec("ALTER TABLE comments ADD COLUMN sticker TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Ensure app_updates table exists for admin-published version/link/message alerts
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_updates (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      version TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL DEFAULT '',
+      download_url TEXT NOT NULL DEFAULT '',
+      is_published INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL DEFAULT 0
+    );
+  `);
   if (!commentCols.some((c) => c.name === 'target_type')) {
     db.exec("ALTER TABLE comments ADD COLUMN target_type TEXT NOT NULL DEFAULT 'post'");
   }

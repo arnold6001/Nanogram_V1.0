@@ -1,7 +1,7 @@
-const SHELL_CACHE = 'nanogram-shell-v6';
-const API_CACHE = 'nanogram-api-v6';
-const MEDIA_CACHE = 'nanogram-media-v6';
-const MAX_MEDIA_ENTRIES = 80;
+const SHELL_CACHE = 'nanogram-shell-v7';
+const API_CACHE = 'nanogram-api-v7';
+const MEDIA_CACHE = 'nanogram-media-v7';
+const MAX_MEDIA_ENTRIES = 120;
 
 const SHELL_ASSETS = [
   '/',
@@ -189,6 +189,8 @@ self.addEventListener('push', (event) => {
     actorName: 'Nanogram',
     actorUsername: '',
     groupId: null,
+    postId: null,
+    type: 'system',
     title: 'Nanogram',
     body: 'You have a new notification.',
     url: '/notifications',
@@ -199,6 +201,7 @@ self.addEventListener('push', (event) => {
     timestamp: Date.now(),
     lines: [],
     canReply: false,
+    canLike: false,
     canMute: false,
   };
 
@@ -224,11 +227,14 @@ self.addEventListener('push', (event) => {
       action: 'reply',
       type: 'text',
       title: 'Reply',
-      placeholder: 'Reply...',
+      placeholder: payload.postId ? 'Reply to comment...' : 'Reply...',
     });
   }
+  if (payload.canLike) {
+    actions.push({ action: 'like', title: 'Like ❤️' });
+  }
   actions.push({ action: 'mark_read', title: 'Mark as Read' });
-  if (payload.canMute) {
+  if (actions.length < 3 && payload.canMute) {
     actions.push({ action: 'mute', title: 'Mute' });
   }
 
@@ -257,6 +263,8 @@ self.addEventListener('push', (event) => {
       actorId: payload.actorId || null,
       actorUsername: payload.actorUsername || '',
       groupId: payload.groupId || null,
+      postId: payload.postId || null,
+      type: payload.type || 'system',
       tag: payload.tag || 'nanogram-alert',
     },
   };
@@ -316,22 +324,58 @@ self.addEventListener('notificationclick', (event) => {
     return;
   }
 
-  if (action === 'reply' && event.reply && (data.groupId || data.actorId)) {
+  if (action === 'like') {
+    event.waitUntil(
+      fetch('/api/notifications/quick-like', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+        body: JSON.stringify({
+          postId: data.postId || null,
+          actorId: data.actorId || null,
+          groupId: data.groupId || null,
+          notificationId: data.notificationId || null,
+        }),
+      })
+        .then(() =>
+          self.registration.showNotification('Liked ❤️', {
+            body: data.postId ? 'You liked this post.' : `Sent ❤️ to ${data.actorUsername ? '@' + data.actorUsername : 'chat'}.`,
+            icon: '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
+            tag: data.tag || 'nanogram-like-confirm',
+            silent: true,
+            data: { url: safePath },
+          })
+        )
+        .catch(() => {})
+    );
+    return;
+  }
+
+  if (action === 'reply' && event.reply && (data.groupId || data.actorId || data.postId)) {
     const replyText = String(event.reply).trim();
     if (replyText) {
-      const replyRequest = data.groupId
-        ? fetch(`/api/groups/${Number(data.groupId)}/messages`, {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
-            body: JSON.stringify({ body: replyText }),
-          })
-        : fetch('/api/messages', {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
-            body: JSON.stringify({ receiverId: Number(data.actorId), body: replyText }),
-          });
+      const replyRequest =
+        data.type === 'comment' && data.postId
+          ? fetch(`/api/posts/${Number(data.postId)}/comments`, {
+              method: 'POST',
+              credentials: 'include',
+              headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+              body: JSON.stringify({ body: replyText }),
+            })
+          : data.groupId
+            ? fetch(`/api/groups/${Number(data.groupId)}/messages`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+                body: JSON.stringify({ body: replyText }),
+              })
+            : fetch('/api/messages', {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'Nanogram' },
+                body: JSON.stringify({ receiverId: Number(data.actorId), body: replyText }),
+              });
 
       const readBody = data.notificationId
         ? { ids: [data.notificationId] }

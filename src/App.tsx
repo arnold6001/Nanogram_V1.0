@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, Phone, PhoneOff, Video, X } from 'lucide-react';
+import { Bell, Download, Phone, PhoneOff, Video, X } from 'lucide-react';
 import { Avatar } from './components/Avatar';
 import { ChatCallModal, type CallSessionPayload } from './components/ChatCallModal';
 import { CreateModal, type CreateMode } from './components/CreateModal';
@@ -8,14 +8,17 @@ import { Navigation } from './components/Navigation';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PushPermissionModal } from './components/PushPermissionModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { PreferencesProvider } from './context/PreferencesContext';
+import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { apiRequest } from './lib/api';
+import { installBackgroundMediaStopper } from './lib/mediaControl';
+import { isDataSaverEnabled } from './lib/offlineCache';
 import { syncExistingPushSubscription, syncMedianPushIdentity, updateAppBadge } from './lib/push';
 import { AdminPage } from './pages/AdminPage';
 import { AuthPages } from './pages/AuthPages';
 import { EchoesPage } from './pages/EchoesPage';
 import { FeedPage } from './pages/FeedPage';
+import { FriendsPage } from './pages/FriendsPage';
 import { InsightsPage } from './pages/InsightsPage';
 import { MessagesPage } from './pages/MessagesPage';
 import { NotificationsPage } from './pages/NotificationsPage';
@@ -27,6 +30,7 @@ import { SettingsPage } from './pages/SettingsPage';
 
 function NanogramRouter() {
   const { user, authLoading } = useAuth();
+  const { t } = usePreferences();
   const [pathname, setPathname] = useState(() => window.location.pathname || '/');
   const [createMode, setCreateMode] = useState<CreateMode | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -62,8 +66,10 @@ function NanogramRouter() {
   } | null>(null);
   const [ringingCall, setRingingCall] = useState<CallSessionPayload | null>(null);
   const [acceptedCall, setAcceptedCall] = useState<CallSessionPayload | null>(null);
+  const [inActiveMobileChat, setInActiveMobileChat] = useState(false);
   const handledCallIdsRef = useRef<Set<string>>(new Set());
   const prevUnreadRef = useRef<number | null>(null);
+  const prevLatestNotifIdRef = useRef<number | null>(null);
 
   const navigate = useCallback((nextPath: string) => {
     const [pathOnly, queryString] = nextPath.split('?');
@@ -189,6 +195,11 @@ function NanogramRouter() {
     }
   }, [user]);
 
+  // Stop all music and video audio immediately when user hits Home button / leaves app
+  useEffect(() => {
+    return installBackgroundMediaStopper();
+  }, []);
+
   // Poll unread notifications and message counts while signed in
   useEffect(() => {
     if (!user) {
@@ -196,6 +207,7 @@ function NanogramRouter() {
       setUnreadMessagesCount(0);
       updateAppBadge(0);
       prevUnreadRef.current = null;
+      prevLatestNotifIdRef.current = null;
       return;
     }
 
@@ -218,42 +230,108 @@ function NanogramRouter() {
         setUnreadMessagesCount(res.unreadMessagesCount);
         updateAppBadge(res.unreadCount + res.unreadMessagesCount);
 
-        if (prevUnreadRef.current !== null && res.unreadCount > prevUnreadRef.current) {
-          if (!window.location.pathname.startsWith('/notifications')) {
-            const latest = res.latestUnread;
-            setToast(
+        if (prevUnreadRef.current !== null) {
+          const latest = res.latestUnread;
+          const isNewNotifId = Boolean(latest && latest.id !== prevLatestNotifIdRef.current);
+          const countRose = res.unreadCount > prevUnreadRef.current;
+          if (isNewNotifId || countRose) {
+            if (!window.location.pathname.startsWith('/notifications')) {
+              setToast(
+                latest
+                  ? {
+                      title: latest.title,
+                      body: latest.body,
+                      target: latest.targetUrl,
+                      avatarUrl: latest.avatarUrl,
+                    }
+                  : {
+                      title: 'Nanogram',
+                      body: res.unreadMessagesCount > 0 ? 'You have a new message.' : 'Tap to view your latest activity.',
+                      target: '/notifications',
+                    }
+              );
+            }
+            // When user switched out of the tab and native permission is granted, surface OS notification banner
+            if (
+              document.hidden &&
+              typeof Notification !== 'undefined' &&
+              Notification.permission === 'granted' &&
               latest
-                ? {
-                    title: latest.title,
-                    body: latest.body,
-                    target: latest.targetUrl,
-                    avatarUrl: latest.avatarUrl,
-                  }
-                : {
-                    title: 'New notification on Nanogram',
-                    body: res.unreadMessagesCount > 0 ? 'Check your messages or activity.' : 'Tap to view your latest activity.',
-                    target: '/notifications',
-                  }
-            );
+            ) {
+              try {
+                const n = new Notification(latest.title || 'Nanogram', {
+                  body: latest.body || 'New activity on Nanogram',
+                  icon: latest.avatarUrl || '/pwa-192x192.png',
+                  tag: `ng-live-${latest.id}`,
+                });
+                n.onclick = () => {
+                  window.focus();
+                  navigate(latest.targetUrl || '/notifications');
+                  n.close();
+                };
+              } catch {
+                // ignore restricted WebView Notification constructor
+              }
+            }
           }
         }
         prevUnreadRef.current = res.unreadCount;
+        prevLatestNotifIdRef.current = res.latestUnread?.id ?? prevLatestNotifIdRef.current;
       } catch {
         // ignore transient polling error
       }
     };
 
     void fetchCounts();
-    const timer = window.setInterval(() => void fetchCounts(), 8000);
+    const pollMs = isDataSaverEnabled() ? 15000 : 8000;
+    const timer = window.setInterval(() => {
+      void fetchCounts();
+    }, pollMs);
     const onFocus = () => void fetchCounts();
+    const onVisibility = () => {
+      if (!document.hidden) void fetchCounts();
+    };
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
 
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [user, pathname, refreshKey]);
+
+  // Check for Admin-published App Update
+  const [appUpdate, setAppUpdate] = useState<{
+    version: string;
+    message: string;
+    downloadUrl: string;
+    updatedAt: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!user) {
+      setAppUpdate(null);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{
+      update: { version: string; message: string; downloadUrl: string; updatedAt: number } | null;
+    }>('/api/app-update')
+      .then((res) => {
+        if (cancelled || !res.update) return;
+        const dismissed = localStorage.getItem('ng_dismissed_update_version');
+        if (dismissed === res.update.version) return;
+        setAppUpdate(res.update);
+      })
+      .catch(() => {
+        // ignore if offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   // Auto-dismiss live in-app toast
   useEffect(() => {
@@ -365,7 +443,7 @@ function NanogramRouter() {
 
   const handleStartMessage = (userId: number) => {
     setMessagePeerId(userId);
-    navigate('/messages');
+    navigate(`/messages?peer=${userId}`);
   };
 
   // Hidden Admin Panel routes (never linked from public navigation)
@@ -419,6 +497,8 @@ function NanogramRouter() {
         onStartMessage={handleStartMessage}
       />
     );
+  } else if (pathname.startsWith('/people') || pathname.startsWith('/friends')) {
+    content = <FriendsPage onNavigate={navigate} onStartMessage={handleStartMessage} />;
   } else if (pathname.startsWith('/saved')) {
     content = <SavedPage onNavigate={navigate} />;
   } else if (pathname.startsWith('/insights')) {
@@ -438,6 +518,7 @@ function NanogramRouter() {
         initialRoomId={messageRoomId}
         onNavigate={navigate}
         onOpenCreate={() => setCreateMode('post')}
+        onActiveChatChange={setInActiveMobileChat}
         unreadNotificationsCount={unreadNotificationsCount}
       />
     );
@@ -478,6 +559,7 @@ function NanogramRouter() {
         onOpenCreate={() => setCreateMode('post')}
         unreadNotificationsCount={unreadNotificationsCount}
         unreadMessagesCount={unreadMessagesCount}
+        hideMobileDock={pathname.startsWith('/messages') && inActiveMobileChat}
       />
 
       <main className={`flex-1 lg:ml-[244px] min-h-screen ${pathname.startsWith('/messages') ? 'pb-0' : 'pb-[92px] lg:pb-0'}`}>
@@ -485,7 +567,10 @@ function NanogramRouter() {
       </main>
 
       {toast && (
-        <div className="fixed top-4 right-4 z-50 w-[min(320px,calc(100vw-2rem))] ng-surface border rounded-2xl p-3.5 shadow-xl flex items-start gap-3">
+        <div
+          className="fixed left-1/2 z-[70] w-[min(420px,calc(100vw-1.25rem))] rounded-2xl border border-white/15 bg-[#12161f]/95 text-white backdrop-blur-xl shadow-2xl px-3.5 py-2.5 flex items-center gap-3 ng-banner-pop"
+          style={{ top: 'calc(env(safe-area-inset-top, 0px) + 10px)' }}
+        >
           <button
             type="button"
             onClick={() => {
@@ -493,30 +578,30 @@ function NanogramRouter() {
               setToast(null);
               navigate(target);
             }}
-            className="flex items-start gap-3 flex-1 min-w-0 text-left"
+            className="flex items-center gap-3 flex-1 min-w-0 text-left"
           >
             {toast.avatarUrl ? (
               <Avatar src={toast.avatarUrl} name={toast.title} size="sm" className="shrink-0" />
             ) : (
-              <span
-                className="w-8 h-8 rounded-full flex items-center justify-center text-white shrink-0"
-                style={{ backgroundColor: '#ff3040' }}
-              >
-                <Bell className="w-4 h-4" />
+              <span className="w-9 h-9 rounded-full bg-gradient-to-br from-[#5b9bff] via-[#a855f7] to-[#ec4899] flex items-center justify-center text-white font-display font-extrabold text-sm shrink-0">
+                N
               </span>
             )}
-            <div className="min-w-0">
-              <div className="text-xs font-bold truncate">{toast.title}</div>
-              <div className="text-xs ng-muted truncate">{toast.body}</div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[13px] font-bold truncate leading-tight">{toast.title}</div>
+              <div className="text-[12px] text-white/75 truncate leading-tight mt-0.5">{toast.body}</div>
             </div>
+            <span className="px-2.5 py-1 rounded-full bg-[#4f6ef7] text-white text-[11px] font-bold shrink-0">
+              {toast.target.startsWith('/messages') ? t('nav.reply') : t('nav.view')}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setToast(null)}
-            aria-label="Dismiss notification"
-            className="p-1 ng-muted shrink-0"
+            aria-label={t('nav.dismiss')}
+            className="p-1 text-white/55 hover:text-white shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
       )}
@@ -588,15 +673,81 @@ function NanogramRouter() {
         />
       )}
 
+      {appUpdate && (
+        <div
+          className="fixed bottom-20 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[330px] z-[95] rounded-2xl border p-3.5 shadow-2xl backdrop-blur-xl flex flex-col gap-2.5"
+          style={{
+            backgroundColor: 'rgba(18, 22, 28, 0.96)',
+            borderColor: 'rgba(56, 189, 248, 0.35)',
+            color: '#ffffff',
+          }}
+          role="dialog"
+          aria-label="App update available"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
+                <Download className="w-4 h-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="text-xs font-bold leading-tight">Update your app</div>
+                <div className="text-[11px] text-sky-300 font-semibold">Version {appUpdate.version} available</div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.setItem('ng_dismissed_update_version', appUpdate.version);
+                } catch {
+                  // ignore storage error
+                }
+                setAppUpdate(null);
+              }}
+              aria-label="Dismiss update and keep current version"
+              className="w-7 h-7 rounded-full hover:bg-white/10 text-white/65 flex items-center justify-center shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {appUpdate.message && (
+            <p className="text-xs text-white/80 leading-relaxed">{appUpdate.message}</p>
+          )}
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                try {
+                  localStorage.setItem('ng_dismissed_update_version', appUpdate.version);
+                } catch {
+                  // ignore
+                }
+                setAppUpdate(null);
+              }}
+              className="px-3 py-1.5 rounded-full text-[11px] font-semibold text-white/70 hover:bg-white/10"
+            >
+              Later
+            </button>
+            <a
+              href={appUpdate.downloadUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[11px] font-bold bg-[#0095f6] hover:bg-sky-500 text-white"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Update now
+            </a>
+          </div>
+        </div>
+      )}
+
       {createMode && (
         <CreateModal
           initialMode={createMode}
           onClose={() => setCreateMode(null)}
-          onCreated={(createdMode, createdGroupId) => {
+          onCreated={(createdMode) => {
             setRefreshKey((k) => k + 1);
-            if (createdMode === 'group' && createdGroupId) {
-              navigate(`/messages?group=${createdGroupId}`);
-            } else if (createdMode === 'insight') {
+            if (createdMode === 'insight') {
               navigate('/insights');
             } else {
               navigate('/');

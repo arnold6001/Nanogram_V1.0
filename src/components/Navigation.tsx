@@ -13,6 +13,7 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { usePreferences } from '../context/PreferencesContext';
 import { Avatar } from './Avatar';
 
 interface NavigationProps {
@@ -21,6 +22,7 @@ interface NavigationProps {
   onOpenCreate: () => void;
   unreadNotificationsCount?: number;
   unreadMessagesCount?: number;
+  hideMobileDock?: boolean;
 }
 
 export function Navigation({
@@ -29,8 +31,10 @@ export function Navigation({
   onOpenCreate,
   unreadNotificationsCount = 0,
   unreadMessagesCount = 0,
+  hideMobileDock = false,
 }: NavigationProps) {
   const { user, signOut } = useAuth();
+  const { t } = usePreferences();
   if (!user) return null;
 
   const isHome = currentPath === '/' || currentPath === '/feed';
@@ -45,16 +49,16 @@ export function Navigation({
   const isSettings = currentPath.startsWith('/settings');
 
   const navItems = [
-    { id: 'home', label: 'Home', path: '/', icon: Home, active: isHome, badge: 0 },
-    { id: 'search', label: 'Search', path: '/search', icon: Search, active: isSearch, badge: 0 },
-    { id: 'echoes', label: 'Echoes', path: '/echoes', icon: AtSign, active: isEchoes, badge: 0 },
-    { id: 'saved', label: 'Saved', path: '/saved', icon: Bookmark, active: isSaved, badge: 0 },
-    { id: 'insights', label: 'Insights', path: '/insights', icon: Clapperboard, active: isInsights, badge: 0 },
-    { id: 'messages', label: 'Messages', path: '/messages', icon: MessageCircle, active: isMessages, badge: unreadMessagesCount },
-    { id: 'nanoai', label: 'Nano AI', path: '/ai', icon: Sparkles, active: false, badge: 0 },
-    { id: 'notifications', label: 'Notifications', path: '/notifications', icon: Heart, active: isNotifications, badge: unreadNotificationsCount },
-    { id: 'profile', label: 'Profile', path: `/profile/${user.username}`, icon: User, active: isProfile, badge: 0 },
-    { id: 'settings', label: 'Settings', path: '/settings', icon: Settings, active: isSettings, badge: 0 },
+    { id: 'home', label: t('nav.home'), path: '/', icon: Home, active: isHome, badge: 0 },
+    { id: 'search', label: t('nav.search'), path: '/search', icon: Search, active: isSearch, badge: 0 },
+    { id: 'echoes', label: t('nav.echoes'), path: '/echoes', icon: AtSign, active: isEchoes, badge: 0 },
+    { id: 'saved', label: t('nav.saved'), path: '/saved', icon: Bookmark, active: isSaved, badge: 0 },
+    { id: 'insights', label: t('nav.insights'), path: '/insights', icon: Clapperboard, active: isInsights, badge: 0 },
+    { id: 'messages', label: t('nav.messages'), path: '/messages', icon: MessageCircle, active: isMessages, badge: unreadMessagesCount },
+    { id: 'nanoai', label: t('nav.nanoai'), path: '/ai', icon: Sparkles, active: false, badge: 0 },
+    { id: 'notifications', label: t('nav.notifications'), path: '/notifications', icon: Heart, active: isNotifications, badge: unreadNotificationsCount },
+    { id: 'profile', label: t('nav.profile'), path: `/profile/${user.username}`, icon: User, active: isProfile, badge: 0 },
+    { id: 'settings', label: t('nav.settings'), path: '/settings', icon: Settings, active: isSettings, badge: 0 },
   ];
 
   return (
@@ -117,7 +121,7 @@ export function Navigation({
               className="mt-3 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary transition-colors whitespace-nowrap shrink-0 min-h-[44px]"
             >
               <PlusSquare className="w-4 h-4 shrink-0" />
-              <span>Create</span>
+              <span>{t('nav.create')}</span>
             </button>
           </nav>
         </div>
@@ -137,8 +141,8 @@ export function Navigation({
           <button
             type="button"
             onClick={() => signOut().then(() => onNavigate('/login'))}
-            title="Sign out"
-            aria-label="Sign out"
+            title={t('nav.signOut')}
+            aria-label={t('nav.signOut')}
             className="p-2 rounded-lg ng-muted hover:opacity-80 min-w-[36px] min-h-[36px] flex items-center justify-center shrink-0"
           >
             <LogOut className="w-4 h-4" />
@@ -209,16 +213,17 @@ export function Navigation({
         </header>
       )}
 
-      {/* Floating Pill Mobile Bottom Dock (Instagram-style capsule) */}
+      {/* Floating Pill Mobile Bottom Dock (hidden inside active chat conversations) */}
+      {!hideMobileDock && (
       <nav
         aria-label="Mobile navigation"
         className="lg:hidden fixed bottom-3 left-3.5 right-3.5 z-40 h-[62px] rounded-full px-2 flex items-center justify-between ng-dock"
       >
         {[
-          { id: 'home', label: 'Home', icon: Home, active: isHome, action: () => onNavigate('/'), badge: 0 },
-          { id: 'insights', label: 'Insights', icon: Clapperboard, active: isInsights, action: () => onNavigate('/insights'), badge: 0 },
-          { id: 'messages', label: 'Messages', icon: MessageCircle, active: isMessages, action: () => onNavigate('/messages'), badge: unreadMessagesCount },
-          { id: 'search', label: 'Search', icon: Search, active: isSearch, action: () => onNavigate('/search'), badge: 0 },
+          { id: 'home', label: t('nav.home'), icon: Home, active: isHome, action: () => onNavigate('/'), badge: 0 },
+          { id: 'insights', label: t('nav.insights'), icon: Clapperboard, active: isInsights, action: () => onNavigate('/insights'), badge: 0 },
+          { id: 'messages', label: t('nav.messages'), icon: MessageCircle, active: isMessages, action: () => onNavigate('/messages'), badge: unreadMessagesCount },
+          { id: 'search', label: t('nav.search'), icon: Search, active: isSearch, action: () => onNavigate('/search'), badge: 0 },
         ].map((item) => {
           const Icon = item.icon;
           return (
@@ -278,6 +283,7 @@ export function Navigation({
           </span>
         </button>
       </nav>
+      )}
     </>
   );
 }

@@ -26,8 +26,9 @@ import {
 const router = Router();
 
 const commentSchema = z.object({
-  body: z.string().trim().min(1, 'Write a comment first.').max(500),
-  parentCommentId: z.number().int().positive().nullable().optional(),
+  body: z.string().trim().max(500).optional().default(''),
+  parentCommentId: z.coerce.number().int().positive().nullable().optional(),
+  sticker: z.string().trim().max(24).optional().default(''),
 });
 
 const postCaptionSchema = z.object({
@@ -2026,7 +2027,10 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   const rows = db.prepare(`
-    SELECT c.id, c.post_id, c.parent_comment_id, c.body, c.created_at, c.edited_at,
+    SELECT c.id, c.post_id, c.parent_comment_id, c.body,
+           COALESCE(c.media_url, '') AS media_url,
+           COALESCE(c.sticker, '') AS sticker,
+           c.created_at, c.edited_at,
            u.id AS user_id, u.username, u.display_name, u.avatar_url, u.has_badge,
            pu.username AS reply_to_username,
            (SELECT COUNT(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS likes_count,
@@ -2047,6 +2051,8 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     post_id: number;
     parent_comment_id: number | null;
     body: string;
+    media_url: string;
+    sticker: string;
     created_at: number;
     edited_at: number | null;
     user_id: number;
@@ -2066,6 +2072,8 @@ router.get('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       parentCommentId: r.parent_comment_id ?? null,
       replyToUsername: r.reply_to_username ?? null,
       body: r.body,
+      mediaUrl: r.media_url || '',
+      sticker: r.sticker || '',
       createdAt: r.created_at,
       editedAt: r.edited_at ?? null,
       canDelete: r.user_id === req.user!.id || post.user_id === req.user!.id,
@@ -2277,12 +2285,29 @@ router.post('/comments/:commentId/like', requireAuth, (req: AuthedRequest, res) 
   res.json({ isLiked, likesCount: cnt.cnt });
 });
 
-// POST /api/posts/:id/comments
-router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
+// POST /api/posts/:id/comments (supports text, @mentions, stickers, and optional photo upload)
+router.post('/posts/:id/comments', requireAuth, uploadPostMedia.single('photo'), async (req: AuthedRequest, res) => {
   const postId = Number(req.params.id);
-  const parsed = commentSchema.safeParse(req.body);
+  const rawBody = req.body || {};
+  const parsed = commentSchema.safeParse({
+    body: rawBody.body,
+    parentCommentId: rawBody.parentCommentId ? Number(rawBody.parentCommentId) : null,
+    sticker: rawBody.sticker,
+  });
+  const uploadedPhoto = req.file;
   if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
     res.status(400).json({ error: parsed.success ? 'Invalid post ID.' : parsed.error.issues[0]?.message });
+    return;
+  }
+
+  const commentBody = parsed.data.body.trim();
+  const commentSticker = parsed.data.sticker.trim();
+  if (!commentBody && !commentSticker && !uploadedPhoto) {
+    res.status(400).json({ error: 'Write a comment, pick a sticker, or attach a photo.' });
+    return;
+  }
+  if (uploadedPhoto && getMediaKindFromMime(uploadedPhoto.mimetype) !== 'image') {
+    res.status(400).json({ error: 'Only image files can be attached to comments.' });
     return;
   }
 
@@ -2318,18 +2343,23 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
     }
   }
 
+  const mediaUrl = uploadedPhoto ? await saveUploadedMedia('posts', uploadedPhoto) : '';
+  const notifText = commentBody || (commentSticker ? `Sent a sticker ${commentSticker}` : 'Shared a photo');
+
   const now = Date.now();
   const targetType = post.post_type === 'insight' ? 'insight' : 'post';
   const info = db
     .prepare(
-      'INSERT INTO comments (post_id, parent_comment_id, user_id, body, content, target_id, target_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO comments (post_id, parent_comment_id, user_id, body, content, media_url, sticker, target_id, target_type, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     )
     .run(
       postId,
       parentComment ? parentComment.id : null,
       req.user!.id,
-      parsed.data.body,
-      parsed.data.body,
+      commentBody,
+      commentBody,
+      mediaUrl,
+      commentSticker,
       postId,
       targetType,
       now
@@ -2341,7 +2371,7 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       actorId: req.user!.id,
       type: 'comment',
       title: `${req.user!.username} replied to your comment`,
-      body: parsed.data.body.slice(0, 120),
+      body: notifText.slice(0, 120),
       targetUrl: `/post/${postId}`,
       postId,
     });
@@ -2355,7 +2385,7 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       title: parentComment
         ? `${req.user!.username} replied to a comment on your ${post.post_type === 'insight' ? 'Insight' : 'post'}`
         : `${req.user!.username} commented on your ${post.post_type === 'insight' ? 'Insight' : 'post'}`,
-      body: parsed.data.body.slice(0, 120),
+      body: notifText.slice(0, 120),
       targetUrl: `/post/${postId}`,
       postId,
     });
@@ -2363,13 +2393,15 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
 
   const excludedIds = [post.user_id];
   if (parentComment) excludedIds.push(parentComment.user_id);
-  notifyMentionedUsers(db, extractMentions(parsed.data.body), { id: req.user!.id, username: req.user!.username }, {
-    contextLabel: parentComment ? 'in a reply' : 'in a comment',
-    bodyPreview: parsed.data.body,
-    targetUrl: `/post/${postId}`,
-    postId,
-    excludeUserIds: excludedIds,
-  });
+  if (commentBody) {
+    notifyMentionedUsers(db, extractMentions(commentBody), { id: req.user!.id, username: req.user!.username }, {
+      contextLabel: parentComment ? 'in a reply' : 'in a comment',
+      bodyPreview: commentBody,
+      targetUrl: `/post/${postId}`,
+      postId,
+      excludeUserIds: excludedIds,
+    });
+  }
 
   const cnt = db.prepare('SELECT COUNT(*) AS cnt FROM comments WHERE post_id = ?').get(postId) as { cnt: number };
 
@@ -2379,7 +2411,9 @@ router.post('/posts/:id/comments', requireAuth, (req: AuthedRequest, res) => {
       postId,
       parentCommentId: parentComment ? parentComment.id : null,
       replyToUsername: parentComment ? parentComment.username : null,
-      body: parsed.data.body,
+      body: commentBody,
+      mediaUrl,
+      sticker: commentSticker,
       createdAt: now,
       editedAt: null,
       canDelete: true,

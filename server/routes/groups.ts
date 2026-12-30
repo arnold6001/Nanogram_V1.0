@@ -44,6 +44,7 @@ const updateGroupSchema = z.object({
   onlyAdminsSend: z.boolean().optional(),
   onlyAdminsEdit: z.boolean().optional(),
   themeId: z.enum(['berry', 'ocean', 'emerald', 'classic', 'sunset', 'obsidian']).optional(),
+  quickReaction: z.string().trim().min(1).max(16).optional(),
 });
 
 const addMembersSchema = z.object({
@@ -126,7 +127,7 @@ function hydrateGroupSummary(
       SELECT
         g.id, g.name, g.description, g.avatar_url, g.creator_id,
         g.only_admins_send, g.only_admins_edit, g.invite_code,
-        g.pinned_message_id, g.theme_id, g.created_at,
+        g.pinned_message_id, g.theme_id, g.quick_reaction, g.created_at,
         m.role AS my_role, m.muted AS my_muted, m.last_read_at AS my_last_read_at,
         (SELECT COUNT(*) FROM group_members gm WHERE gm.group_id = g.id) AS members_count
       FROM group_chats g
@@ -145,6 +146,7 @@ function hydrateGroupSummary(
         invite_code: string;
         pinned_message_id: number | null;
         theme_id: ThemeId;
+        quick_reaction: string | null;
         created_at: number;
         my_role: GroupRole;
         my_muted: number;
@@ -242,6 +244,7 @@ function hydrateGroupSummary(
     themeId: (['berry', 'ocean', 'emerald', 'classic', 'sunset', 'obsidian'].includes(row.theme_id)
       ? row.theme_id
       : 'berry') as ThemeId,
+    quickReaction: row.quick_reaction || '👍',
     createdAt: row.created_at,
     myRole: row.my_role,
     muted: row.my_muted === 1,
@@ -452,9 +455,11 @@ router.get('/:groupId', requireAuth, (req: AuthedRequest, res) => {
 
   const memberRows = db
     .prepare(`
-      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, gm.role, gm.nickname, gm.joined_at
+      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, gm.role, gm.nickname, gm.joined_at,
+             gm.added_by_id, ab.display_name AS added_by_name, ab.username AS added_by_username
       FROM group_members gm
       JOIN users u ON u.id = gm.user_id
+      LEFT JOIN users ab ON ab.id = gm.added_by_id
       WHERE gm.group_id = ? AND u.is_banned = 0
       ORDER BY
         CASE gm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END ASC,
@@ -469,6 +474,9 @@ router.get('/:groupId', requireAuth, (req: AuthedRequest, res) => {
     role: GroupRole;
     nickname: string;
     joined_at: number;
+    added_by_id: number | null;
+    added_by_name: string | null;
+    added_by_username: string | null;
   }>;
 
   const msgRows = db
@@ -693,6 +701,8 @@ router.get('/:groupId', requireAuth, (req: AuthedRequest, res) => {
       hasBadge: m.has_badge === 1,
       role: m.role,
       joinedAt: m.joined_at,
+      addedById: m.added_by_id ?? null,
+      addedByName: m.added_by_name || m.added_by_username || '',
     })),
     pinnedMessage,
     sharedMedia,
@@ -718,7 +728,7 @@ router.patch('/:groupId', requireAuth, (req: AuthedRequest, res) => {
   }
 
   const current = db
-    .prepare('SELECT name, description, avatar_url, only_admins_send, only_admins_edit, theme_id FROM group_chats WHERE id = ?')
+    .prepare('SELECT name, description, avatar_url, only_admins_send, only_admins_edit, theme_id, quick_reaction FROM group_chats WHERE id = ?')
     .get(groupId) as
     | {
         name: string;
@@ -727,6 +737,7 @@ router.patch('/:groupId', requireAuth, (req: AuthedRequest, res) => {
         only_admins_send: number;
         only_admins_edit: number;
         theme_id: ThemeId;
+        quick_reaction: string | null;
       }
     | undefined;
   if (!current) {
@@ -741,7 +752,9 @@ router.patch('/:groupId', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  if (current.only_admins_edit === 1 && !isAdminRole(membership.role)) {
+  const touchesCoreDetails =
+    data.name !== undefined || data.description !== undefined || data.avatarUrl !== undefined;
+  if (touchesCoreDetails && current.only_admins_edit === 1 && !isAdminRole(membership.role)) {
     res.status(403).json({ error: 'Only group admins can edit group details.' });
     return;
   }
@@ -752,13 +765,14 @@ router.patch('/:groupId', requireAuth, (req: AuthedRequest, res) => {
   const nextAdminsSend = data.onlyAdminsSend !== undefined ? (data.onlyAdminsSend ? 1 : 0) : current.only_admins_send;
   const nextAdminsEdit = data.onlyAdminsEdit !== undefined ? (data.onlyAdminsEdit ? 1 : 0) : current.only_admins_edit;
   const nextTheme = data.themeId ?? current.theme_id;
+  const nextQuickReaction = data.quickReaction ?? current.quick_reaction ?? '👍';
 
   const now = Date.now();
   db.prepare(`
     UPDATE group_chats
-    SET name = ?, description = ?, avatar_url = ?, only_admins_send = ?, only_admins_edit = ?, theme_id = ?
+    SET name = ?, description = ?, avatar_url = ?, only_admins_send = ?, only_admins_edit = ?, theme_id = ?, quick_reaction = ?
     WHERE id = ?
-  `).run(nextName, nextDesc, nextAvatar, nextAdminsSend, nextAdminsEdit, nextTheme, groupId);
+  `).run(nextName, nextDesc, nextAvatar, nextAdminsSend, nextAdminsEdit, nextTheme, nextQuickReaction, groupId);
 
   if (data.onlyAdminsSend !== undefined && nextAdminsSend !== current.only_admins_send) {
     insertSystemMessage(
@@ -772,6 +786,16 @@ router.patch('/:groupId', requireAuth, (req: AuthedRequest, res) => {
     );
   } else if (data.name && data.name !== current.name) {
     insertSystemMessage(db, groupId, viewerId, `@${req.user!.username} renamed the group to "${nextName}"`, now);
+  } else if (data.quickReaction && data.quickReaction !== current.quick_reaction) {
+    insertSystemMessage(db, groupId, viewerId, `@${req.user!.username} set the quick reaction to ${nextQuickReaction}`, now);
+  } else if (data.avatarUrl !== undefined && data.avatarUrl !== current.avatar_url) {
+    insertSystemMessage(
+      db,
+      groupId,
+      viewerId,
+      data.avatarUrl ? `@${req.user!.username} changed the group photo` : `@${req.user!.username} removed the group photo`,
+      now
+    );
   }
 
   res.json({ group: hydrateGroupSummary(db, groupId, viewerId) });
@@ -861,9 +885,9 @@ router.post('/:groupId/members', requireAuth, (req: AuthedRequest, res) => {
       .get(targetId) as { id: number; username: string; is_banned: number } | undefined;
     if (!u || u.is_banned === 1) continue;
     db.prepare(`
-      INSERT INTO group_members (group_id, user_id, role, muted, last_read_at, joined_at)
-      VALUES (?, ?, 'member', 0, 0, ?)
-    `).run(groupId, u.id, now);
+      INSERT INTO group_members (group_id, user_id, role, muted, last_read_at, joined_at, added_by_id)
+      VALUES (?, ?, 'member', 0, 0, ?, ?)
+    `).run(groupId, u.id, now, viewerId);
     addedUsernames.push(`@${u.username}`);
     addedIds.push(u.id);
   }
@@ -1570,6 +1594,51 @@ router.patch('/:groupId/members/:userId/nickname', requireAuth, (req: AuthedRequ
   }
 
   res.json({ ok: true, nickname: nick });
+});
+
+// POST /api/groups/:groupId/mark-unread — mark group chat unread for current member
+router.post('/:groupId/mark-unread', requireAuth, (req: AuthedRequest, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!Number.isInteger(groupId) || groupId <= 0) {
+    res.status(400).json({ error: 'Invalid group ID.' });
+    return;
+  }
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const mem = getMembership(db, groupId, viewerId);
+  if (!mem) {
+    res.status(404).json({ error: 'Group not found.' });
+    return;
+  }
+  const latest = db
+    .prepare('SELECT created_at FROM group_messages WHERE group_id = ? ORDER BY created_at DESC LIMIT 1')
+    .get(groupId) as { created_at: number } | undefined;
+  const backAt = latest ? Math.max(0, latest.created_at - 1000) : 0;
+  db.prepare('UPDATE group_members SET last_read_at = ? WHERE group_id = ? AND user_id = ?').run(
+    backAt,
+    groupId,
+    viewerId
+  );
+  res.json({ ok: true });
+});
+
+// POST /api/groups/:groupId/leave — convenience endpoint to leave a group
+router.post('/:groupId/leave', requireAuth, (req: AuthedRequest, res) => {
+  const groupId = Number(req.params.groupId);
+  if (!Number.isInteger(groupId) || groupId <= 0) {
+    res.status(400).json({ error: 'Invalid group ID.' });
+    return;
+  }
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const mem = getMembership(db, groupId, viewerId);
+  if (!mem) {
+    res.status(404).json({ error: 'Group not found.' });
+    return;
+  }
+  db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(groupId, viewerId);
+  insertSystemMessage(db, groupId, viewerId, `@${req.user!.username} left the group`);
+  res.json({ ok: true });
 });
 
 export default router;

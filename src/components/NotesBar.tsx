@@ -35,6 +35,9 @@ import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { toPlayableAudioUrl } from '../lib/audio';
+import { isDataSaverEnabled } from '../lib/offlineCache';
+import { registerManagedAudio, registerMediaStopCallback } from '../lib/mediaControl';
+import { GiphyPickerSheet } from './GiphyPickerSheet';
 
 type NoteAudience = 'friends' | 'close_friends' | 'inner_circle';
 type NoteStyle = 'bubble' | 'glow' | 'minimal' | 'neon';
@@ -149,8 +152,13 @@ const ANIMATED_STICKERS: AnimatedSticker[] = [
 
 const QUICK_REACTIONS = ['🔥', '❤️', '😂', '👏', '🎵', '😮'];
 
+function isGifUrl(id: string | undefined): boolean {
+  if (!id) return false;
+  return id.startsWith('https://') || id.startsWith('http://') || id.startsWith('/');
+}
+
 function findSticker(id: string | undefined): AnimatedSticker | undefined {
-  if (!id) return undefined;
+  if (!id || isGifUrl(id)) return undefined;
   const base = ANIMATED_STICKERS.find((s) => s.id === id);
   if (base) return base;
   const clip = NANO_REACTION_CLIPS.find((c) => c.id === id);
@@ -269,9 +277,17 @@ interface NotesBarProps {
   onNavigateProfile: (username: string) => void;
   onReplyInMessages?: (username: string) => void;
   variant?: 'feed' | 'inbox';
+  activeChronicleUserIds?: number[];
+  onOpenChronicle?: (userId: number) => void;
 }
 
-export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed' }: NotesBarProps) {
+export function NotesBar({
+  onNavigateProfile,
+  onReplyInMessages,
+  variant = 'feed',
+  activeChronicleUserIds = [],
+  onOpenChronicle,
+}: NotesBarProps) {
   const { user } = useAuth();
   const [notes, setNotes] = useState<CloudStatusNote[]>([]);
   const [activeContacts, setActiveContacts] = useState<ActiveContactItem[]>([]);
@@ -294,7 +310,6 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   // Pickers state
   const [locating, setLocating] = useState(false);
   const [locationNotice, setLocationNotice] = useState('');
-  const [gifFilter, setGifFilter] = useState('');
   const [bubbleEditorOpen, setBubbleEditorOpen] = useState(false);
   const [customBubbleColor, setCustomBubbleColor] = useState('');
 
@@ -352,6 +367,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     if (!audioRef.current) {
       audioRef.current = new Audio();
       audioRef.current.preload = 'auto';
+      registerManagedAudio(audioRef.current);
+      registerMediaStopCallback(() => {
+        setPlayingId(null);
+      });
       audioRef.current.addEventListener('timeupdate', () => {
         const el = audioRef.current;
         if (!el) return;
@@ -542,7 +561,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
 
   useEffect(() => {
     void loadNotes();
-    const timer = window.setInterval(() => void loadNotes(), 20000);
+    const pollMs = isDataSaverEnabled() ? 45000 : 20000;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadNotes();
+    }, pollMs);
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
@@ -557,18 +579,9 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     return notes.filter((n) => n.userId !== user.id);
   }, [notes, user]);
 
-  const filteredStickers = useMemo(() => {
-    const q = gifFilter.trim().toLowerCase();
-    if (!q) return ANIMATED_STICKERS;
-    return ANIMATED_STICKERS.filter(
-      (s) => s.label.toLowerCase().includes(q) || s.id.toLowerCase().includes(q) || s.emoji.includes(q)
-    );
-  }, [gifFilter]);
-
   const openComposer = () => {
     setError('');
     setLocationNotice('');
-    setGifFilter('');
     setActiveTray('none');
     setSongPickerOpen(false);
     setOpenTrimmerOnPick(false);
@@ -683,7 +696,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
       await apiRequest('/api/notes', {
         method: 'PUT',
         body: {
-          text: text.trim() || selectedSong?.title || (findSticker(stickerId)?.label ?? ''),
+          text:
+            text.trim() ||
+            selectedSong?.title ||
+            (isGifUrl(stickerId) ? 'GIF' : findSticker(stickerId)?.label ?? ''),
           moodEmoji: mood,
           bubbleColor: customBubbleColor || noteTheme,
           musicTitle: selectedSong?.title || '',
@@ -819,6 +835,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
 
   const renderBubbleContent = (note: CloudStatusNote, isPlaying: boolean) => {
     const sticker = findSticker(note.stickerId);
+    const noteGifUrl = isGifUrl(note.stickerId) ? note.stickerId : '';
     if (note.songTitle) {
       const lyricSnippet = firstLyricSnippet(note.songLyrics);
       return (
@@ -834,6 +851,8 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
             <span className="text-[9px] opacity-90 italic line-clamp-1 max-w-full">
               “{lyricSnippet}”
             </span>
+          ) : noteGifUrl ? (
+            <img src={noteGifUrl} alt="GIF" className="w-8 h-6 object-cover rounded mt-0.5" />
           ) : sticker ? (
             <span className="text-[11px] leading-none ng-sticker-anim">{sticker.emoji}</span>
           ) : null}
@@ -842,19 +861,27 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
     }
     return (
       <span className="flex flex-col items-center gap-0.5">
-        {sticker && <span className="text-base leading-none ng-sticker-anim">{sticker.emoji}</span>}
-        <span className="line-clamp-3 break-words">
-          {note.mood ? `${note.mood} ` : ''}
-          {note.text}
-        </span>
+        {noteGifUrl ? (
+          <img src={noteGifUrl} alt="GIF" className="w-14 h-10 object-cover rounded-lg shadow-sm" />
+        ) : (
+          sticker && <span className="text-base leading-none ng-sticker-anim">{sticker.emoji}</span>
+        )}
+        {(!noteGifUrl || (note.text && note.text !== 'GIF')) && (
+          <span className="line-clamp-3 break-words">
+            {note.mood ? `${note.mood} ` : ''}
+            {note.text}
+          </span>
+        )}
       </span>
     );
   };
 
   const activeThemeObj = NOTE_THEMES.find((t) => t.id === noteTheme) || NOTE_THEMES[0];
   const activeStickerObj = findSticker(stickerId);
+  const activeGifUrl = isGifUrl(stickerId) ? stickerId : '';
   const activeViewerPlaying = selectedNote ? playingId === `note:${selectedNote.id}` : false;
   const activeViewerSticker = findSticker(selectedNote?.stickerId);
+  const activeViewerGifUrl = isGifUrl(selectedNote?.stickerId) ? selectedNote!.stickerId : '';
 
   return (
     <>
@@ -925,23 +952,46 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
               </button>
 
               <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => (myNote?.songUrl ? openNoteViewer(myNote) : openComposer())}
-                  aria-label={myNote?.songUrl ? 'Play your song note' : 'Edit your note'}
-                  className="rounded-full focus:outline-none"
-                >
-                  <Avatar
-                    src={user?.avatarUrl || null}
-                    name={user?.displayName || 'You'}
-                    size="lg"
-                    className={`[&>div]:w-[64px] [&>div]:h-[64px] ${
-                      myNote?.audience === 'close_friends'
-                        ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--ng-bg)]'
-                        : '[&>div]:border-0'
-                    }`}
-                  />
-                </button>
+                {(() => {
+                  const selfHasStory = Boolean(user && activeChronicleUserIds.includes(user.id));
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (selfHasStory && onOpenChronicle && user) {
+                          onOpenChronicle(user.id);
+                        } else if (myNote?.songUrl) {
+                          openNoteViewer(myNote);
+                        } else {
+                          openComposer();
+                        }
+                      }}
+                      aria-label={
+                        selfHasStory
+                          ? 'View your Chronicle'
+                          : myNote?.songUrl
+                            ? 'Play your song note'
+                            : 'Edit your note'
+                      }
+                      className="rounded-full focus:outline-none active:scale-95 transition-transform"
+                    >
+                      <Avatar
+                        src={user?.avatarUrl || null}
+                        name={user?.displayName || 'You'}
+                        size="lg"
+                        ring={selfHasStory}
+                        ringColor="green"
+                        className={`[&>div]:w-[64px] [&>div]:h-[64px] ${
+                          !selfHasStory && myNote?.audience === 'close_friends'
+                            ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--ng-bg)]'
+                            : !selfHasStory
+                              ? '[&>div]:border-0'
+                              : ''
+                        }`}
+                      />
+                    </button>
+                  );
+                })()}
                 {myNote?.songUrl ? (
                   <button
                     type="button"
@@ -1042,23 +1092,42 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   </button>
 
                   <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => openNoteViewer(note)}
-                      aria-label={`Open ${note.displayName}'s note`}
-                      className="rounded-full focus:outline-none"
-                    >
-                      <Avatar
-                        src={note.avatarUrl || null}
-                        name={note.displayName}
-                        size="lg"
-                        className={`[&>div]:w-[64px] [&>div]:h-[64px] ${
-                          note.audience === 'close_friends'
-                            ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--ng-bg)]'
-                            : '[&>div]:border-0'
-                        }`}
-                      />
-                    </button>
+                    {(() => {
+                      const peerHasStory = activeChronicleUserIds.includes(note.userId);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (peerHasStory && onOpenChronicle) {
+                              onOpenChronicle(note.userId);
+                            } else {
+                              openNoteViewer(note);
+                            }
+                          }}
+                          aria-label={
+                            peerHasStory
+                              ? `View ${note.displayName}'s Chronicle`
+                              : `Open ${note.displayName}'s note`
+                          }
+                          className="rounded-full focus:outline-none active:scale-95 transition-transform"
+                        >
+                          <Avatar
+                            src={note.avatarUrl || null}
+                            name={note.displayName}
+                            size="lg"
+                            ring={peerHasStory}
+                            ringColor="green"
+                            className={`[&>div]:w-[64px] [&>div]:h-[64px] ${
+                              !peerHasStory && note.audience === 'close_friends'
+                                ? 'ring-2 ring-emerald-500 ring-offset-2 ring-offset-[var(--ng-bg)]'
+                                : !peerHasStory
+                                  ? '[&>div]:border-0'
+                                  : ''
+                            }`}
+                          />
+                        </button>
+                      );
+                    })()}
                     {note.songUrl && (
                       <button
                         type="button"
@@ -1235,7 +1304,23 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                         </button>
                       )}
 
-                      {activeStickerObj && (
+                      {activeGifUrl ? (
+                        <div className="relative flex justify-center mb-1.5">
+                          <img
+                            src={activeGifUrl}
+                            alt="Selected GIF"
+                            className="max-h-24 max-w-[170px] rounded-xl object-cover shadow-md"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setStickerId('')}
+                            aria-label="Remove GIF"
+                            className="absolute -top-1.5 right-1 w-5 h-5 rounded-full bg-black/75 text-white flex items-center justify-center hover:bg-black"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ) : activeStickerObj ? (
                         <div className="flex justify-center mb-1">
                           <span
                             className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold text-white shadow-sm"
@@ -1245,7 +1330,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                             <span>{activeStickerObj.label}</span>
                           </span>
                         </div>
-                      )}
+                      ) : null}
 
                       {selectedSong && (
                         <div className="flex flex-col items-center mb-1.5 w-full">
@@ -1443,7 +1528,20 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                         </button>
                       </span>
                     )}
-                    {activeStickerObj && (
+                    {activeGifUrl ? (
+                      <span className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-medium text-emerald-100">
+                        <img src={activeGifUrl} alt="GIF" className="w-4 h-4 rounded object-cover" />
+                        <span>GIF</span>
+                        <button
+                          type="button"
+                          onClick={() => setStickerId('')}
+                          aria-label="Remove GIF"
+                          className="p-0.5 rounded-full hover:bg-white/15"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    ) : activeStickerObj ? (
                       <span className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/30 text-[11px] font-medium text-emerald-100">
                         <span>{activeStickerObj.emoji}</span>
                         <span>{activeStickerObj.label}</span>
@@ -1456,7 +1554,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                           <X className="w-3 h-3" />
                         </button>
                       </span>
-                    )}
+                    ) : null}
                     {text.length > 0 && (
                       <span className="text-[11px] text-white/40 font-mono-num px-1.5">
                         {text.length}/60
@@ -1465,13 +1563,26 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   </div>
 
                   {/* Interactive Drawer Tray */}
-                  {activeTray !== 'none' && (
+                  {activeTray === 'gif' && (
+                    <div className="w-full mt-4">
+                      <GiphyPickerSheet
+                        selectedUrl={activeGifUrl}
+                        onSelect={(url) => {
+                          setStickerId(url);
+                          setActiveTray('none');
+                        }}
+                        onClear={() => setStickerId('')}
+                        onClose={() => setActiveTray('none')}
+                      />
+                    </div>
+                  )}
+
+                  {activeTray !== 'none' && activeTray !== 'gif' && (
                     <div className="w-full mt-4 rounded-3xl bg-[#13171e] border border-white/10 p-4 space-y-3 shadow-2xl">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold uppercase tracking-wider text-white/75">
                           {activeTray === 'palette' && 'Theme, Mood & Style'}
                           {activeTray === 'location' && 'Add Location'}
-                          {activeTray === 'gif' && 'Animated Stickers (GIF)'}
                         </span>
                         <button
                           type="button"
@@ -1604,49 +1715,6 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                         </div>
                       )}
 
-                      {/* ANIMATED GIF / STICKER TRAY */}
-                      {activeTray === 'gif' && (
-                        <div className="space-y-2.5">
-                          <div className="relative">
-                            <Search className="w-4 h-4 text-white/45 absolute left-3 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="text"
-                              value={gifFilter}
-                              onChange={(e) => setGifFilter(e.target.value)}
-                              placeholder="Filter stickers (e.g. vibe, fire, love)..."
-                              className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/8 border border-white/10 text-xs text-white placeholder:text-white/45 outline-none"
-                            />
-                          </div>
-
-                          <div className="grid grid-cols-4 gap-2 max-h-48 overflow-y-auto">
-                            {filteredStickers.map((st) => {
-                              const active = stickerId === st.id;
-                              return (
-                                <button
-                                  key={st.id}
-                                  type="button"
-                                  onClick={() => setStickerId((curr) => (curr === st.id ? '' : st.id))}
-                                  className={`flex flex-col items-center gap-1 py-2.5 px-1 rounded-2xl border transition-all ${
-                                    active
-                                      ? 'border-[#22c55e] bg-emerald-500/15 scale-105'
-                                      : 'border-white/8 bg-white/5 hover:bg-white/10'
-                                  }`}
-                                >
-                                  <span
-                                    className="w-10 h-10 rounded-full flex items-center justify-center text-xl shadow-md"
-                                    style={{ background: st.bg }}
-                                  >
-                                    <span className="ng-sticker-anim">{st.emoji}</span>
-                                  </span>
-                                  <span className="text-[10px] font-medium text-white/85 truncate max-w-full">
-                                    {st.label}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
                     </div>
                   )}
 
@@ -1800,12 +1868,20 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
               </button>
             </div>
 
-            {/* Thought Text + Sticker Bubble */}
-            {(selectedNote.text || activeViewerSticker) && (
+            {/* Thought Text + Sticker/GIF Bubble */}
+            {(selectedNote.text || activeViewerSticker || activeViewerGifUrl) && (
               <div
-                className={`px-4 py-3 rounded-2xl text-sm font-medium text-center space-y-1.5 ${resolveNoteTheme(selectedNote).className} ${resolveNoteStyleClass(selectedNote.noteStyle)}`}
+                className={`px-4 py-3 rounded-2xl text-sm font-medium text-center space-y-2 ${resolveNoteTheme(selectedNote).className} ${resolveNoteStyleClass(selectedNote.noteStyle)}`}
               >
-                {activeViewerSticker && (
+                {activeViewerGifUrl ? (
+                  <div className="flex justify-center">
+                    <img
+                      src={activeViewerGifUrl}
+                      alt="Note GIF"
+                      className="max-h-48 rounded-xl object-cover shadow-md"
+                    />
+                  </div>
+                ) : activeViewerSticker ? (
                   <div className="flex justify-center">
                     <span
                       className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-white"
@@ -1815,8 +1891,8 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                       <span>{activeViewerSticker.label}</span>
                     </span>
                   </div>
-                )}
-                {selectedNote.text && (
+                ) : null}
+                {selectedNote.text && (!activeViewerGifUrl || selectedNote.text !== 'GIF') && (
                   <div>
                     {selectedNote.mood ? `${selectedNote.mood} ` : ''}
                     {selectedNote.text}

@@ -24,6 +24,7 @@ import {
   Maximize2,
   Mic,
   MoreHorizontal,
+  MoreVertical,
   Palette,
   Pencil,
   Phone,
@@ -55,6 +56,7 @@ import type {
   UserSummary,
 } from '../types';
 import { Avatar } from './Avatar';
+import { CircleDetailsPanel } from './CircleDetailsPanel';
 import { PresenceCornerBadge } from './PresenceBadge';
 import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
@@ -173,6 +175,7 @@ export function GroupChatPanel({
   type InfoSubView = 'overview' | 'add_people' | 'people' | 'privacy' | 'nicknames' | 'customize' | 'invite';
   const [infoSubView, setInfoSubView] = useState<InfoSubView>('overview');
   const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [detailsTab, setDetailsTab] = useState<'media' | 'polls' | 'links'>('media');
   const [statusNotice, setStatusNotice] = useState('');
 
@@ -210,8 +213,15 @@ export function GroupChatPanel({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
-  const composerInputRef = useRef<HTMLInputElement>(null);
+  const composerInputRef = useRef<HTMLTextAreaElement>(null);
   const currentGroupIdRef = useRef(initialGroup.id);
+
+  useEffect(() => {
+    const el = composerInputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [draft]);
 
   const isOwner = group.myRole === 'owner';
   const isAdmin = group.myRole === 'owner' || group.myRole === 'admin';
@@ -885,56 +895,99 @@ export function GroupChatPanel({
           </div>
         </button>
 
-        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 relative">
           <button
             type="button"
             onClick={() => {
-              setGroupSearchOpen((o) => !o);
-              setGroupSearchQuery('');
+              setHeaderMenuOpen(false);
+              onStartCall('audio', group);
             }}
-            aria-label="Search group messages"
-            title="Search messages"
-            className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition-colors ${
-              groupSearchOpen ? 'bg-[#5b9bff]/15 text-[#5b9bff]' : 'hover:bg-white/10 ng-muted'
+            aria-label="Start group audio call"
+            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10"
+          >
+            <Phone className="w-4.5 h-4.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setHeaderMenuOpen(false);
+              onStartCall('video', group);
+            }}
+            aria-label="Start group video call"
+            className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10"
+          >
+            <Video className="w-4.5 h-4.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setHeaderMenuOpen((open) => !open)}
+            aria-label="Group chat options"
+            aria-expanded={headerMenuOpen}
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+              headerMenuOpen ? 'bg-white/15' : 'hover:bg-white/10'
             }`}
           >
-            <Search className="w-4 h-4" />
+            <MoreVertical className="w-5 h-5" />
           </button>
-          <button
-            type="button"
-            onClick={() => void toggleMute()}
-            aria-label={group.muted ? 'Unmute group notifications' : 'Mute group notifications'}
-            title={group.muted ? 'Unmute group' : 'Mute group'}
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center hover:bg-white/10 ng-muted"
-          >
-            {group.muted ? <BellOff className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartCall('audio', group)}
-            aria-label="Start group audio call"
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center hover:bg-white/10"
-          >
-            <Phone className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => onStartCall('video', group)}
-            aria-label="Start group video call"
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center hover:bg-white/10"
-          >
-            <Video className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setInfoOpen(true)}
-            aria-label="Group info and admin controls"
-            title="Group info & admin settings"
-            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center hover:bg-white/10"
-            style={{ color: isAdmin ? 'var(--ng-brand-blue)' : 'var(--ng-text)' }}
-          >
-            {isAdmin ? <Shield className="w-4 h-4 sm:w-4.5 sm:h-4.5" /> : <Info className="w-4 h-4 sm:w-4.5 sm:h-4.5" />}
-          </button>
+
+          {headerMenuOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30"
+                onClick={() => setHeaderMenuOpen(false)}
+              />
+              <div
+                className="absolute right-0 top-11 z-40 w-56 rounded-2xl border p-1.5 shadow-2xl space-y-0.5"
+                style={{
+                  backgroundColor: 'var(--ng-surface)',
+                  borderColor: 'var(--ng-border)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGroupSearchOpen((o) => !o);
+                    setGroupSearchQuery('');
+                    setHeaderMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:bg-white/5 text-left"
+                >
+                  <Search className={`w-4 h-4 ${groupSearchOpen ? 'text-[#5b9bff]' : 'ng-muted'}`} />
+                  <span>{groupSearchOpen ? 'Close search' : 'Search messages'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    void toggleMute();
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:bg-white/5 text-left"
+                >
+                  {group.muted ? (
+                    <Bell className="w-4 h-4 text-[#5b9bff]" />
+                  ) : (
+                    <BellOff className="w-4 h-4 ng-muted" />
+                  )}
+                  <span>{group.muted ? 'Unmute notifications' : 'Mute notifications'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMenuOpen(false);
+                    setInfoOpen(true);
+                  }}
+                  className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:bg-white/5 text-left"
+                >
+                  {isAdmin ? (
+                    <Shield className="w-4 h-4 text-[#5b9bff]" />
+                  ) : (
+                    <Info className="w-4 h-4 ng-muted" />
+                  )}
+                  <span>{isAdmin ? 'Group info & admin settings' : 'Group info'}</span>
+                </button>
+              </div>
+            </>
+          )}
         </div>
       </div>
 
@@ -1417,7 +1470,7 @@ export function GroupChatPanel({
       </div>
 
       {/* Composer */}
-      <div className="border-t ng-border p-3 pb-[86px] lg:pb-3 space-y-2">
+      <div className="px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
         {error && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{error}</p>}
 
         {!canSend ? (
@@ -1585,7 +1638,11 @@ export function GroupChatPanel({
                     setPlusMenuOpen(false);
                     void sendMessage(e);
                   }}
-                  className="flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-full border ng-border ng-surface-alt min-h-[50px]"
+                  className={`border ng-border ng-surface-alt transition-all ${
+                    draft.length > 0 || attachment
+                      ? 'rounded-[26px] px-3 pt-2.5 pb-2 space-y-2'
+                      : 'flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-[26px] min-h-[50px]'
+                  }`}
                 >
                   <input
                     ref={cameraInputRef}
@@ -1610,36 +1667,77 @@ export function GroupChatPanel({
                       e.currentTarget.value = '';
                     }}
                   />
-                  <button
-                    type="button"
-                    onClick={() => cameraInputRef.current?.click()}
-                    disabled={uploading || Boolean(editingMsg)}
-                    aria-label="Open camera"
-                    className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 disabled:opacity-40"
-                    style={{ background: theme.bubble }}
-                  >
-                    <Camera className="w-4 h-4" />
-                  </button>
-                  <input
-                    ref={composerInputRef}
-                    type="text"
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    placeholder={uploading ? 'Uploading…' : editingMsg ? 'Edit message...' : `Message ${group.name}... (type @ to mention)`}
-                    maxLength={1200}
-                    className="flex-1 min-w-0 px-2 py-1.5 bg-transparent text-sm outline-none"
-                    style={{ color: 'var(--ng-text)' }}
-                  />
-                  {draft.trim() || attachment ? (
+                  {!(draft.length > 0 || attachment) && (
                     <button
-                      type="submit"
-                      disabled={(!draft.trim() && !attachment) || sending || uploading}
-                      aria-label={editingMsg ? 'Save edit' : 'Send message'}
-                      className="h-9 px-4 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0 disabled:opacity-45"
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      disabled={uploading || Boolean(editingMsg)}
+                      aria-label="Open camera"
+                      className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 disabled:opacity-40"
                       style={{ background: theme.bubble }}
                     >
-                      {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                      <Camera className="w-4 h-4" />
                     </button>
+                  )}
+                  <textarea
+                    ref={composerInputRef}
+                    rows={1}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      const isDesktop = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches;
+                      if (isDesktop && e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        if ((draft.trim() || attachment) && !sending && !uploading) {
+                          setStickerTrayOpen(false);
+                          setPlusMenuOpen(false);
+                          void sendMessage(e as unknown as FormEvent);
+                        }
+                      }
+                    }}
+                    placeholder={uploading ? 'Uploading…' : editingMsg ? 'Edit message...' : `Message ${group.name}... (type @ to mention)`}
+                    maxLength={1200}
+                    className={`w-full bg-transparent text-[15px] leading-snug outline-none resize-none max-h-[132px] overflow-y-auto ${
+                      draft.length > 0 || attachment ? 'px-1 py-0.5' : 'flex-1 min-w-0 px-2 py-1.5'
+                    }`}
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                  {draft.length > 0 || attachment ? (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStickerTrayOpen((s) => !s);
+                            setPlusMenuOpen(false);
+                          }}
+                          aria-label="Quick stickers"
+                          className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 shadow-sm hover:opacity-90"
+                          style={{ background: theme.bubble }}
+                        >
+                          <Search className="w-4 h-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={uploading || Boolean(editingMsg)}
+                          aria-label="Attach photo, video, or audio"
+                          className="w-8 h-8 rounded-full ng-muted flex items-center justify-center hover:bg-white/10 disabled:opacity-40"
+                        >
+                          <ImagePlus className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={(!draft.trim() && !attachment) || sending || uploading}
+                        aria-label={editingMsg ? 'Save edit' : 'Send message'}
+                        className="h-9 px-5 rounded-full text-white text-xs font-semibold flex items-center justify-center shrink-0 disabled:opacity-45 shadow-sm"
+                        style={{ background: theme.bubble }}
+                      >
+                        {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                      </button>
+                    </div>
                   ) : (
                     <div className="flex items-center gap-0.5 shrink-0">
                       <button
@@ -1785,612 +1883,42 @@ export function GroupChatPanel({
         </div>
       )}
 
-      {/* Group Info & Admin Authorities Drawer */}
+      {/* Group Info & Messenger-inspired Customization Panel */}
       {infoOpen && (
         <div
           className="fixed inset-0 z-[75] bg-black/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => setInfoOpen(false)}
         >
           <div
-            className="w-full sm:max-w-lg max-h-[88vh] ng-surface border ng-border rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
+            className="w-full sm:max-w-lg h-[88vh] ng-surface border ng-border rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="px-5 py-4 border-b ng-border flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} />
-                <h2 className="font-display text-base font-bold">Group Info & Admin Controls</h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => setInfoOpen(false)}
-                aria-label="Close group info"
-                className="w-9 h-9 rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Section Tabs */}
-            <div className="px-5 pt-3 pb-2 border-b ng-border flex items-center gap-1.5">
-              {(
-                [
-                  { id: 'overview', label: 'Overview' },
-                  { id: 'members', label: `Members (${members.length})` },
-                  { id: 'media', label: `Media & Polls (${sharedMedia.length + pollMessages.length})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setInfoTab(tab.id)}
-                  className={`flex-1 py-2 px-2.5 rounded-xl text-xs font-semibold border transition-colors ${
-                    infoTab === tab.id
-                      ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
-                      : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {infoTab === 'overview' && (
-                <>
-                  {/* Group Identity + Edit Info */}
-                  <div className="flex items-start gap-3.5">
-                    <label className={`relative w-16 h-16 rounded-2xl overflow-hidden border ng-border shrink-0 ${canEditInfo ? 'cursor-pointer hover:opacity-85' : ''}`}>
-                      {canEditInfo && (
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp,image/gif"
-                          onChange={handleGroupAvatarChange}
-                          className="sr-only"
-                        />
-                      )}
-                      {group.avatarUrl ? (
-                        <img src={group.avatarUrl} alt={group.name} className="w-full h-full object-cover" />
-                      ) : (
-                        <div
-                          className="w-full h-full flex items-center justify-center text-white font-display text-lg font-bold"
-                          style={{ background: theme.bubble }}
-                        >
-                          {group.name.slice(0, 2).toUpperCase()}
-                        </div>
-                      )}
-                    </label>
-
-                    <div className="flex-1 min-w-0">
-                      {editInfoMode ? (
-                        <form onSubmit={saveGroupInfo} className="space-y-2">
-                          <input
-                            type="text"
-                            required
-                            maxLength={64}
-                            value={editName}
-                            onChange={(e) => setEditName(e.target.value)}
-                            className="w-full px-3 py-2 rounded-xl border ng-border ng-surface-alt text-sm font-semibold outline-none"
-                          />
-                          <textarea
-                            rows={2}
-                            maxLength={240}
-                            value={editDesc}
-                            onChange={(e) => setEditDesc(e.target.value)}
-                            placeholder="Group description..."
-                            className="w-full px-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none resize-none"
-                          />
-                          <div className="flex gap-2">
-                            <button
-                              type="submit"
-                              disabled={savingInfo}
-                              className="px-3 py-1.5 rounded-lg ng-btn-primary text-xs font-semibold"
-                            >
-                              Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditInfoMode(false)}
-                              className="px-3 py-1.5 rounded-lg border ng-border text-xs font-semibold"
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        </form>
-                      ) : (
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <h3 className="font-display text-lg font-bold truncate">{group.name}</h3>
-                            {canEditInfo && (
-                              <button
-                                type="button"
-                                onClick={() => setEditInfoMode(true)}
-                                className="text-xs font-semibold inline-flex items-center gap-1 hover:underline shrink-0"
-                                style={{ color: 'var(--ng-brand-blue)' }}
-                              >
-                                <Pencil className="w-3 h-3" /> Edit
-                              </button>
-                            )}
-                          </div>
-                          <p className="text-xs ng-muted">
-                            {group.description || 'No group description yet.'}
-                          </p>
-                          <p className="text-[11px] ng-muted">
-                            {group.membersCount} member{group.membersCount === 1 ? '' : 's'} · Your role:{' '}
-                            <span className="font-semibold capitalize">{group.myRole}</span>
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Quick Activity Counters */}
-                  <div className="grid grid-cols-3 gap-2">
-                    <div className="p-2.5 rounded-2xl border ng-border ng-surface-alt text-center">
-                      <div className="text-sm font-bold font-mono-num">{members.length}</div>
-                      <div className="text-[10px] ng-muted uppercase tracking-wider">Members</div>
-                    </div>
-                    <div className="p-2.5 rounded-2xl border ng-border ng-surface-alt text-center">
-                      <div className="text-sm font-bold font-mono-num">{sharedMedia.length}</div>
-                      <div className="text-[10px] ng-muted uppercase tracking-wider">Media</div>
-                    </div>
-                    <div className="p-2.5 rounded-2xl border ng-border ng-surface-alt text-center">
-                      <div className="text-sm font-bold font-mono-num">{pollMessages.length}</div>
-                      <div className="text-[10px] ng-muted uppercase tracking-wider">Polls</div>
-                    </div>
-                  </div>
-
-                  {/* Invite Code & Share Link */}
-                  <div className="p-3.5 rounded-2xl border ng-border ng-surface-alt space-y-2.5">
-                    <div className="flex items-center justify-between gap-3">
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold">Group Invite Code</div>
-                        <div className="text-sm font-mono-num font-bold tracking-wider mt-0.5">
-                          {group.inviteCode}
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard?.writeText(group.inviteCode);
-                            setCopiedInvite(true);
-                            window.setTimeout(() => setCopiedInvite(false), 1800);
-                          }}
-                          className="px-3 py-1.5 rounded-xl border ng-border ng-surface text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          {copiedInvite ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                          <span>{copiedInvite ? 'Copied' : 'Code'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const url = `${window.location.origin}/messages?group=${group.id}`;
-                            void navigator.clipboard?.writeText(url);
-                            setCopiedJoinLink(true);
-                            window.setTimeout(() => setCopiedJoinLink(false), 1800);
-                          }}
-                          className="px-3 py-1.5 rounded-xl border ng-border ng-surface text-xs font-semibold inline-flex items-center gap-1"
-                        >
-                          {copiedJoinLink ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Link2 className="w-3.5 h-3.5" />}
-                          <span>{copiedJoinLink ? 'Copied' : 'Link'}</span>
-                        </button>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            disabled={busyAction}
-                            onClick={() => void resetInviteCode()}
-                            title="Reset invite code"
-                            className="p-2 rounded-xl border ng-border ng-surface ng-muted hover:opacity-85"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Group Theme Switcher */}
-                  <div className="p-4 rounded-2xl border ng-border ng-surface-alt space-y-2.5">
-                    <div className="flex items-center justify-between text-xs font-bold">
-                      <span className="inline-flex items-center gap-1.5">
-                        <Palette className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
-                        <span>Chat Theme</span>
-                      </span>
-                      {!canEditInfo && <span className="text-[10px] font-normal ng-muted">Admins only</span>}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {(Object.keys(CHAT_THEMES) as ChatThemeId[]).map((id) => {
-                        const t = CHAT_THEMES[id];
-                        const active = group.themeId === id;
-                        return (
-                          <button
-                            key={id}
-                            type="button"
-                            disabled={!canEditInfo || busyAction}
-                            onClick={() => void updateGroupSetting({ themeId: id })}
-                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold border disabled:opacity-50 ${
-                              active ? 'border-white text-white' : 'ng-border ng-surface ng-muted'
-                            }`}
-                            style={active ? { background: t.bubble } : undefined}
-                          >
-                            <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: t.swatch }} />
-                            <span>{t.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Admin Authorities Panel */}
-                  {isAdmin && (
-                    <div className="p-4 rounded-2xl border ng-border ng-surface-alt space-y-3">
-                      <div className="flex items-center gap-1.5 text-xs font-bold">
-                        <ShieldAlert className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
-                        <span>Admin Authorities</span>
-                      </div>
-                      <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                          <div className="text-xs font-semibold">Only admins can send messages</div>
-                          <div className="text-[11px] ng-muted">Pause replies from regular members</div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          disabled={busyAction}
-                          checked={group.onlyAdminsSend}
-                          onChange={(e) => void updateGroupSetting({ onlyAdminsSend: e.target.checked })}
-                          className="w-4 h-4 accent-[#0095f6]"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between gap-3 cursor-pointer">
-                        <div>
-                          <div className="text-xs font-semibold">Only admins can edit info & add members</div>
-                          <div className="text-[11px] ng-muted">Protect group name, photo, and invites</div>
-                        </div>
-                        <input
-                          type="checkbox"
-                          disabled={busyAction}
-                          checked={group.onlyAdminsEdit}
-                          onChange={(e) => void updateGroupSetting({ onlyAdminsEdit: e.target.checked })}
-                          className="w-4 h-4 accent-[#0095f6]"
-                        />
-                      </label>
-                    </div>
-                  )}
-
-                  {/* Leave & Owner Disband */}
-                  <div className="pt-2 space-y-2 border-t ng-border">
-                    <button
-                      type="button"
-                      disabled={busyAction}
-                      onClick={() => void leaveGroup()}
-                      className={`w-full py-2.5 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 ${
-                        confirmLeave
-                          ? 'bg-rose-600 text-white border-rose-600'
-                          : 'ng-border text-rose-400 hover:bg-rose-500/10'
-                      }`}
-                    >
-                      <LogOut className="w-3.5 h-3.5" />
-                      <span>{confirmLeave ? 'Tap again to leave group' : 'Leave Group'}</span>
-                    </button>
-                    {isOwner && (
-                      <button
-                        type="button"
-                        disabled={busyAction}
-                        onClick={() => void disbandGroup()}
-                        className={`w-full py-2.5 rounded-xl text-xs font-semibold border flex items-center justify-center gap-1.5 ${
-                          confirmDisband
-                            ? 'bg-rose-700 text-white border-rose-700'
-                            : 'ng-border text-rose-500 hover:bg-rose-500/10'
-                        }`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>{confirmDisband ? 'Confirm Disband Group?' : 'Disband Group (Owner Only)'}</span>
-                      </button>
-                    )}
-                  </div>
-                </>
-              )}
-
-              {infoTab === 'members' && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold uppercase tracking-wider ng-muted">
-                      Members ({members.length})
-                    </span>
-                    {canEditInfo && (
-                      <button
-                        type="button"
-                        onClick={() => setAddMemberOpen((v) => !v)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
-                        style={{ color: 'var(--ng-brand-blue)' }}
-                      >
-                        <UserPlus className="w-3.5 h-3.5" />
-                        <span>{addMemberOpen ? 'Done adding' : 'Add members'}</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {addMemberOpen && canEditInfo && (
-                    <div className="p-3 rounded-2xl border ng-border ng-surface-alt space-y-2">
-                      <div className="relative">
-                        <Search className="w-4 h-4 ng-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          type="search"
-                          value={memberSearch}
-                          onChange={(e) => setMemberSearch(e.target.value)}
-                          placeholder="Search user to add..."
-                          className="w-full pl-9 pr-3 py-2 rounded-xl border ng-border ng-surface text-xs outline-none"
-                        />
-                      </div>
-                      <div className="max-h-36 overflow-y-auto space-y-1">
-                        {memberResults.length === 0 ? (
-                          <p className="text-xs ng-muted text-center py-2">No users available to add.</p>
-                        ) : (
-                          memberResults.slice(0, 8).map((u) => (
-                            <div key={u.id} className="flex items-center justify-between gap-2 py-1.5 px-1">
-                              <div className="flex items-center gap-2 min-w-0">
-                                <Avatar src={u.avatarUrl} name={u.displayName} size="xs" />
-                                <span className="text-xs font-semibold truncate">@{u.username}</span>
-                              </div>
-                              <button
-                                type="button"
-                                disabled={busyAction}
-                                onClick={() => void addMember(u.id)}
-                                className="px-2.5 py-1 rounded-lg ng-btn-primary text-[11px] font-semibold shrink-0"
-                              >
-                                Add
-                              </button>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {members.length > 3 && (
-                    <div className="relative">
-                      <Search className="w-4 h-4 ng-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="search"
-                        value={memberFilterQuery}
-                        onChange={(e) => setMemberFilterQuery(e.target.value)}
-                        placeholder="Filter current members..."
-                        className="w-full pl-9 pr-3 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
-                      />
-                    </div>
-                  )}
-
-                  <div className="rounded-2xl border ng-border divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
-                    {members
-                      .filter((m) => {
-                        const fq = memberFilterQuery.trim().toLowerCase();
-                        return (
-                          !fq ||
-                          m.username.toLowerCase().includes(fq) ||
-                          m.displayName.toLowerCase().includes(fq)
-                        );
-                      })
-                      .map((m) => {
-                        const isSelf = m.id === user?.id;
-                        const canManageTarget =
-                          !isSelf &&
-                          isAdmin &&
-                          m.role !== 'owner' &&
-                          (isOwner || m.role === 'member');
-
-                        return (
-                          <div key={m.id} className="p-3 flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setInfoOpen(false);
-                                onNavigateProfile(m.username);
-                              }}
-                              className="flex items-center gap-2.5 min-w-0 text-left"
-                            >
-                              <Avatar src={m.avatarUrl} name={m.displayName} size="sm" />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1 text-xs font-semibold">
-                                  <span className="truncate">{m.displayName}</span>
-                                  {m.hasBadge && <VerifiedBadge size="xs" />}
-                                  {m.role === 'owner' && (
-                                    <span title="Creator & Owner" className="inline-flex shrink-0">
-                                      <Crown className="w-3.5 h-3.5 text-amber-400" />
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[11px] ng-muted truncate">
-                                  @{m.username}
-                                  {m.role !== 'member' ? ` · ${m.role === 'owner' ? 'Owner' : 'Admin'}` : ''}
-                                </div>
-                              </div>
-                            </button>
-
-                            {canManageTarget && (
-                              <div className="flex items-center gap-1 shrink-0">
-                                {m.role === 'member' ? (
-                                  <button
-                                    type="button"
-                                    disabled={busyAction}
-                                    onClick={() => void changeRole(m.id, 'admin')}
-                                    className="px-2 py-1 rounded-lg border ng-border text-[10px] font-semibold hover:opacity-85"
-                                  >
-                                    Make Admin
-                                  </button>
-                                ) : (
-                                  isOwner && (
-                                    <button
-                                      type="button"
-                                      disabled={busyAction}
-                                      onClick={() => void changeRole(m.id, 'member')}
-                                      className="px-2 py-1 rounded-lg border ng-border text-[10px] font-semibold ng-muted hover:opacity-85"
-                                    >
-                                      Demote
-                                    </button>
-                                  )
-                                )}
-                                {isOwner && (
-                                  <button
-                                    type="button"
-                                    disabled={busyAction}
-                                    onClick={() => void transferOwnership(m.id)}
-                                    title="Transfer group ownership"
-                                    className={`px-2 py-1 rounded-lg border text-[10px] font-semibold ${
-                                      confirmTransferUserId === m.id
-                                        ? 'bg-amber-500 text-black border-amber-500'
-                                        : 'ng-border ng-muted hover:opacity-85'
-                                    }`}
-                                  >
-                                    {confirmTransferUserId === m.id ? 'Confirm Owner?' : 'Make Owner'}
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busyAction}
-                                  onClick={() => void kickMember(m.id)}
-                                  className={`px-2 py-1 rounded-lg text-[10px] font-semibold ${
-                                    confirmKickUserId === m.id
-                                      ? 'bg-rose-600 text-white'
-                                      : 'border ng-border text-rose-400 hover:bg-rose-500/10'
-                                  }`}
-                                >
-                                  {confirmKickUserId === m.id ? 'Kick?' : 'Remove'}
-                                </button>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-              )}
-
-              {infoTab === 'media' && (
-                <div className="space-y-5">
-                  <div className="space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold ng-muted uppercase tracking-wider">
-                        Group Polls ({pollMessages.length})
-                      </span>
-                      {canSend && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setInfoOpen(false);
-                            setPollOpen(true);
-                          }}
-                          className="text-xs font-semibold hover:underline"
-                          style={{ color: 'var(--ng-brand-blue)' }}
-                        >
-                          + New Poll
-                        </button>
-                      )}
-                    </div>
-                    {pollMessages.length === 0 ? (
-                      <p className="text-xs ng-muted p-4 rounded-2xl border ng-border ng-surface-alt text-center">
-                        No polls created in this group yet.
-                      </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {pollMessages.map((pm) => (
-                          <div key={pm.id} className="p-3.5 rounded-2xl border ng-border ng-surface-alt space-y-2">
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-1.5 text-xs font-bold">
-                                <BarChart3 className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
-                                <span>{pm.poll!.question}</span>
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setInfoOpen(false);
-                                  window.setTimeout(() => {
-                                    msgRefs.current[pm.id]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                                  }, 80);
-                                }}
-                                className="text-[11px] font-semibold shrink-0 hover:underline"
-                                style={{ color: 'var(--ng-brand-blue)' }}
-                              >
-                                Jump
-                              </button>
-                            </div>
-                            <div className="text-[10px] ng-muted">
-                              {pm.poll!.closed ? 'Closed' : 'Active'} · {pm.poll!.totalVotes} vote
-                              {pm.poll!.totalVotes === 1 ? '' : 's'} · by @{pm.sender.username}
-                            </div>
-                            <div className="space-y-1">
-                              {pm.poll!.options.map((opt, idx) => {
-                                const pct =
-                                  pm.poll!.totalVotes > 0
-                                    ? Math.round((opt.votes / pm.poll!.totalVotes) * 100)
-                                    : 0;
-                                return (
-                                  <button
-                                    key={idx}
-                                    type="button"
-                                    disabled={pm.poll!.closed}
-                                    onClick={() => void togglePollVote(pm.poll!.id, idx)}
-                                    className="w-full relative overflow-hidden rounded-xl border ng-border ng-surface px-3 py-1.5 text-left text-xs disabled:opacity-75"
-                                  >
-                                    <div
-                                      className="absolute inset-y-0 left-0 opacity-20 pointer-events-none"
-                                      style={{ width: `${pct}%`, backgroundColor: 'var(--ng-brand-blue)' }}
-                                    />
-                                    <div className="relative flex items-center justify-between gap-2">
-                                      <span className="inline-flex items-center gap-1 font-medium">
-                                        {opt.votedByMe && <Check className="w-3 h-3 text-[#5b9bff]" strokeWidth={3} />}
-                                        <span>{opt.text}</span>
-                                      </span>
-                                      <span className="text-[10px] font-mono-num ng-muted">
-                                        {pct}% ({opt.votes})
-                                      </span>
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="space-y-2.5">
-                    <div className="text-xs font-bold ng-muted uppercase tracking-wider">
-                      Shared Media ({sharedMedia.length})
-                    </div>
-                    {sharedMedia.length === 0 ? (
-                      <p className="text-xs ng-muted p-4 rounded-2xl border ng-border ng-surface-alt text-center">
-                        Photos and videos shared in this group will appear here.
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5">
-                        {sharedMedia.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() =>
-                              onOpenLightbox({
-                                url: item.mediaUrl,
-                                kind: item.mediaKind,
-                                senderName: `@${item.senderUsername}`,
-                                isViewOnce: false,
-                              })
-                            }
-                            className="aspect-square rounded-xl overflow-hidden bg-black/15 border ng-border relative"
-                          >
-                            {item.mediaKind === 'video' ? (
-                              <video src={item.mediaUrl} muted className="w-full h-full object-cover" />
-                            ) : (
-                              <img src={item.mediaUrl} alt="Shared media" className="w-full h-full object-cover" />
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
+            <CircleDetailsPanel
+              group={group}
+              members={members}
+              messages={messages}
+              sharedMedia={sharedMedia}
+              pollMessages={pollMessages}
+              user={user}
+              canEditInfo={canEditInfo}
+              isAdmin={isAdmin}
+              isOwner={isOwner}
+              onClose={() => setInfoOpen(false)}
+              onOpenSearch={() => {
+                setInfoOpen(false);
+                setGroupSearchOpen(true);
+              }}
+              onNavigateProfile={onNavigateProfile}
+              onOpenLightbox={onOpenLightbox}
+              onGroupUpdated={(updated) => {
+                setGroup(updated);
+                onGroupUpdated(updated);
+              }}
+              onGroupLeftOrDeleted={onGroupLeftOrDeleted}
+              onStartCall={onStartCall}
+              onStartNewGroup={onStartNewGroup}
+              onRefresh={fetchThread}
+            />
           </div>
         </div>
       )}

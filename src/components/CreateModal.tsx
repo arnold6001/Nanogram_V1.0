@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
-import { Clapperboard, Clock, FileText, GripVertical, ImagePlus, MapPin, Music, Pause, Play, Plus, Scissors, Sparkles, Tag, Trash2, UploadCloud, Users, X } from 'lucide-react';
+import { Camera, Check, ChevronDown, Clapperboard, Clock, FileText, Globe, Grid, GripVertical, ImagePlus, MapPin, Music, Pause, Play, Plus, RefreshCw, Scissors, Sparkles, Tag, Trash2, UploadCloud, Users, X, Zap, ZapOff } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -9,9 +9,9 @@ import {
   subscribeOfflineQueue,
   type OfflineDraftItem,
 } from '../lib/offlineCache';
+import { registerManagedAudio, registerMediaStopCallback } from '../lib/mediaControl';
 import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
 import { ChronicleAlsoShareSheet } from './ChronicleShareSheets';
-import { CreateGroupForm } from './CreateGroupModal';
 import { PhotoPostStudio } from './PhotoPostStudio';
 import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { VideoTrimmerModal } from './VideoTrimmerModal';
@@ -22,12 +22,12 @@ import {
   type SearchableUser,
 } from './RichText';
 
-export type CreateMode = 'post' | 'chronicle' | 'insight' | 'group';
+export type CreateMode = 'post' | 'chronicle' | 'insight' | 'sneakPeek' | 'reel';
 
 interface CreateModalProps {
   initialMode?: CreateMode;
   onClose: () => void;
-  onCreated: (mode: CreateMode, groupId?: number) => void;
+  onCreated: (mode: CreateMode) => void;
 }
 
 interface PendingTag {
@@ -89,6 +89,129 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     caption: string;
   } | null>(null);
 
+  // Camera Studio State
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [flashOn, setFlashOn] = useState(false);
+  const [screenFlashing, setScreenFlashing] = useState(false);
+  const [gridOn, setGridOn] = useState(false);
+  const [audience, setAudience] = useState<'Friends' | 'Public'>('Friends');
+  const [showAudienceMenu, setShowAudienceMenu] = useState(false);
+  const [cameraStatus, setCameraStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [cameraError, setCameraError] = useState('');
+  const [cameraAttempt, setCameraAttempt] = useState(0);
+  const [capturedPreview, setCapturedPreview] = useState<{
+    file: File;
+    previewUrl: string;
+    enhanced: boolean;
+  } | null>(null);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stopCameraStream = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+  };
+
+  useEffect(() => {
+    if (!['sneakPeek', 'reel'].includes(mode) || capturedPreview) {
+      stopCameraStream();
+      setCameraStatus('idle');
+      return;
+    }
+
+    let cancelled = false;
+    setCameraStatus('loading');
+    setCameraError('');
+
+    const startCamera = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (!cancelled) {
+          setCameraStatus('error');
+          setCameraError('Live camera preview is not supported in this browser. Tap Take Photo below.');
+        }
+        return;
+      }
+
+      const wantAudio = mode === 'reel';
+      const constraintCandidates: MediaStreamConstraints[] = [
+        {
+          video: {
+            facingMode: { ideal: cameraFacing },
+            width: { ideal: 1080 },
+            height: { ideal: 1440 },
+          },
+          audio: wantAudio,
+        },
+        {
+          video: { facingMode: cameraFacing },
+          audio: false,
+        },
+        {
+          video: true,
+          audio: false,
+        },
+      ];
+
+      let acquired: MediaStream | null = null;
+      let lastErr: unknown = null;
+
+      for (const constraints of constraintCandidates) {
+        try {
+          acquired = await navigator.mediaDevices.getUserMedia(constraints);
+          break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (cancelled) {
+        acquired?.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
+      if (!acquired) {
+        setCameraStatus('error');
+        const msg = lastErr instanceof Error ? lastErr.message : '';
+        setCameraError(
+          msg.toLowerCase().includes('denied') || msg.toLowerCase().includes('permission')
+            ? 'Camera permission is blocked. Allow camera access or tap Take Photo below.'
+            : 'Could not open live camera preview. Tap Take Photo or Retry.'
+        );
+        return;
+      }
+
+      stopCameraStream();
+      cameraStreamRef.current = acquired;
+      const videoEl = cameraVideoRef.current;
+      if (videoEl) {
+        videoEl.srcObject = acquired;
+        videoEl.muted = true;
+        videoEl.playsInline = true;
+        try {
+          await videoEl.play();
+        } catch {
+          // onCanPlay / onLoadedMetadata will still reveal preview
+        }
+        if (videoEl.videoWidth > 0 && videoEl.readyState >= 2) {
+          setCameraStatus('ready');
+        }
+      }
+    };
+
+    void startCamera();
+
+    return () => {
+      cancelled = true;
+      stopCameraStream();
+    };
+  }, [mode, cameraFacing, cameraAttempt, capturedPreview]);
+
   const mentionQuery = mode === 'chronicle' ? null : getActiveMentionQuery(caption);
   const totalDraftsCount = drafts.length + offlineDrafts.length;
 
@@ -122,6 +245,10 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     if (!audioRef.current) {
       audioRef.current = new Audio();
       audioRef.current.preload = 'auto';
+      registerManagedAudio(audioRef.current);
+      registerMediaStopCallback(() => {
+        setPlayingId(null);
+      });
       audioRef.current.addEventListener('timeupdate', () => {
         const el = audioRef.current;
         if (!el) return;
@@ -250,12 +377,12 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   }, [user]);
 
   const handleSaveDraft = async () => {
-    if (mode === 'group') return;
     if (!caption.trim()) {
       setError('Write a caption first to save a draft.');
       return;
     }
-    const draftMode: 'post' | 'chronicle' | 'insight' = mode;
+    const draftMode: 'post' | 'chronicle' | 'insight' =
+      mode === 'sneakPeek' || mode === 'reel' ? 'post' : mode;
     setDraftBusy(true);
     setError('');
     setDraftNotice('');
@@ -579,6 +706,454 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     );
   }
 
+  if (['sneakPeek', 'reel'].includes(mode)) {
+    const handleNativePhotoPicked = (f: File | undefined) => {
+      if (!f) return;
+      if (f.type.startsWith('video/')) {
+        setMediaSlides([{ file: f, previewUrl: URL.createObjectURL(f), kind: 'video' }]);
+        setMode('post');
+        return;
+      }
+      if (capturedPreview) {
+        URL.revokeObjectURL(capturedPreview.previewUrl);
+      }
+      setCapturedPreview({ file: f, previewUrl: URL.createObjectURL(f), enhanced: false });
+    };
+
+    const handleCaptureShutter = async () => {
+      const video = cameraVideoRef.current;
+      const streamReady =
+        cameraStatus === 'ready' &&
+        video &&
+        video.videoWidth > 0 &&
+        video.videoHeight > 0 &&
+        video.readyState >= 2;
+
+      if (!streamReady) {
+        // Fallback to native device camera so the user ALWAYS gets a visible photo
+        nativeCameraInputRef.current?.click();
+        return;
+      }
+
+      if (flashOn) {
+        setScreenFlashing(true);
+        // Attempt hardware torch briefly if supported
+        const track = cameraStreamRef.current?.getVideoTracks?.()[0];
+        if (track && 'applyConstraints' in track) {
+          try {
+            await track.applyConstraints({ advanced: [{ torch: true } as MediaTrackConstraintSet] });
+          } catch {
+            // ignore unsupported torch
+          }
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, 140));
+      }
+
+      try {
+        const w = video.videoWidth;
+        const h = video.videoHeight;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          nativeCameraInputRef.current?.click();
+          return;
+        }
+        if (cameraFacing === 'user') {
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(video, 0, 0, w, h);
+
+        // Quick brightness check so we never hand the user a solid black frame
+        const sample = ctx.getImageData(
+          Math.floor(w * 0.25),
+          Math.floor(h * 0.25),
+          Math.min(40, Math.floor(w * 0.5)),
+          Math.min(40, Math.floor(h * 0.5))
+        ).data;
+        let brightnessSum = 0;
+        for (let i = 0; i < sample.length; i += 4) {
+          brightnessSum += sample[i] + sample[i + 1] + sample[i + 2];
+        }
+        const avgBrightness = brightnessSum / Math.max(1, (sample.length / 4) * 3);
+        if (avgBrightness < 3) {
+          setCameraError('Camera frame looked blank. Try taking the photo with your device camera.');
+          nativeCameraInputRef.current?.click();
+          return;
+        }
+
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.94)
+        );
+        if (!blob) {
+          nativeCameraInputRef.current?.click();
+          return;
+        }
+        const fileObj = new File([blob], `nanogram-${mode}-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        if (capturedPreview) {
+          URL.revokeObjectURL(capturedPreview.previewUrl);
+        }
+        setCapturedPreview({
+          file: fileObj,
+          previewUrl: URL.createObjectURL(fileObj),
+          enhanced: false,
+        });
+      } finally {
+        if (flashOn) {
+          const track = cameraStreamRef.current?.getVideoTracks?.()[0];
+          if (track && 'applyConstraints' in track) {
+            try {
+              await track.applyConstraints({ advanced: [{ torch: false } as MediaTrackConstraintSet] });
+            } catch {
+              // ignore
+            }
+          }
+          window.setTimeout(() => setScreenFlashing(false), 180);
+        }
+      }
+    };
+
+    const handleConfirmCaptured = async () => {
+      if (!capturedPreview) return;
+      let finalFile = capturedPreview.file;
+      let finalPreviewUrl = capturedPreview.previewUrl;
+
+      if (capturedPreview.enhanced) {
+        try {
+          const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = reject;
+            el.src = capturedPreview.previewUrl;
+          });
+          const c = document.createElement('canvas');
+          c.width = img.naturalWidth || 1080;
+          c.height = img.naturalHeight || 1350;
+          const ctx = c.getContext('2d');
+          if (ctx) {
+            ctx.filter = 'contrast(1.08) saturate(1.16) brightness(1.05)';
+            ctx.drawImage(img, 0, 0, c.width, c.height);
+            const blob = await new Promise<Blob | null>((resolve) =>
+              c.toBlob((b) => resolve(b), 'image/jpeg', 0.94)
+            );
+            if (blob) {
+              finalFile = new File([blob], `nanogram-${mode}-${Date.now()}.jpg`, {
+                type: 'image/jpeg',
+              });
+              finalPreviewUrl = URL.createObjectURL(finalFile);
+            }
+          }
+        } catch {
+          // keep original if canvas enhance fails
+        }
+      }
+
+      setMediaSlides([{ file: finalFile, previewUrl: finalPreviewUrl, kind: 'image' }]);
+      setCapturedPreview(null);
+      setMode('post');
+    };
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black text-white flex flex-col justify-between p-4 select-none">
+        {/* Hidden native device camera fallback input */}
+        <input
+          ref={nativeCameraInputRef}
+          type="file"
+          accept="image/*"
+          capture={cameraFacing === 'user' ? 'user' : 'environment'}
+          onChange={(e) => {
+            handleNativePhotoPicked(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+          className="sr-only"
+        />
+
+        {screenFlashing && (
+          <div className="fixed inset-0 z-[60] bg-white pointer-events-none transition-opacity" />
+        )}
+
+        <div className="flex items-center justify-between pt-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (capturedPreview) {
+                URL.revokeObjectURL(capturedPreview.previewUrl);
+                setCapturedPreview(null);
+              } else {
+                stopCameraStream();
+                onClose();
+              }
+            }}
+            aria-label="Close camera studio"
+            className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center hover:bg-white/20 transition-colors"
+          >
+            <X className="w-5 h-5 text-white" />
+          </button>
+          <h2 className="font-display text-base font-bold capitalize">
+            {capturedPreview
+              ? 'Preview sneak peek'
+              : `New ${mode === 'sneakPeek' ? 'sneak peek' : mode}`}
+          </h2>
+          <button
+            type="button"
+            onClick={() => setGridOn((v) => !v)}
+            aria-label="Toggle grid"
+            className={`w-10 h-10 rounded-full flex items-center justify-center transition-colors ${
+              gridOn ? 'bg-white text-black' : 'bg-white/10 text-white hover:bg-white/20'
+            }`}
+          >
+            <Grid className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="relative flex-1 my-3 rounded-3xl overflow-hidden bg-zinc-900 border border-white/10 flex items-center justify-center">
+          {capturedPreview ? (
+            <img
+              src={capturedPreview.previewUrl}
+              alt="Captured sneak peek"
+              className="w-full h-full object-contain bg-black transition-all duration-200"
+              style={{
+                filter: capturedPreview.enhanced
+                  ? 'contrast(1.08) saturate(1.16) brightness(1.05)'
+                  : 'none',
+              }}
+            />
+          ) : (
+            <>
+              <video
+                ref={cameraVideoRef}
+                playsInline
+                muted
+                autoPlay
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  void v.play().catch(() => {});
+                  if (v.videoWidth > 0) setCameraStatus('ready');
+                }}
+                onCanPlay={(e) => {
+                  if (e.currentTarget.videoWidth > 0) setCameraStatus('ready');
+                }}
+                onPlaying={(e) => {
+                  if (e.currentTarget.videoWidth > 0) setCameraStatus('ready');
+                }}
+                className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-200 ${
+                  cameraStatus === 'ready' ? 'opacity-100' : 'opacity-0'
+                }`}
+                style={{ transform: cameraFacing === 'user' ? 'scaleX(-1)' : 'none' }}
+              />
+
+              {cameraStatus !== 'ready' && (
+                <div className="absolute inset-0 bg-gradient-to-br from-zinc-900 via-neutral-900 to-black flex flex-col items-center justify-center p-6 text-center gap-3">
+                  <div className="w-16 h-16 rounded-full bg-white/10 flex items-center justify-center">
+                    <Camera className={`w-8 h-8 text-white/75 ${cameraStatus === 'loading' ? 'animate-pulse' : ''}`} />
+                  </div>
+                  <div className="space-y-1 max-w-xs">
+                    <p className="text-sm font-semibold text-white">
+                      {cameraStatus === 'loading'
+                        ? 'Starting camera preview...'
+                        : 'Nanogram Camera Studio'}
+                    </p>
+                    <p className="text-xs text-white/60">
+                      {cameraError || 'Allow camera access or tap Take Photo below to snap a clear picture.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => nativeCameraInputRef.current?.click()}
+                      className="px-4 py-2.5 rounded-full bg-white text-black text-xs font-bold inline-flex items-center gap-1.5 shadow-lg hover:bg-white/90"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>Take Photo</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCameraAttempt((n) => n + 1)}
+                      className="px-4 py-2.5 rounded-full bg-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-white/25"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Retry Camera</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {gridOn && (
+                <div className="absolute inset-0 pointer-events-none grid grid-cols-3 grid-rows-3 border border-white/20">
+                  <div className="border-r border-b border-white/20" />
+                  <div className="border-r border-b border-white/20" />
+                  <div className="border-b border-white/20" />
+                  <div className="border-r border-b border-white/20" />
+                  <div className="border-r border-b border-white/20" />
+                  <div className="border-b border-white/20" />
+                  <div className="border-r border-white/20" />
+                  <div className="border-r border-white/20" />
+                  <div />
+                </div>
+              )}
+
+              <div className="absolute top-4 right-4 flex flex-col gap-3 z-20">
+                <button
+                  type="button"
+                  onClick={() => setFlashOn((v) => !v)}
+                  aria-label="Toggle flash"
+                  className="w-11 h-11 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/80"
+                >
+                  {flashOn ? (
+                    <Zap className="w-5 h-5 text-amber-400 fill-amber-400" />
+                  ) : (
+                    <ZapOff className="w-5 h-5 text-white/70" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCameraFacing((f) => (f === 'user' ? 'environment' : 'user'))}
+                  aria-label="Flip camera"
+                  className="w-11 h-11 rounded-full bg-black/60 backdrop-blur-md flex items-center justify-center text-white hover:bg-black/80"
+                >
+                  <RefreshCw className="w-5 h-5 text-white" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+
+        {capturedPreview ? (
+          <div className="space-y-3 pb-2">
+            <div className="flex items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setCapturedPreview((prev) =>
+                    prev ? { ...prev, enhanced: !prev.enhanced } : prev
+                  )
+                }
+                className={`px-4 py-2 rounded-full text-xs font-semibold inline-flex items-center gap-1.5 border transition-colors ${
+                  capturedPreview.enhanced
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                    : 'bg-white/10 border-white/15 text-white'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>{capturedPreview.enhanced ? 'Enhanced' : 'Auto Enhance'}</span>
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  URL.revokeObjectURL(capturedPreview.previewUrl);
+                  setCapturedPreview(null);
+                }}
+                className="py-3.5 rounded-2xl bg-white/12 hover:bg-white/20 text-sm font-semibold text-white"
+              >
+                Retake
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmCaptured()}
+                className="py-3.5 rounded-2xl bg-[#0095f6] hover:bg-[#1aa3ff] text-sm font-bold text-white"
+              >
+                Use Photo
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4 pb-2">
+            <div className="relative flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowAudienceMenu((v) => !v)}
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/15 backdrop-blur-md text-xs font-semibold text-white shadow-lg hover:bg-white/25 transition-colors"
+              >
+                <Users className="w-4 h-4 text-[#0095f6]" />
+                <span>{audience}</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+              </button>
+
+              {showAudienceMenu && (
+                <div className="absolute bottom-12 bg-[#1a1f26] border border-white/15 rounded-2xl p-2 shadow-2xl z-30 min-w-[160px] space-y-1">
+                  {(['Friends', 'Public'] as const).map((opt) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        setAudience(opt);
+                        setShowAudienceMenu(false);
+                      }}
+                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                        audience === opt ? 'bg-[#0095f6] text-white' : 'hover:bg-white/10 text-white/80'
+                      }`}
+                    >
+                      <span>{opt}</span>
+                      {audience === opt && <Check className="w-3.5 h-3.5" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-around">
+              <label className="p-3 rounded-2xl bg-white/10 hover:bg-white/20 cursor-pointer flex flex-col items-center gap-1 text-[11px] text-white/80">
+                <input
+                  type="file"
+                  accept="image/*,video/*"
+                  onChange={(e) => handleNativePhotoPicked(e.target.files?.[0])}
+                  className="sr-only"
+                />
+                <ImagePlus className="w-5 h-5" />
+                <span>Gallery</span>
+              </label>
+
+              <button
+                type="button"
+                onClick={() => void handleCaptureShutter()}
+                aria-label="Capture photo"
+                className="w-20 h-20 rounded-full border-4 border-white flex items-center justify-center p-1 cursor-pointer hover:scale-105 transition-transform"
+              >
+                <div className="w-16 h-16 rounded-full bg-white transition-transform active:scale-90" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  stopCameraStream();
+                  setMode('post');
+                }}
+                className="p-3 rounded-2xl bg-white/10 hover:bg-white/25 cursor-pointer flex flex-col items-center gap-1 text-[11px] text-white"
+              >
+                <Plus className="w-5 h-5" />
+                <span>Studio</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-white/10 text-center">
+              {[
+                { id: 'post' as const, label: 'POST' },
+                { id: 'chronicle' as const, label: 'CHRONICLE' },
+                { id: 'sneakPeek' as const, label: 'SNEAK PEEKS' },
+                { id: 'reel' as const, label: 'REEL' },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setMode(tab.id)}
+                  className={`py-1.5 text-[11px] font-bold tracking-wider transition-colors ${
+                    mode === tab.id ? 'text-white border-b-2 border-white' : 'text-white/50 hover:text-white/80'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   // Open 60-second video trimmer when a long video is chosen for a Chronicle
   if (trimSourceFile) {
     return (
@@ -814,12 +1389,12 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         </div>
 
         {/* Mode Segmented Control */}
-        <div className="grid grid-cols-4 gap-1 p-1 rounded-xl ng-surface-alt border ng-border">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl ng-surface-alt border ng-border">
           {[
             { id: 'post' as const, label: 'Post', icon: ImagePlus },
+            { id: 'sneakPeek' as const, label: 'Sneak Peek', icon: Camera },
             { id: 'chronicle' as const, label: 'Chronicle', icon: Clock },
             { id: 'insight' as const, label: 'Insight', icon: Clapperboard },
-            { id: 'group' as const, label: 'Group', icon: Users },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = mode === tab.id;
@@ -848,17 +1423,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           })}
         </div>
 
-        {mode === 'group' ? (
-          <CreateGroupForm
-            embedded
-            onCancel={() => setMode('post')}
-            onCreated={(group) => {
-              onCreated('group', group.id);
-              onClose();
-            }}
-          />
-        ) : (
-        <>
+
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs ng-muted">
             {mode === 'post' && 'Photos or videos published to the main feed. Tap the image to tag people or type @ to mention.'}
@@ -1429,8 +1994,6 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
             </div>
           </div>
         </form>
-        </>
-        )}
       </div>
 
       <SongPickerSheet

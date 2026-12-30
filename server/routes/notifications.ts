@@ -742,4 +742,64 @@ router.delete('/:id', requireAuth, (req: AuthedRequest, res) => {
   res.json({ ok: true });
 });
 
+// POST /api/notifications/quick-like — quick like from push notification action button
+router.post('/quick-like', requireAuth, (req: AuthedRequest, res) => {
+  const parsed = z
+    .object({
+      postId: z.number().int().positive().nullable().optional(),
+      actorId: z.number().int().positive().nullable().optional(),
+      groupId: z.number().int().positive().nullable().optional(),
+      notificationId: z.number().int().positive().nullable().optional(),
+    })
+    .safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Invalid like request.' });
+    return;
+  }
+
+  const db = getDb();
+  const userId = req.user!.id;
+  const { postId, actorId, groupId, notificationId } = parsed.data;
+
+  if (postId) {
+    db.prepare('INSERT OR IGNORE INTO likes (user_id, post_id, target_id, target_type, created_at) VALUES (?, ?, ?, ?, ?)').run(
+      userId,
+      postId,
+      postId,
+      'post',
+      Date.now()
+    );
+  } else if (groupId) {
+    db.prepare('INSERT INTO group_messages (group_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)').run(
+      groupId,
+      userId,
+      '❤️',
+      Date.now()
+    );
+  } else if (actorId && actorId !== userId) {
+    db.prepare('INSERT INTO messages (sender_id, receiver_id, body, created_at) VALUES (?, ?, ?, ?)').run(
+      userId,
+      actorId,
+      '❤️',
+      Date.now()
+    );
+  }
+
+  if (notificationId) {
+    db.prepare('UPDATE notifications SET read_at = ? WHERE id = ? AND recipient_id = ?').run(
+      Date.now(),
+      notificationId,
+      userId
+    );
+  } else if (actorId) {
+    db.prepare('UPDATE notifications SET read_at = ? WHERE actor_id = ? AND recipient_id = ? AND read_at IS NULL').run(
+      Date.now(),
+      actorId,
+      userId
+    );
+  }
+
+  res.json({ ok: true });
+});
+
 export default router;

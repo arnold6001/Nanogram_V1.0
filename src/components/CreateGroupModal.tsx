@@ -1,7 +1,7 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { Camera, Check, Lock, Search, Shield, Users, X } from 'lucide-react';
+import { useEffect, useState, type FormEvent } from 'react';
+import { ArrowLeft, Check, Plus, Search, Users, X } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import type { ChatThemeId, GroupChatSummary, UserSummary } from '../types';
+import type { GroupChatSummary, UserSummary } from '../types';
 import { Avatar } from './Avatar';
 import { VerifiedBadge } from './VerifiedBadge';
 
@@ -11,21 +11,14 @@ interface CreateGroupFormProps {
   embedded?: boolean;
 }
 
-const GROUP_THEMES: Array<{ id: ChatThemeId; label: string; swatch: string }> = [
-  { id: 'berry', label: 'Midnight Berry', swatch: '#a855f7' },
-  { id: 'ocean', label: 'Ocean Pulse', swatch: '#2563eb' },
-  { id: 'emerald', label: 'Emerald Glow', swatch: '#10b981' },
-  { id: 'classic', label: 'Nanogram Blue', swatch: '#0095f6' },
-];
-
-export function CreateGroupForm({ onCancel, onCreated, embedded = false }: CreateGroupFormProps) {
+/**
+ * Multi-step Nanogram group chat creation flow inspired by modern mobile messengers:
+ * Step 1: Add participants (search + checkbox list + Next button)
+ * Step 2: New group chat (optional group name + participant count + "+ Add friends" + Create group chat)
+ */
+export function CreateGroupForm({ onCancel, onCreated }: CreateGroupFormProps) {
+  const [step, setStep] = useState<'participants' | 'details'>('participants');
   const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [avatarUrl, setAvatarUrl] = useState('');
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [onlyAdminsSend, setOnlyAdminsSend] = useState(false);
-  const [onlyAdminsEdit, setOnlyAdminsEdit] = useState(true);
-  const [themeId, setThemeId] = useState<ChatThemeId>('berry');
   const [search, setSearch] = useState('');
   const [results, setResults] = useState<UserSummary[]>([]);
   const [selectedUsers, setSelectedUsers] = useState<UserSummary[]>([]);
@@ -46,37 +39,12 @@ export function CreateGroupForm({ onCancel, onCreated, embedded = false }: Creat
           }
         })
         .catch(() => {});
-    }, 180);
+    }, 150);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
   }, [search]);
-
-  const handleAvatarUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingAvatar(true);
-    setError('');
-    try {
-      const formData = new FormData();
-      formData.append('media', file);
-      const res = await apiRequest<{ mediaUrl: string; mediaKind: string }>('/api/messages/upload', {
-        method: 'POST',
-        body: formData,
-      });
-      if (res.mediaKind === 'image') {
-        setAvatarUrl(res.mediaUrl);
-      } else {
-        setError('Choose a photo for the group icon.');
-      }
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setUploadingAvatar(false);
-      e.target.value = '';
-    }
-  };
 
   const toggleMember = (member: UserSummary) => {
     setSelectedUsers((prev) =>
@@ -86,223 +54,212 @@ export function CreateGroupForm({ onCancel, onCreated, embedded = false }: Creat
     );
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!name.trim() || creating) return;
+  const handleSubmit = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (creating || selectedUsers.length === 0) return;
     setCreating(true);
     setError('');
     try {
+      const fallbackName =
+        selectedUsers
+          .slice(0, 3)
+          .map((u) => u.displayName.split(' ')[0] || u.username)
+          .join(', ') || 'New Group';
+      const finalName = name.trim() || fallbackName.slice(0, 64);
+
       const res = await apiRequest<{ group: GroupChatSummary }>('/api/groups', {
         method: 'POST',
         body: {
-          name: name.trim(),
-          description: description.trim(),
-          avatarUrl,
+          name: finalName,
+          description: '',
+          avatarUrl: '',
           memberIds: selectedUsers.map((u) => u.id),
-          onlyAdminsSend,
-          onlyAdminsEdit,
-          themeId,
+          onlyAdminsSend: false,
+          onlyAdminsEdit: false,
+          themeId: 'classic',
         },
       });
       onCreated(res.group);
     } catch (err) {
-      setError((err as Error).message || 'Could not create group.');
+      setError((err as Error).message || 'Could not create group chat.');
     } finally {
       setCreating(false);
     }
   };
 
-  return (
-    <form onSubmit={handleSubmit} className="space-y-4">
-      <div className="flex items-center gap-3.5">
-        <label className="relative w-16 h-16 rounded-2xl border ng-border ng-surface-alt flex items-center justify-center cursor-pointer overflow-hidden shrink-0 hover:opacity-85">
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp,image/gif"
-            onChange={handleAvatarUpload}
-            className="sr-only"
-          />
-          {avatarUrl ? (
-            <img src={avatarUrl} alt="Group avatar" className="w-full h-full object-cover" />
-          ) : (
-            <div className="flex flex-col items-center gap-0.5 ng-muted">
-              <Camera className="w-5 h-5" />
-              <span className="text-[10px] font-medium">{uploadingAvatar ? '...' : 'Photo'}</span>
-            </div>
-          )}
-        </label>
-        <div className="flex-1 min-w-0 space-y-2">
-          <input
-            type="text"
-            required
-            maxLength={64}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder="Group name (e.g. Weekend Crew)"
-            className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]"
-            style={{ color: 'var(--ng-text)' }}
-          />
-          <input
-            type="text"
-            maxLength={240}
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Group topic or rules (optional)"
-            className="w-full px-3.5 py-2 rounded-xl border ng-border ng-surface-alt text-xs outline-none min-h-[38px]"
-            style={{ color: 'var(--ng-text)' }}
-          />
+  if (step === 'participants') {
+    return (
+      <div className="flex flex-col h-[76vh] max-h-[640px]">
+        {/* Header */}
+        <div className="flex items-center gap-3 pb-3 border-b ng-border shrink-0">
+          <button
+            type="button"
+            onClick={onCancel}
+            aria-label="Back"
+            className="w-9 h-9 -ml-1 rounded-full flex items-center justify-center hover:bg-white/10"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <h2 className="font-display text-lg font-bold">Add participants</h2>
         </div>
-      </div>
 
-      {/* Selected members strip */}
-      {selectedUsers.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {selectedUsers.map((u) => (
-            <button
-              key={u.id}
-              type="button"
-              onClick={() => toggleMember(u)}
-              className="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-full border ng-border ng-surface-alt text-xs font-medium hover:opacity-80"
-            >
-              <Avatar src={u.avatarUrl} name={u.displayName} size="xs" />
-              <span>@{u.username}</span>
-              <X className="w-3 h-3 ng-muted" />
-            </button>
-          ))}
+        {/* Search Pill */}
+        <div className="py-3 shrink-0">
+          <div className="relative">
+            <Search className="w-4 h-4 ng-muted absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search"
+              className="w-full pl-11 pr-4 py-2.5 rounded-full ng-surface-alt text-sm outline-none border border-white/10 focus:border-[#0095f6]"
+              style={{ color: 'var(--ng-text)' }}
+            />
+          </div>
         </div>
-      )}
 
-      {/* Search & add members */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <label className="text-xs font-semibold ng-muted">
-            Add members ({selectedUsers.length} selected)
-          </label>
-          <span className="text-[11px] ng-muted">You are the Group Owner & Admin</span>
-        </div>
-        <div className="relative">
-          <Search className="w-4 h-4 ng-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search people by username or name..."
-            className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs outline-none min-h-[42px]"
-            style={{ color: 'var(--ng-text)' }}
-          />
-        </div>
-        <div className="max-h-40 overflow-y-auto rounded-xl border ng-border divide-y" style={{ borderColor: 'var(--ng-border)' }}>
+        {/* Participants Checklist (square checkbox right-aligned) */}
+        <div className="flex-1 overflow-y-auto divide-y divide-white/5 -mx-1 px-1">
           {results.length === 0 ? (
-            <p className="text-xs ng-muted text-center py-4">No matching accounts found.</p>
+            <p className="text-sm ng-muted text-center py-12">No matching people found.</p>
           ) : (
-            results.slice(0, 12).map((person) => {
-              const selected = selectedUsers.some((u) => u.id === person.id);
+            results.map((person) => {
+              const checked = selectedUsers.some((u) => u.id === person.id);
               return (
                 <button
                   key={person.id}
                   type="button"
                   onClick={() => toggleMember(person)}
-                  className="w-full px-3 py-2 flex items-center justify-between gap-2.5 text-left hover:bg-black/5 dark:hover:bg-white/5 min-h-[48px]"
+                  className="w-full py-2.5 px-2 flex items-center justify-between gap-3 text-left rounded-xl hover:bg-white/5 transition-colors"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Avatar src={person.avatarUrl} name={person.displayName} size="xs" />
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Avatar src={person.avatarUrl} name={person.displayName} size="md" className="shrink-0" />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold truncate inline-flex items-center gap-1">
+                      <div className="text-[15px] font-semibold truncate inline-flex items-center gap-1">
                         <span className="truncate">{person.displayName}</span>
                         {person.hasBadge && <VerifiedBadge size="xs" />}
                       </div>
-                      <div className="text-[11px] ng-muted truncate">@{person.username}</div>
+                      <div className="text-xs ng-muted truncate">@{person.username}</div>
                     </div>
                   </div>
                   <span
-                    className={`w-6 h-6 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                      selected ? 'border-transparent text-white' : 'ng-border'
+                    className={`w-5 h-5 rounded-[5px] border-2 flex items-center justify-center shrink-0 transition-colors ${
+                      checked ? 'bg-[#0095f6] border-[#0095f6] text-white' : 'border-white/40 bg-transparent'
                     }`}
-                    style={selected ? { backgroundColor: 'var(--ng-brand-blue)' } : undefined}
                   >
-                    {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
+                    {checked && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
                   </span>
                 </button>
               );
             })
           )}
         </div>
+
+        {/* Bottom Next Button */}
+        <div className="pt-3 border-t ng-border shrink-0">
+          <button
+            type="button"
+            disabled={selectedUsers.length === 0}
+            onClick={() => setStep('details')}
+            className="w-full py-3 rounded-xl text-[15px] font-semibold transition-colors disabled:opacity-40 disabled:bg-white/15 bg-[#0095f6] hover:bg-[#19a2ff] text-white"
+          >
+            Next{selectedUsers.length > 0 ? ` (${selectedUsers.length})` : ''}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <form onSubmit={handleSubmit} className="flex flex-col h-[76vh] max-h-[640px]">
+      {/* Header */}
+      <div className="flex items-center gap-3 pb-3 border-b ng-border shrink-0">
+        <button
+          type="button"
+          onClick={() => setStep('participants')}
+          aria-label="Back to participants"
+          className="w-9 h-9 -ml-1 rounded-full flex items-center justify-center hover:bg-white/10"
+        >
+          <ArrowLeft className="w-5 h-5" />
+        </button>
+        <h2 className="font-display text-lg font-bold">New group chat</h2>
       </div>
 
-      {/* Admin Authorities & Chat Theme */}
-      <div className="space-y-2 rounded-2xl border ng-border p-3.5 ng-surface-alt">
-        <div className="flex items-center gap-1.5 text-xs font-semibold">
-          <Shield className="w-3.5 h-3.5" style={{ color: 'var(--ng-brand-blue)' }} />
-          <span>Admin authorities</span>
+      <div className="flex-1 overflow-y-auto py-4 space-y-5">
+        {/* Name your new chat */}
+        <div className="space-y-2">
+          <label className="text-sm font-bold block">Name your new chat</label>
+          <input
+            type="text"
+            maxLength={64}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Group name (optional)"
+            className="w-full px-4 py-3 rounded-xl border border-white/25 ng-surface-alt text-[15px] outline-none focus:border-[#0095f6]"
+            style={{ color: 'var(--ng-text)' }}
+          />
         </div>
-        <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
-          <div className="min-w-0">
-            <div className="text-xs font-medium">Only admins can send messages</div>
-            <div className="text-[11px] ng-muted">Turn on for announcement-only groups</div>
+
+        {/* Participant count + "+ Add friends" */}
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-sm font-bold">
+              {selectedUsers.length} Participant{selectedUsers.length === 1 ? '' : 's'}
+            </span>
+            <button
+              type="button"
+              onClick={() => setStep('participants')}
+              className="inline-flex items-center gap-1 text-sm font-semibold text-[#3897f0] hover:underline"
+            >
+              <Plus className="w-4 h-4" />
+              <span>Add friends</span>
+            </button>
           </div>
-          <input
-            type="checkbox"
-            checked={onlyAdminsSend}
-            onChange={(e) => setOnlyAdminsSend(e.target.checked)}
-            className="w-4 h-4 accent-[#0095f6] shrink-0"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-3 cursor-pointer py-1">
-          <div className="min-w-0">
-            <div className="text-xs font-medium inline-flex items-center gap-1">
-              <Lock className="w-3 h-3 ng-muted" />
-              <span>Only admins can edit info & add members</span>
-            </div>
-            <div className="text-[11px] ng-muted">Recommended for creator & team groups</div>
-          </div>
-          <input
-            type="checkbox"
-            checked={onlyAdminsEdit}
-            onChange={(e) => setOnlyAdminsEdit(e.target.checked)}
-            className="w-4 h-4 accent-[#0095f6] shrink-0"
-          />
-        </label>
-        <div className="pt-1.5 flex items-center justify-between gap-2">
-          <span className="text-xs font-medium ng-muted">Group theme</span>
-          <div className="flex items-center gap-2">
-            {GROUP_THEMES.map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setThemeId(t.id)}
-                title={t.label}
-                aria-label={t.label}
-                className={`w-6 h-6 rounded-full border-2 transition-transform ${
-                  themeId === t.id ? 'border-white scale-110' : 'border-transparent opacity-75'
-                }`}
-                style={{ backgroundColor: t.swatch }}
-              />
+
+          <div className="space-y-1">
+            {selectedUsers.map((person) => (
+              <div
+                key={person.id}
+                className="py-2 px-1 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar src={person.avatarUrl} name={person.displayName} size="md" className="shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-[15px] font-semibold truncate inline-flex items-center gap-1">
+                      <span className="truncate">{person.displayName}</span>
+                      {person.hasBadge && <VerifiedBadge size="xs" />}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => toggleMember(person)}
+                  aria-label={`Remove ${person.displayName}`}
+                  className="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center ng-muted"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             ))}
           </div>
         </div>
+
+        {error && (
+          <p className="text-xs px-3 py-2 rounded-xl bg-rose-500/15 text-rose-400">
+            {error}
+          </p>
+        )}
       </div>
 
-      {error && (
-        <p className="text-xs px-3 py-2 rounded-lg" style={{ color: 'var(--ng-danger)', backgroundColor: 'var(--ng-danger-bg)' }}>
-          {error}
-        </p>
-      )}
-
-      <div className="flex items-center justify-end gap-2 pt-1">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="px-4 py-2.5 rounded-xl text-sm font-semibold border ng-border min-h-[44px]"
-        >
-          {embedded ? 'Back' : 'Cancel'}
-        </button>
+      {/* Bottom Create group chat button */}
+      <div className="pt-3 border-t ng-border shrink-0">
         <button
           type="submit"
-          disabled={!name.trim() || creating}
-          className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-45 min-h-[44px] inline-flex items-center gap-1.5"
+          disabled={selectedUsers.length === 0 || creating}
+          className="w-full py-3 rounded-xl bg-[#0064e0] hover:bg-[#0d73f3] text-white text-[15px] font-semibold disabled:opacity-45 inline-flex items-center justify-center gap-2"
         >
           <Users className="w-4 h-4" />
-          <span>{creating ? 'Creating...' : 'Create Group'}</span>
+          <span>{creating ? 'Creating...' : 'Create group chat'}</span>
         </button>
       </div>
     </form>
@@ -319,28 +276,13 @@ export function CreateGroupModal({ open, onClose, onCreated }: CreateGroupModalP
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-[80] bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[80] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg ng-surface border ng-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto shadow-2xl"
+        className="w-full sm:max-w-md ng-surface border ng-border rounded-t-3xl sm:rounded-3xl p-4 sm:p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Users className="w-5 h-5" style={{ color: 'var(--ng-brand-blue)' }} />
-            <h2 className="font-display text-lg font-bold">Create Group Chat</h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center ng-muted hover:bg-white/10"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
         <CreateGroupForm onCancel={onClose} onCreated={onCreated} />
       </div>
     </div>

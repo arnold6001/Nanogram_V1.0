@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from 'react';
 import {
   Archive,
+  AtSign,
   BarChart3,
   Bookmark,
   Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
+  Download,
   Eye,
   Flag,
   Heart,
   HeartOff,
+  ImagePlus,
   Link2,
   MapPin,
   Maximize2,
@@ -26,6 +30,7 @@ import {
   Send,
   Share2,
   ShieldOff,
+  Smile,
   Sparkles,
   Tag,
   Trash2,
@@ -44,6 +49,7 @@ import { Avatar } from './Avatar';
 import { CommentThreadList } from './CommentThread';
 import { MediaFrame } from './MediaFrame';
 import { PostQrModal } from './PostQrModal';
+import { downloadWatermarkedMedia } from '../lib/watermark';
 import { applyMentionSelection, getActiveMentionQuery, MentionDropdown, RichText } from './RichText';
 import { ShareModal } from './ShareModal';
 import { UserListModal } from './UserListModal';
@@ -57,9 +63,19 @@ interface PostCardProps {
   onUpdate: (updated: PostItem) => void;
   onDelete?: (postId: number) => void;
   defaultOpenComments?: boolean;
+  hasActiveChronicle?: boolean;
+  onOpenChronicle?: (userId: number) => void;
 }
 
-export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComments = false }: PostCardProps) {
+export function PostCard({
+  post,
+  onNavigate,
+  onUpdate,
+  onDelete,
+  defaultOpenComments = false,
+  hasActiveChronicle = false,
+  onOpenChronicle,
+}: PostCardProps) {
   const { user } = useAuth();
   const { preferences, matchesHiddenWords } = usePreferences();
   const [repostBusy, setRepostBusy] = useState(false);
@@ -67,6 +83,11 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentText, setCommentText] = useState('');
+  const [commentPhoto, setCommentPhoto] = useState<File | null>(null);
+  const [commentPhotoPreview, setCommentPhotoPreview] = useState<string>('');
+  const [commentSticker, setCommentSticker] = useState<string>('');
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const commentFileRef = useRef<HTMLInputElement | null>(null);
   const [replyingTo, setReplyingTo] = useState<{ id: number; username: string } | null>(null);
   const [forceExpandParentId, setForceExpandParentId] = useState<number | null>(null);
   const [submittingComment, setSubmittingComment] = useState(false);
@@ -83,6 +104,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedCaption, setCopiedCaption] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [likesOpen, setLikesOpen] = useState(false);
   const [collectionBarOpen, setCollectionBarOpen] = useState(false);
@@ -444,23 +466,59 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     window.setTimeout(() => commentInputRef.current?.focus(), 40);
   };
 
-  const submitComment = async (e: FormEvent) => {
+  const clearCommentPhoto = () => {
+    if (commentPhotoPreview) {
+      URL.revokeObjectURL(commentPhotoPreview);
+    }
+    setCommentPhoto(null);
+    setCommentPhotoPreview('');
+    if (commentFileRef.current) commentFileRef.current.value = '';
+  };
+
+  const handleCommentPhotoPick = (file: File | null) => {
+    if (!file || !file.type.startsWith('image/')) return;
+    if (commentPhotoPreview) URL.revokeObjectURL(commentPhotoPreview);
+    setCommentPhoto(file);
+    setCommentPhotoPreview(URL.createObjectURL(file));
+    setStickerPickerOpen(false);
+  };
+
+  const submitComment = async (e: FormEvent, stickerOverride?: string) => {
     e.preventDefault();
     const trimmed = commentText.trim();
-    if (!trimmed || submittingComment) return;
+    const stickerToSend = (stickerOverride ?? commentSticker).trim();
+    if ((!trimmed && !commentPhoto && !stickerToSend) || submittingComment) return;
     setSubmittingComment(true);
     const parentId = replyingTo?.id ?? null;
     try {
-      const res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
-        `/api/posts/${post.id}/comments`,
-        {
-          method: 'POST',
-          body: parentId ? { body: trimmed, parentCommentId: parentId } : { body: trimmed },
-        }
-      );
+      let res: { comment: CommentItem; commentsCount: number };
+      if (commentPhoto) {
+        const fd = new FormData();
+        fd.append('body', trimmed);
+        if (parentId) fd.append('parentCommentId', String(parentId));
+        if (stickerToSend) fd.append('sticker', stickerToSend);
+        fd.append('photo', commentPhoto);
+        res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
+          `/api/posts/${post.id}/comments`,
+          { method: 'POST', body: fd }
+        );
+      } else {
+        const payload: { body: string; parentCommentId?: number; sticker?: string } = {
+          body: trimmed,
+        };
+        if (parentId) payload.parentCommentId = parentId;
+        if (stickerToSend) payload.sticker = stickerToSend;
+        res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
+          `/api/posts/${post.id}/comments`,
+          { method: 'POST', body: payload }
+        );
+      }
       setComments((prev) => [...prev, res.comment]);
       if (parentId) setForceExpandParentId(parentId);
       setCommentText('');
+      setCommentSticker('');
+      setStickerPickerOpen(false);
+      clearCommentPhoto();
       setReplyingTo(null);
       if (!commentsOpen) setCommentsOpen(true);
       onUpdate({ ...post, commentsCount: res.commentsCount });
@@ -577,6 +635,18 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
     setMenuOpen(false);
   };
 
+  const copyPostCaption = () => {
+    if (!post.caption) return;
+    void navigator.clipboard
+      ?.writeText(post.caption)
+      .then(() => {
+        setCopiedCaption(true);
+        window.setTimeout(() => setCopiedCaption(false), 1800);
+      })
+      .catch(() => {});
+    setMenuOpen(false);
+  };
+
   const submitReport = async (e: FormEvent) => {
     e.preventDefault();
     setSavingAction(true);
@@ -602,10 +672,33 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
-            onClick={() => onNavigate(`/profile/${post.author.username}`)}
-            className="flex items-center gap-3 min-w-0 text-left"
+            onClick={() => {
+              if (hasActiveChronicle && onOpenChronicle) {
+                onOpenChronicle(post.author.id);
+              } else {
+                onNavigate(`/profile/${post.author.username}`);
+              }
+            }}
+            aria-label={
+              hasActiveChronicle
+                ? `View ${post.author.displayName}'s Chronicle`
+                : `Open ${post.author.displayName}'s profile`
+            }
+            className="shrink-0 rounded-full active:scale-95 transition-transform"
           >
-            <Avatar src={post.author.avatarUrl} name={post.author.displayName} size="sm" ring />
+            <Avatar
+              src={post.author.avatarUrl}
+              name={post.author.displayName}
+              size="sm"
+              ring={hasActiveChronicle}
+              ringColor="green"
+            />
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate(`/profile/${post.author.username}`)}
+            className="min-w-0 text-left"
+          >
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 text-sm">
                 <span className="font-semibold truncate">{post.author.username}</span>
@@ -674,7 +767,7 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
         ref={mediaContainerRef}
         className={
           activeSlide.kind === 'video' || photoFitContain
-            ? 'w-full bg-black overflow-hidden relative select-none flex items-center justify-center'
+            ? 'w-full min-h-[280px] bg-black overflow-hidden relative select-none flex items-center justify-center'
             : 'w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none'
         }
         onClick={handleMediaDoubleTap}
@@ -1136,7 +1229,98 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
                 onSelect={(selected) => setCommentText((prev) => applyMentionSelection(prev, selected.username))}
               />
             )}
-            <form onSubmit={submitComment} className="pt-2.5 border-t ng-border flex items-center gap-2">
+            {stickerPickerOpen && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1.5 px-1 border-t ng-border">
+                {['🔥', '❤️', '😂', '👏', '😍', '😮', '💯', '🙌', '🎉', '⚽', '👑', '✨', '😎', '🤝'].map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => {
+                      if (commentText.trim() || commentPhoto) {
+                        setCommentSticker(emoji);
+                        setStickerPickerOpen(false);
+                      } else {
+                        const fakeEvent = { preventDefault: () => {} } as FormEvent;
+                        void submitComment(fakeEvent, emoji);
+                      }
+                    }}
+                    className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-xl shrink-0 transition-transform active:scale-90"
+                    aria-label={`Send ${emoji} sticker`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            )}
+            {(commentPhotoPreview || commentSticker) && (
+              <div className="flex items-center gap-2 pt-2 border-t ng-border">
+                {commentPhotoPreview && (
+                  <div className="relative w-12 h-12 rounded-lg overflow-hidden border ng-border shrink-0">
+                    <img src={commentPhotoPreview} alt="Selected comment photo" className="w-full h-full object-cover" />
+                    <button
+                      type="button"
+                      onClick={clearCommentPhoto}
+                      aria-label="Remove photo"
+                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white flex items-center justify-center"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+                {commentSticker && (
+                  <div className="relative px-2 py-1 rounded-lg border ng-border ng-surface-alt text-2xl leading-none">
+                    {commentSticker}
+                    <button
+                      type="button"
+                      onClick={() => setCommentSticker('')}
+                      aria-label="Remove sticker"
+                      className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-black/80 text-white flex items-center justify-center"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+            <form onSubmit={(e) => void submitComment(e)} className="pt-2.5 border-t ng-border flex items-center gap-1.5">
+              <input
+                ref={commentFileRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => handleCommentPhotoPick(e.target.files?.[0] || null)}
+              />
+              <button
+                type="button"
+                onClick={() => commentFileRef.current?.click()}
+                aria-label="Attach photo to comment"
+                title="Add photo"
+                className="p-1.5 rounded-lg ng-muted hover:opacity-100 shrink-0"
+              >
+                <ImagePlus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setStickerPickerOpen((v) => !v)}
+                aria-label="Add sticker"
+                title="Stickers"
+                className="p-1.5 rounded-lg ng-muted hover:opacity-100 shrink-0"
+                style={stickerPickerOpen ? { color: 'var(--ng-brand-blue)' } : undefined}
+              >
+                <Smile className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCommentText((prev) => (prev.endsWith(' ') || prev.length === 0 ? `${prev}@` : `${prev} @`));
+                  commentInputRef.current?.focus();
+                }}
+                aria-label="Mention a user"
+                title="Mention @user"
+                className="p-1.5 rounded-lg ng-muted hover:opacity-100 shrink-0"
+              >
+                <AtSign className="w-4 h-4" />
+              </button>
               <input
                 ref={commentInputRef}
                 type="text"
@@ -1144,14 +1328,14 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
                 onChange={(e) => setCommentText(e.target.value)}
                 placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : 'Add a comment...'}
                 maxLength={500}
-                className="flex-1 bg-transparent text-sm outline-none py-1"
+                className="flex-1 min-w-0 bg-transparent text-sm outline-none py-1 px-1"
                 style={{ color: 'var(--ng-text)' }}
               />
-              {commentText.trim() && (
+              {(commentText.trim() || commentPhoto || commentSticker) && (
                 <button
                   type="submit"
                   disabled={submittingComment}
-                  className="text-xs font-semibold shrink-0 disabled:opacity-40"
+                  className="text-xs font-semibold shrink-0 px-1 disabled:opacity-40"
                   style={{ color: 'var(--ng-brand-blue)' }}
                 >
                   {replyingTo ? 'Reply' : 'Post'}
@@ -1349,6 +1533,40 @@ export function PostCard({ post, onNavigate, onUpdate, onDelete, defaultOpenComm
                 )}
                 <span>{copiedLink ? 'Link copied!' : 'Copy link'}</span>
               </button>
+
+              {post.caption && (
+                <button
+                  type="button"
+                  onClick={copyPostCaption}
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                >
+                  {copiedCaption ? (
+                    <Check className="w-4 h-4 text-emerald-500 shrink-0" />
+                  ) : (
+                    <Copy className="w-4 h-4 shrink-0" />
+                  )}
+                  <span>{copiedCaption ? 'Caption copied!' : 'Copy caption'}</span>
+                </button>
+              )}
+
+              {activeSlide.url && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void downloadWatermarkedMedia(
+                      activeSlide.url,
+                      activeSlide.kind,
+                      post.author.username,
+                      `nanogram-post-${post.id}`
+                    );
+                  }}
+                  className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px] text-left"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>{activeSlide.kind === 'video' ? 'Download watermarked video' : 'Save watermarked photo'}</span>
+                </button>
+              )}
 
               {isSelf && (
                 <>

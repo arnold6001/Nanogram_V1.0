@@ -1207,4 +1207,189 @@ router.post('/cloud-backup/github/restore', requireAdmin, async (req: AuthedRequ
   }
 });
 
+const appUpdateSchema = z.object({
+  version: z.string().trim().max(40).default(''),
+  message: z.string().trim().max(400).default(''),
+  downloadUrl: z
+    .string()
+    .trim()
+    .max(1000)
+    .refine((val) => {
+      if (!val) return true;
+      try {
+        const u = new URL(val);
+        return u.protocol === 'https:' || u.protocol === 'http:';
+      } catch {
+        return false;
+      }
+    }, 'Download link must start with https:// or http://')
+    .default(''),
+  isPublished: z.boolean().default(false),
+});
+
+// GET /api/admin/app-update — Fetch current app update announcement config
+router.get('/app-update', requireAdmin, (_req: AuthedRequest, res) => {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT version, message, download_url, is_published, updated_at FROM app_updates WHERE id = 1')
+    .get() as
+    | { version: string; message: string; download_url: string; is_published: number; updated_at: number }
+    | undefined;
+  res.json({
+    update: row
+      ? {
+          version: row.version,
+          message: row.message,
+          downloadUrl: row.download_url,
+          isPublished: row.is_published === 1,
+          updatedAt: row.updated_at,
+        }
+      : {
+          version: '',
+          message: '',
+          downloadUrl: '',
+          isPublished: false,
+          updatedAt: 0,
+        },
+  });
+});
+
+// PUT /api/admin/app-update — Save & publish/unpublish app update popup
+router.put('/app-update', requireAdmin, (req: AuthedRequest, res) => {
+  const parsed = appUpdateSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid app update settings.' });
+    return;
+  }
+  const { version, message, downloadUrl, isPublished } = parsed.data;
+  if (isPublished && (!version || !downloadUrl)) {
+    res.status(400).json({ error: 'Enter both an app version and download link before publishing.' });
+    return;
+  }
+  const db = getDb();
+  const now = Date.now();
+  db.prepare(`
+    INSERT INTO app_updates (id, version, message, download_url, is_published, updated_at)
+    VALUES (1, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      version = excluded.version,
+      message = excluded.message,
+      download_url = excluded.download_url,
+      is_published = excluded.is_published,
+      updated_at = excluded.updated_at
+  `).run(version, message, downloadUrl, isPublished ? 1 : 0, now);
+
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: isPublished ? 'app_update_published' : 'app_update_saved',
+    actorUsername: req.user?.username || 'admin',
+    targetLabel: version || 'draft',
+    details: isPublished
+      ? `Published app update v${version} (${downloadUrl}).`
+      : 'Saved/unpublished app update banner.',
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({
+    ok: true,
+    update: {
+      version,
+      message,
+      downloadUrl,
+      isPublished,
+      updatedAt: now,
+    },
+  });
+});
+
+const adminSendNotificationSchema = z.object({
+  mode: z.enum(['single', 'multiple', 'broadcast']).default('single'),
+  targetUserId: z.coerce.number().int().positive().optional(),
+  targetUserIds: z.array(z.coerce.number().int().positive()).max(500).optional(),
+  category: z.enum(['warning', 'security', 'account', 'announcement']).default('warning'),
+  title: z.string().trim().min(2, 'Enter a short title.').max(120),
+  message: z.string().trim().min(4, 'Enter the notification message.').max(240),
+});
+
+// POST /api/admin/notifications/send — Send official notification as "Nanogram" (never exposes admin identity)
+router.post('/notifications/send', requireAdmin, (req: AuthedRequest, res) => {
+  const parsed = adminSendNotificationSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid notification details.' });
+    return;
+  }
+
+  const { mode, targetUserId, targetUserIds, category, title, message } = parsed.data;
+  const db = getDb();
+  let recipientIds: number[] = [];
+  let targetLabel = 'all users';
+
+  if (mode === 'single') {
+    if (!targetUserId) {
+      res.status(400).json({ error: 'Select a user to notify.' });
+      return;
+    }
+    const target = db
+      .prepare('SELECT id, username FROM users WHERE id = ?')
+      .get(targetUserId) as { id: number; username: string } | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'Selected user was not found.' });
+      return;
+    }
+    recipientIds = [target.id];
+    targetLabel = `@${target.username}`;
+  } else if (mode === 'multiple') {
+    const uniqueIds = Array.from(new Set(targetUserIds || [])).filter((id) => id > 0);
+    if (uniqueIds.length === 0) {
+      res.status(400).json({ error: 'Select at least one user to notify.' });
+      return;
+    }
+    const placeholders = uniqueIds.map(() => '?').join(', ');
+    const rows = db
+      .prepare(`SELECT id FROM users WHERE id IN (${placeholders})`)
+      .all(...uniqueIds) as Array<{ id: number }>;
+    recipientIds = rows.map((r) => r.id);
+    targetLabel = `${recipientIds.length} selected ${recipientIds.length === 1 ? 'user' : 'users'}`;
+  } else {
+    const rows = db
+      .prepare('SELECT id FROM users WHERE is_banned = 0')
+      .all() as Array<{ id: number }>;
+    recipientIds = rows.map((r) => r.id);
+    targetLabel = `broadcast (${recipientIds.length} users)`;
+  }
+
+  if (recipientIds.length === 0) {
+    res.status(400).json({ error: 'No eligible users to notify.' });
+    return;
+  }
+
+  const cleanTitle = title.startsWith('Nanogram') ? title : `Nanogram · ${title}`;
+  let delivered = 0;
+
+  for (const recipientId of recipientIds) {
+    const id = createAndPushNotification({
+      recipientId,
+      actorId: null, // Strictly official Nanogram system notification — never reveals the admin
+      type: 'system',
+      title: cleanTitle,
+      body: message,
+      targetUrl: '/notifications',
+    });
+    if (id !== null) delivered += 1;
+  }
+
+  recordActivityLog({
+    level: category === 'warning' || category === 'security' ? 'warning' : 'info',
+    category: 'admin',
+    action: 'official_notification_sent',
+    actorUsername: req.user?.username || 'admin',
+    targetLabel,
+    details: `[${category}] ${title}: ${message.slice(0, 120)}`,
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ ok: true, delivered, targetLabel });
+});
+
 export default router;

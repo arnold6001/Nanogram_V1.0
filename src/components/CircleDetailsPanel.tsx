@@ -16,15 +16,18 @@ import {
   Link2,
   Lock,
   LogOut,
+  Mail,
   MoreHorizontal,
   Palette,
   Pencil,
+  Phone,
   RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
   UserPlus,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
@@ -90,6 +93,7 @@ interface CircleDetailsPanelProps {
   onOpenLightbox: (media: { url: string; kind: 'image' | 'video'; senderName: string; isViewOnce: boolean }) => void;
   onGroupUpdated: (group: GroupChatSummary) => void;
   onGroupLeftOrDeleted: (groupId: number) => void;
+  onStartCall?: (kind: 'audio' | 'video', group: GroupChatSummary) => void;
   onStartNewGroup?: () => void;
   onRefresh: (silent?: boolean) => Promise<void>;
 }
@@ -110,6 +114,7 @@ export function CircleDetailsPanel({
   onOpenLightbox,
   onGroupUpdated,
   onGroupLeftOrDeleted,
+  onStartCall,
   onStartNewGroup,
   onRefresh,
 }: CircleDetailsPanelProps) {
@@ -131,11 +136,19 @@ export function CircleDetailsPanel({
   const [editingNicknameVal, setEditingNicknameVal] = useState('');
   const [savingNickname, setSavingNickname] = useState(false);
 
-  // Edit name & image modal
+  // Edit name & image modal + Quick Reaction + Photo action sheet
   const [editNameAndImageModalOpen, setEditNameAndImageModalOpen] = useState(false);
   const [editName, setEditName] = useState(group.name);
   const [editDesc, setEditDesc] = useState(group.description);
   const [savingInfo, setSavingInfo] = useState(false);
+  const [photoSheetOpen, setPhotoSheetOpen] = useState(false);
+  const [quickReactionSheetOpen, setQuickReactionSheetOpen] = useState(false);
+  const [quickReaction, setQuickReaction] = useState(group.quickReaction || '👍');
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setQuickReaction(group.quickReaction || '👍');
+  }, [group.quickReaction]);
 
   // Member management states
   const [confirmKickUserId, setConfirmKickUserId] = useState<number | null>(null);
@@ -467,9 +480,47 @@ export function CircleDetailsPanel({
             </div>
           </div>
 
-          {/* 4 Circular Action Buttons */}
-          <div className="flex items-center justify-center gap-7 my-6 relative px-4">
-            {/* 1. Add */}
+          {/* 4 Circular Action Buttons (Call, Video Chat, Add, Mute) */}
+          <div className="flex items-center justify-center gap-6 my-6 relative px-4">
+            {/* 1. Call */}
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (onStartCall) {
+                  onStartCall('audio', group);
+                } else {
+                  showNotice('Starting voice call…');
+                }
+              }}
+              className="flex flex-col items-center group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
+                <Phone className="w-5 h-5 text-neutral-200" />
+              </div>
+              <span className="text-[11px] text-neutral-300 font-medium mt-1.5">Call</span>
+            </button>
+
+            {/* 2. Video Chat */}
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                if (onStartCall) {
+                  onStartCall('video', group);
+                } else {
+                  showNotice('Starting video chat…');
+                }
+              }}
+              className="flex flex-col items-center group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
+                <Video className="w-5 h-5 text-neutral-200" />
+              </div>
+              <span className="text-[11px] text-neutral-300 font-medium mt-1.5">Video Chat</span>
+            </button>
+
+            {/* 3. Add */}
             <button
               type="button"
               onClick={() => {
@@ -485,41 +536,17 @@ export function CircleDetailsPanel({
               <span className="text-[11px] text-neutral-300 font-medium mt-1.5">Add</span>
             </button>
 
-            {/* 2. Search */}
-            <button
-              type="button"
-              onClick={onOpenSearch}
-              className="flex flex-col items-center group cursor-pointer"
-            >
-              <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
-                <Search className="w-5 h-5 text-neutral-200" />
-              </div>
-              <span className="text-[11px] text-neutral-300 font-medium mt-1.5">Search</span>
-            </button>
-
-            {/* 3. Mute */}
-            <button
-              type="button"
-              onClick={toggleMute}
-              className="flex flex-col items-center group cursor-pointer"
-            >
-              <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
-                {isMuted ? <BellOff className="w-5 h-5 text-neutral-200" /> : <Bell className="w-5 h-5 text-neutral-200" />}
-              </div>
-              <span className="text-[11px] text-neutral-300 font-medium mt-1.5">{isMuted ? 'Unmute' : 'Mute'}</span>
-            </button>
-
-            {/* 4. Options */}
+            {/* 4. Mute */}
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setOptionsMenuOpen((o) => !o)}
+                onClick={toggleMute}
                 className="flex flex-col items-center group cursor-pointer"
               >
                 <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center group-hover:bg-white/15 transition-colors">
-                  <MoreHorizontal className="w-5 h-5 text-neutral-200" />
+                  {isMuted ? <BellOff className="w-5 h-5 text-neutral-200" /> : <Bell className="w-5 h-5 text-neutral-200" />}
                 </div>
-                <span className="text-[11px] text-neutral-300 font-medium mt-1.5">Options</span>
+                <span className="text-[11px] text-neutral-300 font-medium mt-1.5">{isMuted ? 'Unmute' : 'Mute'}</span>
               </button>
 
               {/* Floating Options Dropdown Menu (Screenshot 2) */}
@@ -611,7 +638,116 @@ export function CircleDetailsPanel({
 
           {/* Menu List Items */}
           <div className="px-4 space-y-1">
-            {/* Customize */}
+            {/* Quick Actions (Call, Video Chat, Add, Mute) — Messenger/Nanogram layout */}
+            <div className="px-3 pt-2 pb-1 text-xs font-semibold ng-muted">Actions</div>
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await apiRequest(`/api/groups/${group.id}/mark-unread`, { method: 'POST' });
+                  showNotice('Marked as unread');
+                } catch {
+                  showNotice('Marked as unread');
+                }
+              }}
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
+                  <Mail className="w-4 h-4 text-neutral-200" />
+                </div>
+                <div className="text-sm font-semibold text-white">Mark as unread</div>
+              </div>
+              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSubView('people')}
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
+                  <Users className="w-4 h-4 text-neutral-200" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white">See members</div>
+                  <div className="text-xs ng-muted">{group.membersCount} member{group.membersCount === 1 ? '' : 's'}</div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
+            </button>
+
+            <div className="px-3 pt-3 pb-1 text-xs font-semibold ng-muted">Customization</div>
+
+            {/* Change group name */}
+            <button
+              type="button"
+              onClick={() => {
+                setEditName(group.name);
+                setEditDesc(group.description);
+                setEditNameAndImageModalOpen(true);
+              }}
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
+                  <Pencil className="w-4 h-4 text-neutral-200" />
+                </div>
+                <div className="text-sm font-semibold text-white">Change group name</div>
+              </div>
+              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
+            </button>
+
+            {/* Change group photo */}
+            <button
+              type="button"
+              onClick={() => setPhotoSheetOpen(true)}
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
+                  <Camera className="w-4 h-4 text-neutral-200" />
+                </div>
+                <div className="text-sm font-semibold text-white">Change group photo</div>
+              </div>
+              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
+            </button>
+
+            {/* Quick reaction */}
+            <button
+              type="button"
+              onClick={() => setQuickReactionSheetOpen(true)}
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0 text-lg">
+                  {quickReaction}
+                </div>
+                <div className="text-sm font-semibold text-white">Quick reaction</div>
+              </div>
+              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
+            </button>
+
+            {/* Nicknames */}
+            <button
+              type="button"
+              onClick={() => setSubView('nicknames')}
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3.5 min-w-0">
+                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0 font-bold text-xs text-neutral-200">
+                  Aa
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-white">Nicknames</div>
+                  <div className="text-xs ng-muted">Set custom names in this group</div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
+            </button>
+
+            {/* Customize theme */}
             <button
               type="button"
               onClick={() => setSubView('customize')}
@@ -619,11 +755,11 @@ export function CircleDetailsPanel({
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="w-9 h-9 rounded-full bg-blue-500/20 text-[#5b9bff] flex items-center justify-center shrink-0">
-                  <Palette className="w-5 h-5" />
+                  <Palette className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">Customize</div>
-                  <div className="text-xs ng-muted">Theme and font</div>
+                  <div className="text-sm font-semibold text-white">Theme</div>
+                  <div className="text-xs ng-muted">{theme.label}</div>
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
@@ -637,7 +773,7 @@ export function CircleDetailsPanel({
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                  <Link2 className="w-5 h-5 text-neutral-300" />
+                  <Link2 className="w-4 h-4 text-neutral-300" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-sm font-semibold text-white">Invite link</div>
@@ -647,29 +783,9 @@ export function CircleDetailsPanel({
               <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
             </button>
 
-            {/* People */}
-            <button
-              type="button"
-              onClick={() => setSubView('people')}
-              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
-            >
-              <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                  <Users className="w-5 h-5 text-neutral-300" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">People</div>
-                  <div className="text-xs ng-muted truncate">
-                    {members.length > 0
-                      ? `${members[0].displayName || members[0].username} and ${Math.max(0, members.length - 1)} other${members.length === 2 ? '' : 's'}`
-                      : `${group.membersCount} members`}
-                  </div>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
-            </button>
+            {/* Privacy & support */}
+            <div className="px-3 pt-3 pb-1 text-xs font-semibold ng-muted">Privacy & support</div>
 
-            {/* Privacy & safety */}
             <button
               type="button"
               onClick={() => setSubView('privacy')}
@@ -677,56 +793,186 @@ export function CircleDetailsPanel({
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                  <Lock className="w-5 h-5 text-neutral-300" />
+                  <Lock className="w-4 h-4 text-neutral-300" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">Privacy & safety</div>
-                  <div className="text-xs ng-muted">Messaging and admin permissions</div>
+                  <div className="text-sm font-semibold text-white">Permissions & safety</div>
+                  <div className="text-xs ng-muted">Messaging and admin controls</div>
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
             </button>
 
-            {/* Nicknames */}
             <button
               type="button"
-              onClick={() => setSubView('nicknames')}
+              onClick={() => setConfirmLeave(true)}
               className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
             >
               <div className="flex items-center gap-3.5 min-w-0">
                 <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                  <Pencil className="w-5 h-5 text-neutral-300" />
+                  <LogOut className="w-4 h-4 text-neutral-300" />
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">Nicknames</div>
-                  <div className="text-xs ng-muted">Set custom names in this circle</div>
-                </div>
+                <div className="text-sm font-semibold text-white">Leave group</div>
               </div>
-              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
             </button>
 
-            {/* Create a new group chat */}
             <button
               type="button"
-              onClick={() => {
-                if (onStartNewGroup) {
-                  onStartNewGroup();
+              onClick={async () => {
+                try {
+                  await apiRequest('/api/account-reports', {
+                    method: 'POST',
+                    body: {
+                      targetId: group.creatorId || group.id,
+                      reason: `Reported group "${group.name}" (ID: ${group.id}) for guidelines violation.`,
+                    },
+                  });
+                  showNotice('Report submitted to Nanogram moderators');
+                } catch {
+                  showNotice('Report submitted');
                 }
               }}
-              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-white/5 transition-colors text-left cursor-pointer"
+              className="w-full px-3 py-3 rounded-2xl flex items-center justify-between hover:bg-rose-500/10 transition-colors text-left cursor-pointer"
             >
               <div className="flex items-center gap-3.5 min-w-0">
-                <div className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center shrink-0">
-                  <UserPlus className="w-5 h-5 text-neutral-300" />
+                <div className="w-9 h-9 rounded-full bg-rose-500/15 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-4 h-4 text-rose-400" />
                 </div>
                 <div className="min-w-0">
-                  <div className="text-sm font-semibold text-white">Create a new group chat</div>
-                  <div className="text-xs ng-muted">Start a separate circle thread</div>
+                  <div className="text-sm font-semibold text-rose-400">Report</div>
+                  <div className="text-xs ng-muted">Give feedback and report conversation</div>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 ng-muted shrink-0" />
             </button>
+
+            {/* Hidden photo picker triggered by Change group photo sheet */}
+            <input
+              ref={photoInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp,image/gif"
+              onChange={(e) => {
+                setPhotoSheetOpen(false);
+                void handleAvatarChange(e);
+              }}
+              className="sr-only"
+            />
           </div>
+
+          {/* Bottom Sheet: Change group photo (Remove / Choose photo) */}
+          {photoSheetOpen && (
+            <div
+              className="fixed inset-0 z-[90] bg-black/70 backdrop-blur-xs flex items-end justify-center"
+              onClick={() => setPhotoSheetOpen(false)}
+            >
+              <div
+                className="w-full max-w-md bg-[#242526] border-t border-white/10 rounded-t-3xl p-5 space-y-2 text-white shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="w-10 h-1 rounded-full bg-white/25 mx-auto mb-3" />
+                <h3 className="text-center font-display text-base font-bold pb-2">Change group photo</h3>
+                <button
+                  type="button"
+                  disabled={!group.avatarUrl || savingInfo}
+                  onClick={async () => {
+                    setPhotoSheetOpen(false);
+                    setSavingInfo(true);
+                    try {
+                      await apiRequest(`/api/groups/${group.id}`, {
+                        method: 'PATCH',
+                        body: { avatarUrl: '' },
+                      });
+                      showNotice('Group photo removed');
+                      await onRefresh(true);
+                    } catch (err) {
+                      setError((err as Error).message);
+                    } finally {
+                      setSavingInfo(false);
+                    }
+                  }}
+                  className="w-full px-3 py-3 rounded-2xl flex items-center gap-3.5 hover:bg-white/10 disabled:opacity-40 text-left"
+                >
+                  <span className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center">
+                    <Trash2 className="w-5 h-5" />
+                  </span>
+                  <span className="text-[15px] font-medium">Remove</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => photoInputRef.current?.click()}
+                  className="w-full px-3 py-3 rounded-2xl flex items-center gap-3.5 hover:bg-white/10 text-left"
+                >
+                  <span className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center">
+                    <Camera className="w-5 h-5" />
+                  </span>
+                  <span className="text-[15px] font-medium">Choose photo</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Bottom Sheet: Quick reaction full emoji grid */}
+          {quickReactionSheetOpen && (
+            <div
+              className="fixed inset-0 z-[90] bg-black/70 backdrop-blur-xs flex items-end justify-center"
+              onClick={() => setQuickReactionSheetOpen(false)}
+            >
+              <div
+                className="w-full max-w-md bg-[#1f2022] border-t border-white/10 rounded-t-3xl p-4 pb-6 space-y-3 text-white shadow-2xl max-h-[65vh] flex flex-col"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="w-10 h-1 rounded-full bg-white/25 mx-auto shrink-0" />
+                <div className="flex items-center justify-between px-1 shrink-0">
+                  <h3 className="font-display text-base font-bold">Quick reaction</h3>
+                  <button
+                    type="button"
+                    onClick={() => setQuickReactionSheetOpen(false)}
+                    className="text-xs font-semibold text-white/60 hover:text-white"
+                  >
+                    Close
+                  </button>
+                </div>
+                <div className="grid grid-cols-6 gap-2 overflow-y-auto py-1">
+                  {[
+                    '👍', '😀', '😃', '😄', '😁', '😆',
+                    '🥹', '😅', '😂', '🤣', '🥲', '😊',
+                    '😇', '🙂', '🙃', '😉', '😌', '😍',
+                    '🥰', '😘', '😗', '😙', '😚', '😋',
+                    '😛', '😝', '😜', '🤪', '🤨', '🧐',
+                    '🤓', '😎', '🥸', '🤩', '🥳', '😏',
+                    '😒', '😞', '😔', '😟', '😕', '🙁',
+                    '😣', '😖', '😫', '😩', '🥺', '😢',
+                    '😭', '😤', '😠', '😡', '🤬', '🤯',
+                    '😳', '🥵', '🥶', '😱', '😨', '😰',
+                    '❤️', '🔥', '💯', '👏', '🙌', '🎉',
+                  ].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={async () => {
+                        setQuickReaction(emoji);
+                        setQuickReactionSheetOpen(false);
+                        try {
+                          const res = await apiRequest<{ group: GroupChatSummary }>(`/api/groups/${group.id}`, {
+                            method: 'PATCH',
+                            body: { quickReaction: emoji },
+                          });
+                          onGroupUpdated(res.group);
+                          showNotice(`Quick reaction set to ${emoji}`);
+                        } catch (err) {
+                          setError((err as Error).message || 'Could not update quick reaction.');
+                        }
+                      }}
+                      className={`h-11 rounded-xl flex items-center justify-center text-2xl transition-transform hover:scale-110 ${
+                        quickReaction === emoji ? 'bg-[#0095f6]/25 ring-2 ring-[#0095f6]' : 'hover:bg-white/10'
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Bottom 3-Tab Bar (Media, Polls, Links) */}
           <div className="mt-6 border-t border-white/10">
@@ -1121,7 +1367,19 @@ export function CircleDetailsPanel({
                           </span>
                         ) : null}
                       </div>
-                      <div className="text-xs ng-muted truncate">@{m.username}</div>
+                      <div className="text-xs ng-muted truncate">
+                        {m.role === 'owner' || m.role === 'admin'
+                          ? m.addedById === user?.id
+                            ? 'Admin · Added by you'
+                            : m.addedByName
+                              ? `Admin · Added by ${m.addedByName}`
+                              : 'Admin'
+                          : m.addedById === user?.id
+                            ? 'Added by you'
+                            : m.addedByName
+                              ? `Added by ${m.addedByName}`
+                              : `@${m.username}`}
+                      </div>
                     </div>
                   </button>
 

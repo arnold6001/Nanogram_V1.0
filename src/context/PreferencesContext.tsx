@@ -1,7 +1,32 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { apiRequest } from '../lib/api';
+import {
+  LANGUAGE_META,
+  normalizeLanguage,
+  translate,
+  type SupportedLanguage,
+  type TranslationKey,
+} from '../lib/i18n';
 import type { UserPreferences } from '../types';
 import { useAuth } from './AuthContext';
+
+const LANG_STORAGE_KEY = 'ng_language';
+
+function readStoredLanguage(): SupportedLanguage {
+  try {
+    return normalizeLanguage(localStorage.getItem(LANG_STORAGE_KEY));
+  } catch {
+    return 'English';
+  }
+}
+
+function saveStoredLanguage(lang: SupportedLanguage): void {
+  try {
+    localStorage.setItem(LANG_STORAGE_KEY, lang);
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   profileType: 'personal',
@@ -30,6 +55,9 @@ interface PreferencesContextValue {
   updatePreferences: (patch: Partial<UserPreferences>) => Promise<UserPreferences>;
   minutesToday: number;
   matchesHiddenWords: (text: string) => boolean;
+  language: SupportedLanguage;
+  isRtl: boolean;
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string;
 }
 
 const PreferencesContext = createContext<PreferencesContextValue>({
@@ -38,6 +66,9 @@ const PreferencesContext = createContext<PreferencesContextValue>({
   updatePreferences: async () => DEFAULT_PREFERENCES,
   minutesToday: 0,
   matchesHiddenWords: () => false,
+  language: 'English',
+  isRtl: false,
+  t: (key, vars) => translate('English', key, vars),
 });
 
 function getDailyTimeStorageKey(userId: number): string {
@@ -47,13 +78,26 @@ function getDailyTimeStorageKey(userId: number): string {
 
 export function PreferencesProvider({ children }: { children: ReactNode }) {
   const { user } = useAuth();
-  const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
+  const [preferences, setPreferences] = useState<UserPreferences>(() => ({
+    ...DEFAULT_PREFERENCES,
+    language: readStoredLanguage(),
+  }));
   const [loading, setLoading] = useState(false);
   const [secondsToday, setSecondsToday] = useState(0);
 
+  const activeLanguage = normalizeLanguage(preferences.language);
+  const meta = LANGUAGE_META[activeLanguage];
+
+  // Immediately sync HTML lang & dir (Arabic RTL support)
+  useEffect(() => {
+    document.documentElement.lang = meta.code;
+    document.documentElement.dir = meta.dir;
+    saveStoredLanguage(activeLanguage);
+  }, [activeLanguage, meta.code, meta.dir]);
+
   useEffect(() => {
     if (!user) {
-      setPreferences(DEFAULT_PREFERENCES);
+      setPreferences({ ...DEFAULT_PREFERENCES, language: readStoredLanguage() });
       setSecondsToday(0);
       return;
     }
@@ -61,10 +105,15 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     setLoading(true);
     apiRequest<{ preferences: UserPreferences }>('/api/settings/preferences')
       .then((res) => {
-        if (!cancelled) setPreferences({ ...DEFAULT_PREFERENCES, ...res.preferences });
+        if (!cancelled) {
+          const merged = { ...DEFAULT_PREFERENCES, ...res.preferences };
+          merged.language = normalizeLanguage(merged.language);
+          setPreferences(merged);
+          saveStoredLanguage(merged.language as SupportedLanguage);
+        }
       })
       .catch(() => {
-        // Keep defaults if offline
+        // Keep stored language & defaults if offline
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -107,15 +156,27 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
   }, [preferences.reducedMotion]);
 
   const updatePreferences = useCallback(async (patch: Partial<UserPreferences>) => {
-    const optimistic = { ...preferences, ...patch };
+    const nextLanguage = patch.language ? normalizeLanguage(patch.language) : undefined;
+    const normalizedPatch = nextLanguage ? { ...patch, language: nextLanguage } : patch;
+    if (nextLanguage) {
+      saveStoredLanguage(nextLanguage);
+    }
+    const optimistic = { ...preferences, ...normalizedPatch };
     setPreferences(optimistic);
-    const res = await apiRequest<{ preferences: UserPreferences }>('/api/settings/preferences', {
-      method: 'PATCH',
-      body: patch,
-    });
-    const merged = { ...DEFAULT_PREFERENCES, ...res.preferences };
-    setPreferences(merged);
-    return merged;
+    try {
+      const res = await apiRequest<{ preferences: UserPreferences }>('/api/settings/preferences', {
+        method: 'PATCH',
+        body: normalizedPatch,
+      });
+      const merged = { ...DEFAULT_PREFERENCES, ...res.preferences };
+      merged.language = normalizeLanguage(merged.language);
+      setPreferences(merged);
+      saveStoredLanguage(merged.language as SupportedLanguage);
+      return merged;
+    } catch {
+      // Keep optimistic language/preferences applied locally even while offline
+      return optimistic;
+    }
   }, [preferences]);
 
   const matchesHiddenWords = useCallback(
@@ -132,6 +193,11 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     [preferences.hiddenWords]
   );
 
+  const t = useCallback(
+    (key: TranslationKey, vars?: Record<string, string | number>) => translate(activeLanguage, key, vars),
+    [activeLanguage]
+  );
+
   return (
     <PreferencesContext.Provider
       value={{
@@ -140,6 +206,9 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
         updatePreferences,
         minutesToday: Math.floor(secondsToday / 60),
         matchesHiddenWords,
+        language: activeLanguage,
+        isRtl: meta.dir === 'rtl',
+        t,
       }}
     >
       {children}

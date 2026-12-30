@@ -32,6 +32,7 @@ import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { toPlayableAudioUrl } from '../lib/audio';
 import { formatRelativeTime } from '../lib/format';
+import { registerManagedAudio, registerMediaStopCallback } from '../lib/mediaControl';
 import type {
   ChronicleCommentItem,
   ChronicleGroup,
@@ -287,11 +288,17 @@ export function ChronicleViewer({
     if (!url) return;
     const audio = new Audio(url);
     audio.loop = true;
+    const unregisterAudio = registerManagedAudio(audio);
+    const unregisterStop = registerMediaStopCallback(() => {
+      setManualPaused(true);
+    });
     audioRef.current = audio;
     if (!isPaused) {
       void audio.play().catch(() => {});
     }
     return () => {
+      unregisterAudio();
+      unregisterStop();
       audio.pause();
       audio.removeAttribute('src');
       audio.load();

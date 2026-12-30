@@ -12,6 +12,8 @@ import authRoutes from './server/routes/auth.ts';
 import callRoutes from './server/routes/calls.ts';
 import cloudRoutes from './server/routes/cloud.ts';
 import featuresRoutes from './server/routes/features.ts';
+import friendsRoutes from './server/routes/friends.ts';
+import gifsRoutes from './server/routes/gifs.ts';
 import groupRoutes from './server/routes/groups.ts';
 import messageRoutes from './server/routes/messages.ts';
 import musicRoutes from './server/routes/music.ts';
@@ -296,10 +298,36 @@ async function startServer() {
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);
   app.use('/api/groups', groupRoutes);
+  app.use('/api/gifs', gifsRoutes);
+  app.use('/api/friends', friendsRoutes);
   app.use('/api/calls', callRoutes);
   app.use('/api/ai', aiRoutes);
   app.use('/api/music', musicRoutes);
   app.use('/api/notifications', notificationRoutes);
+  app.get('/api/app-update', (_req, res) => {
+    try {
+      const db = getDb();
+      const row = db
+        .prepare('SELECT version, message, download_url, is_published, updated_at FROM app_updates WHERE id = 1')
+        .get() as
+        | { version: string; message: string; download_url: string; is_published: number; updated_at: number }
+        | undefined;
+      if (!row || row.is_published !== 1 || !row.version || !row.download_url) {
+        res.json({ update: null });
+        return;
+      }
+      res.json({
+        update: {
+          version: row.version,
+          message: row.message,
+          downloadUrl: row.download_url,
+          updatedAt: row.updated_at,
+        },
+      });
+    } catch {
+      res.json({ update: null });
+    }
+  });
   app.use('/api/admin', adminRoutes);
 
   // API error handler (Multer limits & unexpected errors)

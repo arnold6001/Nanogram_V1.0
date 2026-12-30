@@ -64,7 +64,13 @@ import { usePreferences } from '../context/PreferencesContext';
 import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
 import { formatCount } from '../lib/format';
-import { isDataSaverEnabled, setDataSaverEnabled } from '../lib/offlineCache';
+import {
+  DAILY_BUDGET_MB,
+  getDailyDataUsage,
+  isDataSaverEnabled,
+  resetDailyDataUsage,
+  setDataSaverEnabled,
+} from '../lib/offlineCache';
 import {
   disablePushNotifications,
   enablePushNotifications,
@@ -235,7 +241,7 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
   const { user, updateUser, signOut } = useAuth();
   const [addAccountOpen, setAddAccountOpen] = useState(false);
   const { theme, setTheme } = useTheme();
-  const { preferences, updatePreferences, minutesToday } = usePreferences();
+  const { preferences, updatePreferences, minutesToday, t } = usePreferences();
 
   const [panel, setPanel] = useState<SettingsPanel>('menu');
   const [searchQuery, setSearchQuery] = useState('');
@@ -541,48 +547,48 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
   const activeListType = panel.startsWith('list-') ? (panel.replace('list-', '') as UserListType) : null;
 
   const panelTitles: Record<SettingsPanel, string> = {
-    menu: 'Settings and activity',
+    menu: t('settings.main'),
     'account-center': 'Nano Account',
     profile: 'Edit profile',
     account: 'Personal details',
     security: 'Password and security',
-    activity: 'Your activity',
-    dashboard: 'Your dashboard',
-    notifications: 'Notifications',
-    time: 'Time management',
+    activity: t('settings.yourActivity'),
+    dashboard: t('settings.yourDashboard'),
+    notifications: t('settings.notifications'),
+    time: t('settings.timeManagement'),
     appearance: 'Appearance & tablet layout',
     plus: 'Nanogram Plus',
     'nano-one': 'Nano One',
-    privacy: 'Profile privacy',
-    'list-inner_circle': 'Inner Circle',
-    'list-restricted': 'Restricted',
-    'list-favorite': 'Favorites',
-    'list-muted': 'Muted',
-    blocked: 'Blocked',
+    privacy: t('settings.profilePrivacy'),
+    'list-inner_circle': t('settings.innerCircle'),
+    'list-restricted': t('settings.restricted'),
+    'list-favorite': t('settings.favorites'),
+    'list-muted': t('settings.muted'),
+    blocked: t('settings.blocked'),
     crossposting: 'Crossposting',
-    'chronicle-settings': 'Chronicles, live and location',
-    'messages-replies': 'Messages and Chronicle replies',
-    'tags-mentions': 'Tags and mentions',
-    comments: 'Comments',
-    'sharing-reuse': 'Sharing and reuse',
-    'limit-interactions': 'Limit interactions',
-    'hidden-words': 'Hidden Words',
-    'content-prefs': 'Content preferences',
-    counts: 'Like and share counts',
-    'device-perms': 'Device permissions',
-    archiving: 'Archiving and downloading',
-    accessibility: 'Accessibility',
-    language: 'Language and translations',
-    'data-usage': 'Data usage and media quality',
-    cloud: 'App website & cloud sync',
-    supervision: 'Supervision for Teen Accounts',
-    'profile-type': 'Profile type and tools',
-    orders: 'Orders and payments',
-    help: 'Help',
-    'privacy-center': 'Privacy Center',
-    'profile-status': 'Profile status',
-    about: 'About Nanogram',
-    'more-nanogram': 'More from Nanogram',
+    'chronicle-settings': t('settings.chroniclesLocation'),
+    'messages-replies': t('settings.messagesReplies'),
+    'tags-mentions': t('settings.tagsMentions'),
+    comments: t('settings.comments'),
+    'sharing-reuse': t('settings.sharingReuse'),
+    'limit-interactions': t('settings.limitInteractions'),
+    'hidden-words': t('settings.hiddenWords'),
+    'content-prefs': t('settings.contentPrefs'),
+    counts: t('settings.likeShareCounts'),
+    'device-perms': t('settings.devicePerms'),
+    archiving: t('settings.archiving'),
+    accessibility: t('settings.accessibility'),
+    language: t('settings.language'),
+    'data-usage': t('settings.dataUsage'),
+    cloud: t('settings.cloudSync'),
+    supervision: t('settings.supervision'),
+    'profile-type': t('settings.profileType'),
+    orders: t('settings.orders'),
+    help: t('settings.help'),
+    'privacy-center': t('settings.privacyCenter'),
+    'profile-status': t('settings.profileStatus'),
+    about: t('settings.about'),
+    'more-nanogram': t('settings.moreNanogram'),
   };
 
   const q = searchQuery.trim().toLowerCase();
@@ -634,7 +640,7 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search settings..."
+                placeholder={`${t('settings.searchPlaceholder')}...`}
                 className="flex-1 bg-transparent text-sm outline-none"
                 style={{ color: 'var(--ng-text)' }}
               />
@@ -656,24 +662,24 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {/* How you use Nanogram */}
           <section className="pb-2">
-            <SectionHeading>How you use Nanogram</SectionHeading>
+            <SectionHeading>{t('settings.howYouUse')}</SectionHeading>
             {matches('saved bookmarks') && (
-              <SettingsRow icon={Bookmark} label="Saved" onClick={() => onNavigate('/saved')} />
+              <SettingsRow icon={Bookmark} label={t('settings.saved')} onClick={() => onNavigate('/saved')} />
             )}
             {matches('archive chronicles') && (
-              <SettingsRow icon={Archive} label="Archive" onClick={() => onNavigate(`/profile/${encodeURIComponent(user.username)}`)} />
+              <SettingsRow icon={Archive} label={t('settings.archive')} onClick={() => onNavigate(`/profile/${encodeURIComponent(user.username)}`)} />
             )}
             {matches('your activity stats') && (
-              <SettingsRow icon={Activity} label="Your activity" onClick={() => openPanel('activity')} />
+              <SettingsRow icon={Activity} label={t('settings.yourActivity')} onClick={() => openPanel('activity')} />
             )}
             {matches('notifications push alerts') && (
-              <SettingsRow icon={Bell} label="Notifications" onClick={() => openPanel('notifications')} />
+              <SettingsRow icon={Bell} label={t('settings.notifications')} onClick={() => openPanel('notifications')} />
             )}
             {matches('time management daily limit break') && (
               <SettingsRow
                 icon={Clock}
-                label="Time management"
-                value={minutesToday > 0 ? `${minutesToday}m today` : undefined}
+                label={t('settings.timeManagement')}
+                value={minutesToday > 0 ? `${minutesToday}m` : undefined}
                 onClick={() => openPanel('time')}
               />
             )}
@@ -702,11 +708,11 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {/* Who can see your content */}
           <section className="pb-2">
-            <SectionHeading>Who can see your content</SectionHeading>
+            <SectionHeading>{t('settings.whoCanSee')}</SectionHeading>
             {matches('profile privacy public private') && (
               <SettingsRow
                 icon={Lock}
-                label="Profile privacy"
+                label={t('settings.profilePrivacy')}
                 value={isPrivate ? 'Private' : 'Public'}
                 onClick={() => openPanel('privacy')}
               />
@@ -714,7 +720,7 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
             {matches('inner circle close friends') && (
               <SettingsRow
                 icon={Star}
-                label="Inner Circle"
+                label={t('settings.innerCircle')}
                 value={String(summary?.lists.inner_circle ?? 0)}
                 onClick={() => openPanel('list-inner_circle')}
               />
@@ -725,19 +731,19 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
             {matches('blocked') && (
               <SettingsRow
                 icon={Ban}
-                label="Blocked"
+                label={t('settings.blocked')}
                 value={String(summary?.lists.blocked ?? blockedUsers.length)}
                 onClick={() => openPanel('blocked')}
               />
             )}
             {matches('chronicle live location') && (
-              <SettingsRow icon={Radio} label="Chronicles, live and location" onClick={() => openPanel('chronicle-settings')} />
+              <SettingsRow icon={Radio} label={t('settings.chroniclesLocation')} onClick={() => openPanel('chronicle-settings')} />
             )}
             {matches('activity friends feed online status') && (
               <SettingsRow
                 icon={Users}
-                label="Activity in Friends feed"
-                value={showActivity ? 'On' : 'Off'}
+                label={t('settings.activityFriends')}
+                value={showActivity ? t('settings.on') : t('settings.off')}
                 onClick={() => openPanel('privacy')}
               />
             )}
@@ -745,7 +751,7 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {/* How others can interact with you */}
           <section className="pb-2">
-            <SectionHeading>How others can interact with you</SectionHeading>
+            <SectionHeading>{t('settings.howInteract')}</SectionHeading>
             {matches('messages chronicle replies') && (
               <SettingsRow icon={Send} label="Messages and Chronicle replies" value={preferences.messageReplies} onClick={() => openPanel('messages-replies')} />
             )}
@@ -774,21 +780,21 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {/* What you see */}
           <section className="pb-2">
-            <SectionHeading>What you see</SectionHeading>
+            <SectionHeading>{t('settings.whatYouSee')}</SectionHeading>
             {matches('favorites') && (
-              <SettingsRow icon={Star} label="Favorites" value={String(summary?.lists.favorite ?? 0)} onClick={() => openPanel('list-favorite')} />
+              <SettingsRow icon={Star} label={t('settings.favorites')} value={String(summary?.lists.favorite ?? 0)} onClick={() => openPanel('list-favorite')} />
             )}
             {matches('muted') && (
-              <SettingsRow icon={VolumeX} label="Muted" value={String(summary?.lists.muted ?? 0)} onClick={() => openPanel('list-muted')} />
+              <SettingsRow icon={VolumeX} label={t('settings.muted')} value={String(summary?.lists.muted ?? 0)} onClick={() => openPanel('list-muted')} />
             )}
             {matches('content preferences') && (
-              <SettingsRow icon={Compass} label="Content preferences" onClick={() => openPanel('content-prefs')} />
+              <SettingsRow icon={Compass} label={t('settings.contentPrefs')} onClick={() => openPanel('content-prefs')} />
             )}
             {matches('like share counts hide') && (
               <SettingsRow
                 icon={HeartOff}
-                label="Like and share counts"
-                value={preferences.hideLikeCounts ? 'Hidden' : 'Shown'}
+                label={t('settings.likeShareCounts')}
+                value={preferences.hideLikeCounts ? t('settings.hidden') : t('settings.shown')}
                 onClick={() => openPanel('counts')}
               />
             )}
@@ -796,24 +802,24 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {/* Your app and media */}
           <section className="pb-2">
-            <SectionHeading>Your app and media</SectionHeading>
+            <SectionHeading>{t('settings.appAndMedia')}</SectionHeading>
             {matches('device permissions') && (
-              <SettingsRow icon={Smartphone} label="Device permissions" onClick={() => openPanel('device-perms')} />
+              <SettingsRow icon={Smartphone} label={t('settings.devicePerms')} onClick={() => openPanel('device-perms')} />
             )}
             {matches('archiving downloading backup') && (
-              <SettingsRow icon={Download} label="Archiving and downloading" onClick={() => openPanel('archiving')} />
+              <SettingsRow icon={Download} label={t('settings.archiving')} onClick={() => openPanel('archiving')} />
             )}
             {matches('accessibility captions motion') && (
-              <SettingsRow icon={Accessibility} label="Accessibility" onClick={() => openPanel('accessibility')} />
+              <SettingsRow icon={Accessibility} label={t('settings.accessibility')} onClick={() => openPanel('accessibility')} />
             )}
             {matches('language translations') && (
-              <SettingsRow icon={Globe} label="Language and translations" value={preferences.language} onClick={() => openPanel('language')} />
+              <SettingsRow icon={Globe} label={t('settings.language')} value={preferences.language} onClick={() => openPanel('language')} />
             )}
             {matches('data usage media quality saver') && (
-              <SettingsRow icon={Signal} label="Data usage and media quality" value={dataSaver ? 'Data saver' : 'Standard'} onClick={() => openPanel('data-usage')} />
+              <SettingsRow icon={Signal} label={t('settings.dataUsage')} value={dataSaver ? t('settings.dataSaver') : t('settings.standard')} onClick={() => openPanel('data-usage')} />
             )}
             {matches('app website permissions cloud sync pwa') && (
-              <SettingsRow icon={Cloud} label="App website & cloud permissions" onClick={() => openPanel('cloud')} />
+              <SettingsRow icon={Cloud} label={t('settings.cloudSync')} onClick={() => openPanel('cloud')} />
             )}
           </section>
 
@@ -856,9 +862,9 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {/* More info and support */}
           <section className="pb-2">
-            <SectionHeading>More info and support</SectionHeading>
+            <SectionHeading>{t('settings.moreInfo')}</SectionHeading>
             {matches('help support') && (
-              <SettingsRow icon={LifeBuoy} label="Help" onClick={() => openPanel('help')} />
+              <SettingsRow icon={LifeBuoy} label={t('settings.help')} onClick={() => openPanel('help')} />
             )}
             {matches('nano ai support assistant nanobot') && (
               <SettingsRow
@@ -869,18 +875,18 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
               />
             )}
             {matches('privacy center') && (
-              <SettingsRow icon={ShieldCheck} label="Privacy Center" onClick={() => openPanel('privacy-center')} />
+              <SettingsRow icon={ShieldCheck} label={t('settings.privacyCenter')} onClick={() => openPanel('privacy-center')} />
             )}
             {matches('profile status standing') && (
               <SettingsRow
                 icon={UserCheck}
-                label="Profile status"
-                value={summary?.standing.status || 'Active'}
+                label={t('settings.profileStatus')}
+                value={summary?.standing.status || t('settings.active')}
                 onClick={() => openPanel('profile-status')}
               />
             )}
             {matches('about nanogram arnold') && (
-              <SettingsRow icon={Info} label="About" onClick={() => openPanel('about')} />
+              <SettingsRow icon={Info} label={t('settings.about')} onClick={() => openPanel('about')} />
             )}
           </section>
 
@@ -1704,13 +1710,14 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
           )}
 
           {panel === 'language' && (
-            <div className="ng-surface border ng-border rounded-2xl p-4 space-y-2">
+            <div className="ng-surface border ng-border rounded-2xl p-4 space-y-2.5">
+              <p className="text-xs ng-muted px-1">{t('settings.languageHint')}</p>
               {['English', 'Kiswahili', 'Français', 'Español', 'Deutsch', 'العربية'].map((lang) => (
                 <button
                   key={lang}
                   type="button"
-                  onClick={() => void savePref({ language: lang }, `Language preference set to ${lang}.`)}
-                  className="w-full flex items-center justify-between p-3.5 rounded-xl border min-h-[46px]"
+                  onClick={() => void savePref({ language: lang }, t('settings.languageChanged', { lang }))}
+                  className="w-full flex items-center justify-between p-3.5 rounded-xl border min-h-[46px] transition-colors"
                   style={{
                     borderColor: preferences.language === lang ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
                     backgroundColor: preferences.language === lang ? 'var(--ng-surface-alt)' : 'transparent',
@@ -1723,24 +1730,76 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
             </div>
           )}
 
-          {panel === 'data-usage' && (
-            <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
-              <div>
-                <div className="text-sm font-semibold">Data-Saver & offline mode</div>
-                <div className="text-xs ng-muted">Caches your feed locally so Nanogram opens even on low mobile data.</div>
+          {panel === 'data-usage' && (() => {
+            const usage = getDailyDataUsage();
+            return (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
+                  <div>
+                    <div className="text-sm font-semibold">Data-Saver & offline mode</div>
+                    <div className="text-xs ng-muted">
+                      Built to stretch a {DAILY_BUDGET_MB} MB / 24h data pack all day with low mobile usage.
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={dataSaver}
+                    label="Data-Saver mode"
+                    onToggle={() => {
+                      const next = !dataSaver;
+                      setDataSaver(next);
+                      setDataSaverEnabled(next);
+                      setNotice(next ? 'Data-Saver mode enabled.' : 'Data-Saver mode turned off.');
+                    }}
+                  />
+                </div>
+
+                <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-sm font-semibold">24-hour data budget</div>
+                      <div className="text-xs ng-muted">
+                        Estimated usage over the last 24 hours vs {usage.budgetMb} MB pack
+                      </div>
+                    </div>
+                    <span className="text-sm font-bold font-mono-num" style={{ color: usage.pct >= 85 ? 'var(--ng-danger)' : 'var(--ng-brand-blue)' }}>
+                      {usage.mbUsed.toFixed(1)} / {usage.budgetMb} MB
+                    </span>
+                  </div>
+                  <div className="h-2.5 w-full rounded-full overflow-hidden" style={{ backgroundColor: 'var(--ng-surface-alt)' }}>
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${Math.min(100, Math.max(2, usage.pct))}%`,
+                        backgroundColor: usage.pct >= 85 ? 'var(--ng-danger)' : 'var(--ng-brand-blue)',
+                      }}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px] ng-muted">
+                    <span>{Math.max(0, usage.budgetMb - usage.mbUsed).toFixed(1)} MB remaining in budget</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetDailyDataUsage();
+                        setNotice('24-hour data counter reset.');
+                      }}
+                      className="font-semibold hover:opacity-100"
+                      style={{ color: 'var(--ng-brand-blue)' }}
+                    >
+                      Reset counter
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-2xl border ng-border ng-surface space-y-2 text-xs ng-muted">
+                  <div className="text-sm font-semibold" style={{ color: 'var(--ng-text)' }}>What Data-Saver optimizes</div>
+                  <p>• Tap-to-play videos instead of auto-downloading feed videos</p>
+                  <p>• Lazy-loaded photos with offline service worker caching</p>
+                  <p>• Slower background polling (and paused when tab is hidden)</p>
+                  <p>• Lower-bitrate screen livestream frames (~480px) for mobile packs</p>
+                </div>
               </div>
-              <ToggleSwitch
-                checked={dataSaver}
-                label="Data-Saver mode"
-                onToggle={() => {
-                  const next = !dataSaver;
-                  setDataSaver(next);
-                  setDataSaverEnabled(next);
-                  setNotice(next ? 'Data-Saver mode enabled.' : 'Data-Saver mode turned off.');
-                }}
-              />
-            </div>
-          )}
+            );
+          })()}
 
           {panel === 'archiving' && (
             <div className="space-y-4">

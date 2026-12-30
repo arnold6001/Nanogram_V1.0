@@ -37,7 +37,7 @@ const noteSchema = z.object({
   musicCoverUrl: z.string().trim().max(1000).refine(isSafeMediaOrHttpUrl, 'Invalid cover URL.').optional().default(''),
   musicLyrics: z.string().trim().max(1500).optional().default(''),
   location: z.string().trim().max(80).optional().default(''),
-  stickerId: z.string().trim().max(40).optional().default(''),
+  stickerId: z.string().trim().max(320).optional().default(''),
   noteStyle: z.enum(['bubble', 'glow', 'neon', 'minimal']).optional().default('bubble'),
   clipStartSec: z.coerce.number().int().min(0).max(600).optional().default(0),
   clipLengthSec: z.coerce.number().int().min(5).max(180).optional().default(30),
@@ -342,11 +342,11 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
          AND u.show_activity = 1
          AND u.last_active_at > ?
          AND (
-           EXISTS (SELECT 1 FROM nantags f WHERE f.follower_id = ? AND f.following_id = u.id AND f.status = 'accepted')
+           EXISTS (SELECT 1 FROM nantags f WHERE f.follower_id = ? AND f.following_id = u.id)
            OR EXISTS (SELECT 1 FROM messages m WHERE (m.sender_id = ? AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = ?))
            OR LOWER(u.username) = 'nano_ai'
          )
-         AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))
+         AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))
        ORDER BY u.last_active_at DESC
        LIMIT 20`
     )

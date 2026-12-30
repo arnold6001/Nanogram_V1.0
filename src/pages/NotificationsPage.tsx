@@ -24,6 +24,7 @@ import { Avatar } from '../components/Avatar';
 import { EnableNotificationsBanner } from '../components/EnableNotificationsBanner';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
 import {
@@ -132,6 +133,8 @@ function getActionCopy(item: NotificationItem): string {
       return item.body || 'updated your verification badge.';
     case 'admin':
       return item.body || item.title || 'sent an update.';
+    case 'system':
+      return item.body || item.title || 'Official Nanogram notice.';
     default:
       return item.body || item.title || 'shared an update.';
   }
@@ -142,6 +145,7 @@ export function NotificationsPage({
   onStartMessage,
   onUnreadChange,
 }: NotificationsPageProps) {
+  const { t } = usePreferences();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [mutedActorIds, setMutedActorIds] = useState<number[]>([]);
   const [snoozedUntil, setSnoozedUntil] = useState(0);
@@ -484,6 +488,10 @@ export function NotificationsPage({
               ring={isUnread && isNantagEvent}
               className="[&>div]:w-[46px] [&>div]:h-[46px]"
             />
+          ) : item.type === 'system' ? (
+            <span className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#5b9bff] via-[#a855f7] to-[#ec4899] flex items-center justify-center text-white font-display font-extrabold text-lg shadow-sm">
+              N
+            </span>
           ) : (
             <span className="w-[46px] h-[46px] rounded-full bg-gradient-to-br from-[#5b9bff] to-[#ec4899] flex items-center justify-center text-white">
               <Bell className="w-5 h-5" />
@@ -516,10 +524,20 @@ export function NotificationsPage({
             className="text-left w-full block"
           >
             <p className="text-[14px] leading-[1.32] break-words">
-              {actor && (
+              {actor ? (
                 <span className="font-bold mr-1 inline-flex items-center gap-0.5 align-baseline">
                   <span>{actor.username}</span>
                   {actor.hasBadge && <VerifiedBadge size="xs" />}
+                </span>
+              ) : item.type === 'system' ? (
+                <span className="font-bold mr-1 inline-flex items-center gap-0.5 align-baseline">
+                  <span>Nanogram</span>
+                  <VerifiedBadge size="xs" />
+                </span>
+              ) : null}
+              {item.type === 'system' && item.title && !actor && (
+                <span className="font-semibold mr-1">
+                  {item.title.replace(/^Nanogram\s*[·:-]\s*/i, '')}:
                 </span>
               )}
               <span className="opacity-90">{getActionCopy(item)}</span>
@@ -739,12 +757,12 @@ export function NotificationsPage({
           <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
             {(
               [
-                { id: 'all', label: 'All' },
-                { id: 'unread', label: unreadCount > 0 ? `Unread (${unreadCount})` : 'Unread' },
-                { id: 'nantags', label: 'Nantags' },
-                { id: 'likes', label: 'Likes' },
-                { id: 'messages', label: 'Messages' },
-                { id: 'silent', label: 'Silent' },
+                { id: 'all', label: t('notif.all') },
+                { id: 'unread', label: unreadCount > 0 ? `${t('notif.unread')} (${unreadCount})` : t('notif.unread') },
+                { id: 'nantags', label: t('notif.nantags') },
+                { id: 'likes', label: t('notif.likes') },
+                { id: 'messages', label: t('notif.messages') },
+                { id: 'silent', label: t('notif.silent') },
               ] as Array<{ id: FilterTab; label: string }>
             ).map((tab) => (
               <button

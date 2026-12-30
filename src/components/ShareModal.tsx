@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { downloadWatermarkedMedia } from '../lib/watermark';
 import type { PostItem, UserSummary } from '../types';
 import { Avatar } from './Avatar';
 
@@ -99,13 +100,13 @@ export function ShareModal({
 
   const handleDownload = () => {
     if (!post.mediaUrl) return;
-    const link = document.createElement('a');
-    link.href = post.mediaUrl;
-    link.download = `nanogram-${post.id}.${post.mediaKind === 'video' ? 'mp4' : 'jpg'}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setStatusNotice('Download started');
+    setStatusNotice('Downloading watermarked media…');
+    void downloadWatermarkedMedia(
+      post.mediaUrl,
+      post.mediaKind ?? 'image',
+      post.author.username,
+      `nanogram-post-${post.id}`
+    );
   };
 
   const handleRepost = async () => {

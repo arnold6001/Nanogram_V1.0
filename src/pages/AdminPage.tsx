@@ -3,19 +3,23 @@ import {
   Activity,
   BadgeCheck,
   Ban,
+  Bell,
   Check,
   CheckCircle2,
   Cloud,
   Copy,
   Database,
   Download,
+  ExternalLink,
   Flag,
   KeyRound,
   Lock,
   LogOut,
   Mail,
   RefreshCw,
+  Rocket,
   Search,
+  Send,
   Shield,
   Trash2,
   Upload,
@@ -112,7 +116,18 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [authBusy, setAuthBusy] = useState(false);
 
   // Dashboard state
-  const [tab, setTab] = useState<'overview' | 'users' | 'reports' | 'resets' | 'content' | 'backup' | 'logs'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'reports' | 'resets' | 'content' | 'backup' | 'logs' | 'updates' | 'notify'>('overview');
+
+  // Official Nanogram Notification Sender state
+  const [notifyMode, setNotifyMode] = useState<'single' | 'multiple' | 'broadcast'>('single');
+  const [notifyTargetId, setNotifyTargetId] = useState<string>('');
+  const [notifySelectedIds, setNotifySelectedIds] = useState<number[]>([]);
+  const [notifyUserQuery, setNotifyUserQuery] = useState('');
+  const [notifyCategory, setNotifyCategory] = useState<'warning' | 'security' | 'account' | 'announcement'>('warning');
+  const [notifyTitle, setNotifyTitle] = useState('Policy Warning');
+  const [notifyMessage, setNotifyMessage] = useState('');
+  const [notifyBusy, setNotifyBusy] = useState(false);
+  const [notifyNotice, setNotifyNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [storageInfo, setStorageInfo] = useState<AdminStorageInfo | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<{ id: number; username: string } | null>(null);
@@ -478,12 +493,87 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     }
   };
 
+  // App Update publisher state
+  const [updateVersion, setUpdateVersion] = useState('');
+  const [updateMessage, setUpdateMessage] = useState('');
+  const [updateUrl, setUpdateUrl] = useState('');
+  const [updatePublished, setUpdatePublished] = useState(false);
+  const [updateUpdatedAt, setUpdateUpdatedAt] = useState<number | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [updateNotice, setUpdateNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
+  const loadAppUpdate = useCallback(async () => {
+    try {
+      const res = await apiRequest<{
+        update: {
+          version: string;
+          message: string;
+          downloadUrl: string;
+          isPublished: boolean;
+          updatedAt: number | null;
+        } | null;
+      }>('/api/admin/app-update', { useAdminToken: true });
+      if (res.update) {
+        setUpdateVersion(res.update.version || '');
+        setUpdateMessage(res.update.message || '');
+        setUpdateUrl(res.update.downloadUrl || '');
+        setUpdatePublished(Boolean(res.update.isPublished));
+        setUpdateUpdatedAt(res.update.updatedAt || null);
+      }
+    } catch {
+      // ignore if token not ready
+    }
+  }, []);
+
+  const handleSaveAppUpdate = async (e: FormEvent) => {
+    e.preventDefault();
+    setUpdateBusy(true);
+    setUpdateNotice(null);
+    try {
+      const res = await apiRequest<{
+        update: {
+          version: string;
+          message: string;
+          downloadUrl: string;
+          isPublished: boolean;
+          updatedAt: number;
+        };
+      }>('/api/admin/app-update', {
+        method: 'PUT',
+        useAdminToken: true,
+        body: {
+          version: updateVersion.trim(),
+          message: updateMessage.trim(),
+          downloadUrl: updateUrl.trim(),
+          isPublished: updatePublished,
+        },
+      });
+      setUpdateVersion(res.update.version);
+      setUpdateMessage(res.update.message);
+      setUpdateUrl(res.update.downloadUrl);
+      setUpdatePublished(Boolean(res.update.isPublished));
+      setUpdateUpdatedAt(res.update.updatedAt);
+      setUpdateNotice({
+        type: 'ok',
+        text: res.update.isPublished
+          ? `Published update v${res.update.version}. Users will see the update popup on login.`
+          : 'Saved update draft (unpublished).',
+      });
+    } catch (err) {
+      setUpdateNotice({ type: 'error', text: (err as Error).message });
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (tab === 'backup') {
       void loadMegaStatus();
       void loadCloudBackupStatus();
+    } else if (tab === 'updates') {
+      void loadAppUpdate();
     }
-  }, [tab, loadMegaStatus, loadCloudBackupStatus]);
+  }, [tab, loadMegaStatus, loadCloudBackupStatus, loadAppUpdate]);
 
   const handleSaveCloudSnapshot = async () => {
     setCloudBusy(true);
@@ -1020,6 +1110,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               { id: 'resets' as const, label: 'Reset Requests', icon: Mail, badge: stats?.pendingResets || 0 },
               { id: 'content' as const, label: 'Moderation', icon: Video, badge: 0 },
               { id: 'backup' as const, label: 'Backup & Restore', icon: Database, badge: 0 },
+              { id: 'updates' as const, label: 'App Updates', icon: Rocket, badge: 0 },
+              { id: 'notify' as const, label: 'Notify Users', icon: Bell, badge: 0 },
               { id: 'logs' as const, label: 'Activity Logs', icon: Activity, badge: 0 },
             ].map((item) => {
               const Icon = item.icon;
@@ -1469,6 +1561,484 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {tab === 'updates' && (
+          <div className="space-y-4 max-w-2xl">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="font-display text-2xl font-bold">App Updates</h1>
+                <p className="text-xs ng-muted mt-0.5">
+                  Publish a new version link and message. Signed-in users see a compact popup with an X button to dismiss or open the download link.
+                </p>
+              </div>
+              {updatePublished && updateVersion && (
+                <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                  Live: v{updateVersion}
+                </span>
+              )}
+            </div>
+
+            {updateNotice && (
+              <div
+                className="px-4 py-2.5 rounded-xl border text-xs font-medium"
+                style={{
+                  borderColor: updateNotice.type === 'ok' ? 'var(--ng-ok)' : 'var(--ng-danger)',
+                  color: updateNotice.type === 'ok' ? 'var(--ng-ok)' : 'var(--ng-danger)',
+                  backgroundColor: 'var(--ng-surface)',
+                }}
+              >
+                {updateNotice.text}
+              </div>
+            )}
+
+            <form onSubmit={(e) => void handleSaveAppUpdate(e)} className="ng-surface border ng-border rounded-2xl p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="space-y-1.5 block">
+                  <span className="text-xs font-semibold ng-muted">App version</span>
+                  <input
+                    type="text"
+                    value={updateVersion}
+                    onChange={(e) => setUpdateVersion(e.target.value)}
+                    placeholder="e.g. 2.4.0"
+                    maxLength={40}
+                    className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                </label>
+
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt self-end">
+                  <div>
+                    <div className="text-xs font-semibold">Publish to users</div>
+                    <div className="text-[11px] ng-muted">Show popup on app load</div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={updatePublished}
+                    onClick={() => setUpdatePublished((v) => !v)}
+                    className="w-11 h-6 rounded-full p-0.5 transition-colors flex items-center"
+                    style={{
+                      backgroundColor: updatePublished ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                      justifyContent: updatePublished ? 'flex-end' : 'flex-start',
+                    }}
+                  >
+                    <span className="w-5 h-5 rounded-full bg-white shadow" />
+                  </button>
+                </div>
+              </div>
+
+              <label className="space-y-1.5 block">
+                <span className="text-xs font-semibold ng-muted">Download / update link (https://...)</span>
+                <input
+                  type="url"
+                  value={updateUrl}
+                  onChange={(e) => setUpdateUrl(e.target.value)}
+                  placeholder="https://example.com/nanogram-latest.apk"
+                  maxLength={500}
+                  className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+                  style={{ color: 'var(--ng-text)' }}
+                />
+              </label>
+
+              <label className="space-y-1.5 block">
+                <span className="text-xs font-semibold ng-muted">Update message</span>
+                <textarea
+                  value={updateMessage}
+                  onChange={(e) => setUpdateMessage(e.target.value)}
+                  rows={3}
+                  maxLength={500}
+                  placeholder="What's new in this release? e.g. Faster low-data feed, screen livestreaming, and quick notification replies."
+                  className="w-full px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+                  style={{ color: 'var(--ng-text)' }}
+                />
+              </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] ng-muted">
+                  {updateUpdatedAt ? `Last updated ${formatExactTimestamp(updateUpdatedAt)}` : 'Not published yet'}
+                </span>
+                <div className="flex items-center gap-2">
+                  {updateUrl.trim() && (
+                    <a
+                      href={updateUrl.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold hover:opacity-85"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Test link
+                    </a>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={updateBusy}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold ng-btn-primary disabled:opacity-50"
+                  >
+                    <Rocket className="w-3.5 h-3.5" />
+                    <span>{updateBusy ? 'Saving...' : updatePublished ? 'Publish update' : 'Save draft'}</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {tab === 'notify' && (
+          <div className="space-y-5 max-w-2xl">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Send Official Nanogram Notification</h1>
+              <p className="text-sm ng-muted">
+                Send policy warnings, login security alerts, or announcements directly to a user or everyone. Recipients always see it as sent from <strong className="text-current">Nanogram</strong> — never your personal account.
+              </p>
+            </div>
+
+            {notifyNotice && (
+              <div
+                className="px-4 py-3 rounded-xl border text-sm font-medium"
+                style={{
+                  backgroundColor: notifyNotice.type === 'ok' ? 'var(--ng-ok-bg)' : 'var(--ng-danger-bg)',
+                  color: notifyNotice.type === 'ok' ? 'var(--ng-ok)' : 'var(--ng-danger)',
+                  borderColor: notifyNotice.type === 'ok' ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)',
+                }}
+              >
+                {notifyNotice.text}
+              </div>
+            )}
+
+            <form
+              onSubmit={async (e: FormEvent) => {
+                e.preventDefault();
+                setNotifyNotice(null);
+                if (notifyMode === 'single' && !notifyTargetId) {
+                  setNotifyNotice({ type: 'error', text: 'Select a recipient user first.' });
+                  return;
+                }
+                if (notifyMode === 'multiple' && notifySelectedIds.length === 0) {
+                  setNotifyNotice({ type: 'error', text: 'Check at least one user to notify.' });
+                  return;
+                }
+                if (!notifyTitle.trim() || notifyMessage.trim().length < 4) {
+                  setNotifyNotice({ type: 'error', text: 'Enter both a title and a clear message.' });
+                  return;
+                }
+                setNotifyBusy(true);
+                try {
+                  const res = await apiRequest<{ ok: boolean; delivered: number; targetLabel: string }>(
+                    '/api/admin/notifications/send',
+                    {
+                      method: 'POST',
+                      useAdminToken: true,
+                      body: {
+                        mode: notifyMode,
+                        targetUserId: notifyMode === 'single' ? Number(notifyTargetId) : undefined,
+                        targetUserIds: notifyMode === 'multiple' ? notifySelectedIds : undefined,
+                        category: notifyCategory,
+                        title: notifyTitle.trim(),
+                        message: notifyMessage.trim(),
+                      },
+                    }
+                  );
+                  setNotifyMessage('');
+                  if (notifyMode === 'multiple') setNotifySelectedIds([]);
+                  setNotifyNotice({
+                    type: 'ok',
+                    text: `Official Nanogram notification sent to ${res.targetLabel} (${res.delivered} delivered).`,
+                  });
+                } catch (err) {
+                  setNotifyNotice({
+                    type: 'error',
+                    text: (err as Error).message || 'Could not send notification.',
+                  });
+                } finally {
+                  setNotifyBusy(false);
+                }
+              }}
+              className="ng-surface border rounded-2xl p-5 space-y-4"
+              style={{ borderColor: 'var(--ng-border)' }}
+            >
+              {/* Recipient Mode Toggle */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase tracking-wider ng-muted">Recipient</label>
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNotifyMode('single')}
+                    className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border transition-colors ${
+                      notifyMode === 'single'
+                        ? 'bg-[#4f6ef7] text-white border-transparent'
+                        : 'ng-surface-alt ng-border ng-muted'
+                    }`}
+                  >
+                    One user
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifyMode('multiple')}
+                    className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border transition-colors ${
+                      notifyMode === 'multiple'
+                        ? 'bg-[#4f6ef7] text-white border-transparent'
+                        : 'ng-surface-alt ng-border ng-muted'
+                    }`}
+                  >
+                    Select many{notifySelectedIds.length > 0 ? ` (${notifySelectedIds.length})` : ''}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNotifyMode('broadcast')}
+                    className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border transition-colors ${
+                      notifyMode === 'broadcast'
+                        ? 'bg-[#4f6ef7] text-white border-transparent'
+                        : 'ng-surface-alt ng-border ng-muted'
+                    }`}
+                  >
+                    All ({users.filter((u) => !u.isBanned).length})
+                  </button>
+                </div>
+              </div>
+
+              {notifyMode === 'single' && (
+                <div className="space-y-2">
+                  <input
+                    type="text"
+                    value={notifyUserQuery}
+                    onChange={(e) => setNotifyUserQuery(e.target.value)}
+                    placeholder="Filter users by @username or name..."
+                    className="w-full px-3.5 py-2.5 rounded-xl ng-surface-alt border text-sm outline-none"
+                    style={{ borderColor: 'var(--ng-border)' }}
+                  />
+                  <select
+                    value={notifyTargetId}
+                    onChange={(e) => setNotifyTargetId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl ng-surface-alt border text-sm outline-none"
+                    style={{ borderColor: 'var(--ng-border)' }}
+                  >
+                    <option value="">Choose a user...</option>
+                    {users
+                      .filter((u) => {
+                        const q = notifyUserQuery.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          u.username.toLowerCase().includes(q) ||
+                          u.displayName.toLowerCase().includes(q)
+                        );
+                      })
+                      .map((u) => (
+                        <option key={u.id} value={String(u.id)}>
+                          @{u.username} — {u.displayName}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              {notifyMode === 'multiple' && (() => {
+                const q = notifyUserQuery.trim().toLowerCase();
+                const visibleUsers = users.filter((u) =>
+                  !q
+                    ? true
+                    : u.username.toLowerCase().includes(q) || u.displayName.toLowerCase().includes(q)
+                );
+                return (
+                  <div className="space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={notifyUserQuery}
+                        onChange={(e) => setNotifyUserQuery(e.target.value)}
+                        placeholder="Search users to check..."
+                        className="flex-1 px-3.5 py-2 rounded-xl ng-surface-alt border text-sm outline-none"
+                        style={{ borderColor: 'var(--ng-border)' }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const merged = Array.from(
+                            new Set([...notifySelectedIds, ...visibleUsers.map((u) => u.id)])
+                          );
+                          setNotifySelectedIds(merged);
+                        }}
+                        className="px-2.5 py-2 rounded-xl text-[11px] font-semibold ng-surface-alt border ng-border whitespace-nowrap"
+                      >
+                        Select visible
+                      </button>
+                      {notifySelectedIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setNotifySelectedIds([])}
+                          className="px-2.5 py-2 rounded-xl text-[11px] font-semibold text-rose-400 ng-surface-alt border ng-border whitespace-nowrap"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div
+                      className="max-h-56 overflow-y-auto rounded-xl border divide-y ng-surface-alt"
+                      style={{ borderColor: 'var(--ng-border)' }}
+                    >
+                      {visibleUsers.length === 0 ? (
+                        <p className="py-6 text-center text-xs ng-muted">No matching users.</p>
+                      ) : (
+                        visibleUsers.map((u) => {
+                          const checked = notifySelectedIds.includes(u.id);
+                          return (
+                            <label
+                              key={u.id}
+                              className="flex items-center gap-3 px-3 py-2 cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() =>
+                                  setNotifySelectedIds((prev) =>
+                                    prev.includes(u.id)
+                                      ? prev.filter((id) => id !== u.id)
+                                      : [...prev, u.id]
+                                  )
+                                }
+                                className="w-4 h-4 accent-[#4f6ef7] rounded"
+                              />
+                              <Avatar src={u.avatarUrl} name={u.displayName} size="xs" />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-semibold truncate flex items-center gap-1">
+                                  <span>{u.displayName}</span>
+                                  {u.hasBadge && <VerifiedBadge size="xs" />}
+                                </div>
+                                <div className="text-[11px] ng-muted truncate">@{u.username}</div>
+                              </div>
+                              {u.isBanned && (
+                                <span className="text-[10px] font-semibold text-rose-400">Banned</span>
+                              )}
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                    <p className="text-[11px] ng-muted">
+                      {notifySelectedIds.length === 0
+                        ? 'Check the users you want to notify.'
+                        : `${notifySelectedIds.length} ${notifySelectedIds.length === 1 ? 'user' : 'users'} selected.`}
+                    </p>
+                  </div>
+                );
+              })()}
+
+              {/* Quick Preset Templates */}
+              <div className="space-y-2">
+                <label className="text-xs font-bold uppercase tracking-wider ng-muted">Quick presets</label>
+                <div className="flex flex-wrap gap-2">
+                  {[
+                    {
+                      category: 'warning' as const,
+                      label: 'Policy Warning',
+                      title: 'Policy Warning',
+                      body: 'Your recent activity violated Nanogram community guidelines. Please review our policy to avoid account restrictions.',
+                    },
+                    {
+                      category: 'security' as const,
+                      label: 'New Login Alert',
+                      title: 'Security Alert',
+                      body: 'A new login was detected on your Nanogram account. If this was not you, change your password right away in Settings.',
+                    },
+                    {
+                      category: 'account' as const,
+                      label: 'Account Notice',
+                      title: 'Account Notice',
+                      body: 'We have an important update regarding your Nanogram account. Please check your profile settings.',
+                    },
+                    {
+                      category: 'announcement' as const,
+                      label: 'Announcement',
+                      title: 'Community Update',
+                      body: 'Thank you for being part of Nanogram! Check out the latest improvements in the app.',
+                    },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setNotifyCategory(preset.category);
+                        setNotifyTitle(preset.title);
+                        setNotifyMessage(preset.body);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors ${
+                        notifyCategory === preset.category
+                          ? 'bg-[#4f6ef7]/15 border-[#4f6ef7] text-[#5b9bff]'
+                          : 'ng-surface-alt ng-border ng-muted hover:opacity-100'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Title Input */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold uppercase tracking-wider ng-muted">Alert title</label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  value={notifyTitle}
+                  onChange={(e) => setNotifyTitle(e.target.value)}
+                  placeholder="e.g. Policy Warning or Security Alert"
+                  className="w-full px-3.5 py-2.5 rounded-xl ng-surface-alt border text-sm outline-none"
+                  style={{ borderColor: 'var(--ng-border)' }}
+                />
+              </div>
+
+              {/* Message Input */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase tracking-wider ng-muted">Message</label>
+                  <span className="text-[11px] ng-muted font-mono-num">{notifyMessage.length}/240</span>
+                </div>
+                <textarea
+                  rows={4}
+                  maxLength={240}
+                  value={notifyMessage}
+                  onChange={(e) => setNotifyMessage(e.target.value)}
+                  placeholder="Write the official message the user will receive from Nanogram..."
+                  className="w-full px-3.5 py-2.5 rounded-xl ng-surface-alt border text-sm outline-none resize-none"
+                  style={{ borderColor: 'var(--ng-border)' }}
+                />
+              </div>
+
+              {/* Live Preview */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold uppercase tracking-wider ng-muted">Recipient preview</label>
+                <div
+                  className="flex items-center gap-3 p-3.5 rounded-xl border bg-[#0095f6]/[0.05] dark:bg-[#5b9bff]/[0.07]"
+                  style={{ borderColor: 'var(--ng-border)' }}
+                >
+                  <span className="w-10 h-10 rounded-full bg-gradient-to-br from-[#5b9bff] via-[#a855f7] to-[#ec4899] flex items-center justify-center text-white font-display font-extrabold text-sm shrink-0">
+                    N
+                  </span>
+                  <div className="min-w-0 flex-1 text-[13px] leading-snug">
+                    <span className="font-bold mr-1 inline-flex items-center gap-0.5">
+                      <span>Nanogram</span>
+                      <VerifiedBadge size="xs" />
+                    </span>
+                    <span className="font-semibold mr-1">{notifyTitle.trim() || 'Notice'}:</span>
+                    <span className="opacity-90">
+                      {notifyMessage.trim() || 'Your message preview will appear here.'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={notifyBusy}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold ng-btn-primary disabled:opacity-50"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{notifyBusy ? 'Sending...' : 'Send as Nanogram'}</span>
+                </button>
+              </div>
+            </form>
           </div>
         )}
 

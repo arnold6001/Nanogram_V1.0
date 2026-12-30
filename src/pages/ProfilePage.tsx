@@ -46,6 +46,7 @@ import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { toPlayableAudioUrl } from '../lib/audio';
 import { formatCount, formatPresenceStatus, formatRelativeTime } from '../lib/format';
+import { registerManagedAudio, registerMediaStopCallback } from '../lib/mediaControl';
 import type {
   ChronicleGroup,
   ChronicleHighlight,
@@ -96,6 +97,8 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
   const [archiveLoaded, setArchiveLoaded] = useState(false);
   const [archiveLoading, setArchiveLoading] = useState(false);
   const [highlights, setHighlights] = useState<ChronicleHighlight[]>([]);
+  const [activeChronicleGroup, setActiveChronicleGroup] = useState<ChronicleGroup | null>(null);
+  const [profileChronicleOpen, setProfileChronicleOpen] = useState(false);
   const [activeHighlightIdx, setActiveHighlightIdx] = useState<number | null>(null);
   const [newHighlightOpen, setNewHighlightOpen] = useState(false);
   const [highlightTitle, setHighlightTitle] = useState('');
@@ -201,7 +204,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
     setLoading(true);
     setError('');
     try {
-      const [res, hlRes] = await Promise.all([
+      const [res, hlRes, chronRes] = await Promise.all([
         apiRequest<{
           profile: UserProfile;
           posts: PostItem[];
@@ -210,11 +213,18 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
         apiRequest<{ highlights: ChronicleHighlight[] }>(
           `/api/users/${encodeURIComponent(username)}/highlights`
         ).catch(() => ({ highlights: [] })),
+        apiRequest<{ groups: ChronicleGroup[] }>('/api/chronicles').catch(() => ({ groups: [] })),
       ]);
       setProfile(res.profile);
       setPosts(res.posts);
       setInsights(res.insights);
       setHighlights(hlRes.highlights);
+      const matchingChronicle =
+        (chronRes.groups || []).find(
+          (g) => !g.sharedThread && g.user.id === res.profile.id && g.items.length > 0
+        ) || null;
+      setActiveChronicleGroup(matchingChronicle);
+      setProfileChronicleOpen(false);
       setReposts([]);
       setRepostsLoaded(false);
       setTagged([]);
@@ -473,9 +483,16 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
   };
 
   useEffect(() => {
+    const unregisterStop = registerMediaStopCallback(() => {
+      setAnthemPlaying(false);
+      setPickerPlayingId(null);
+    });
     return () => {
+      unregisterStop();
       anthemAudioRef.current?.pause();
       anthemAudioRef.current = null;
+      pickerAudioRef.current?.pause();
+      pickerAudioRef.current = null;
     };
   }, []);
 
@@ -492,6 +509,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
       if (!anthemAudioRef.current || anthemAudioRef.current.src !== normalizedUrl) {
         anthemAudioRef.current?.pause();
         const audio = new Audio(normalizedUrl);
+        registerManagedAudio(audio);
         audio.onended = () => setAnthemPlaying(false);
         audio.onerror = () => setAnthemPlaying(false);
         anthemAudioRef.current = audio;
@@ -816,11 +834,27 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
           <div className="relative shrink-0">
             <button
               type="button"
-              onClick={() => setAvatarPreviewOpen(true)}
-              aria-label={`View ${profile.displayName}'s profile picture`}
-              className="rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500 active:scale-95 transition-transform"
+              onClick={() => {
+                if (activeChronicleGroup) {
+                  setProfileChronicleOpen(true);
+                } else {
+                  setAvatarPreviewOpen(true);
+                }
+              }}
+              aria-label={
+                activeChronicleGroup
+                  ? `View ${profile.displayName}'s Chronicle`
+                  : `View ${profile.displayName}'s profile picture`
+              }
+              className="rounded-full focus:outline-none focus:ring-2 focus:ring-emerald-500 active:scale-95 transition-transform"
             >
-              <Avatar src={profile.avatarUrl} name={profile.displayName} size="xl" ring />
+              <Avatar
+                src={profile.avatarUrl}
+                name={profile.displayName}
+                size="xl"
+                ring={Boolean(activeChronicleGroup)}
+                ringColor="green"
+              />
             </button>
             {profile.isSelf ? (
               <label
@@ -1071,7 +1105,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
               <h2 className="text-sm font-semibold">Discover people</h2>
               <button
                 type="button"
-                onClick={() => onNavigate('/search')}
+                onClick={() => onNavigate('/people')}
                 className="text-xs font-semibold"
                 style={{ color: 'var(--ng-brand-blue)' }}
               >
@@ -1660,6 +1694,42 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
         />
       )}
 
+      {profileChronicleOpen && activeChronicleGroup && (
+        <ChronicleViewer
+          groups={[activeChronicleGroup]}
+          initialGroupIndex={0}
+          onClose={() => setProfileChronicleOpen(false)}
+          onNavigateProfile={(uname) => {
+            setProfileChronicleOpen(false);
+            onNavigate(`/profile/${encodeURIComponent(uname)}`);
+          }}
+          onNavigateTag={(tag) => {
+            setProfileChronicleOpen(false);
+            onNavigate(`/search/tag/${encodeURIComponent(tag)}`);
+          }}
+          onAddChronicle={profile.isSelf && onOpenCreate ? () => {
+            setProfileChronicleOpen(false);
+            onOpenCreate('chronicle');
+          } : undefined}
+          onOpenMessages={(uname) => {
+            setProfileChronicleOpen(false);
+            onNavigate(`/messages?username=${encodeURIComponent(uname)}`);
+          }}
+          onUpdateItem={(_userId, itemId, patch) => {
+            setActiveChronicleGroup((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    items: prev.items.map((item) =>
+                      item.id === itemId ? { ...item, ...patch } : item
+                    ),
+                  }
+                : null
+            );
+          }}
+        />
+      )}
+
       {followListModal && (
         <UserListModal
           title={followListModal === 'followers' ? 'Nantaggers' : 'Nantag'}
@@ -1801,6 +1871,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
           if (!playableUrl) return;
           if (!pickerAudioRef.current) {
             pickerAudioRef.current = new Audio();
+            registerManagedAudio(pickerAudioRef.current);
           }
           const audio = pickerAudioRef.current;
           audio.pause();

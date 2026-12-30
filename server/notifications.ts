@@ -109,6 +109,7 @@ export async function dispatchWebPush(
   payload: {
     notificationId?: number;
     actorId?: number | null;
+    postId?: number | null;
     type: NotificationType;
     title: string;
     body: string;
@@ -250,12 +251,17 @@ export async function dispatchWebPush(
       ? payload.body.trim()
       : payload.title;
 
+  const isCommentNotif = payload.type === 'comment' && Boolean(payload.postId);
+  const canReplyFromShade = (isDm && (isGroupMessage || Boolean(payload.actorId))) || isCommentNotif;
+  const canLikeFromShade = Boolean(payload.postId) || isDm;
+
   const jsonPayload = JSON.stringify({
     notificationId: payload.notificationId,
     actorId: payload.actorId ?? null,
     actorName,
     actorUsername,
     groupId: isGroupMessage ? groupId : null,
+    postId: payload.postId ?? null,
     title: displayTitle,
     body: displayBody,
     url: payload.url,
@@ -266,7 +272,8 @@ export async function dispatchWebPush(
     silent: Boolean(payload.silent),
     timestamp: Date.now(),
     lines: recentLines,
-    canReply: isDm && (isGroupMessage || Boolean(payload.actorId)),
+    canReply: canReplyFromShade,
+    canLike: canLikeFromShade,
     canMute: Boolean(payload.actorId) && !isGroupMessage && payload.type !== 'system',
   });
 
@@ -354,26 +361,50 @@ export async function dispatchWebPush(
           .trim()
           .replace(/^['"]|['"]$/g, '');
 
-        const osBody = JSON.stringify({
+        const osButtons: Array<{ id: string; text: string }> = [];
+        if (canReplyFromShade) osButtons.push({ id: 'reply', text: 'Reply' });
+        if (canLikeFromShade) osButtons.push({ id: 'like', text: 'Like' });
+        osButtons.push({ id: 'mark_read', text: 'Mark read' });
+
+        const commonPayload = {
           app_id: oneSignalAppId,
-          target_channel: 'push',
-          include_aliases: { external_id: [String(recipientId)] },
           headings: { en: displayTitle },
           contents: { en: displayBody },
           ...(isGroupMessage ? { subtitle: { en: 'Group chat' } } : {}),
+          app_url: launchUrl,
           priority: 10,
           ttl: 86400,
           android_visibility: 1,
           android_accent_color: 'FF4F6EF7',
-          ...(payload.silent ? {} : { android_sound: 'default' }),
           ...(oneSignalChannelId ? { android_channel_id: oneSignalChannelId } : {}),
-          huawei_msg_type: 'notification',
           android_group: groupTag,
           android_group_message: { en: groupSummary },
           thread_id: groupTag,
           ios_interruption_level: payload.silent ? 'passive' : 'active',
           mutable_content: true,
           ...(largeIcon ? { large_icon: largeIcon } : {}),
+          ...(osButtons.length > 0 ? { buttons: osButtons.slice(0, 3) } : {}),
+          data: {
+            targetUrl: launchUrl,
+            url: launchUrl,
+            type: payload.type,
+            actorId: payload.actorId ?? null,
+            groupId: isGroupMessage ? groupId : null,
+            postId: payload.postId ?? null,
+            ...(payload.notificationId ? { notificationId: payload.notificationId } : {}),
+          },
+        };
+
+        // Minimal rock-solid OneSignal v5 payload (omits optional UI fields that can trigger 400 on some apps)
+        const osV5MinimalBody = JSON.stringify({
+          app_id: oneSignalAppId,
+          target_channel: 'push',
+          include_aliases: { external_id: [String(recipientId)] },
+          headings: { en: displayTitle },
+          contents: { en: displayBody },
+          priority: 10,
+          ttl: 86400,
+          android_visibility: 1,
           data: {
             targetUrl: launchUrl,
             url: launchUrl,
@@ -382,40 +413,96 @@ export async function dispatchWebPush(
           },
         });
 
+        const osV5Body = JSON.stringify({
+          ...commonPayload,
+          target_channel: 'push',
+          include_aliases: { external_id: [String(recipientId)] },
+        });
+
+        const osLegacyBody = JSON.stringify({
+          ...commonPayload,
+          channel_for_external_user_ids: 'push',
+          include_external_user_ids: [String(recipientId)],
+        });
+
         const primaryScheme = rawOneSignalApiKey.startsWith('os_v2_') ? 'Key' : 'Basic';
         const alternateScheme = primaryScheme === 'Key' ? 'Basic' : 'Key';
 
+        let usedScheme = primaryScheme;
         let osRes = await fetch('https://api.onesignal.com/notifications', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `${primaryScheme} ${rawOneSignalApiKey}`,
           },
-          body: osBody,
+          body: osV5Body,
         });
 
         if (osRes.status === 401) {
+          usedScheme = alternateScheme;
           osRes = await fetch('https://api.onesignal.com/notifications', {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
               Authorization: `${alternateScheme} ${rawOneSignalApiKey}`,
             },
-            body: osBody,
+            body: osV5Body,
           });
         }
 
+        // If full payload returned 400 (e.g. rejected button/app_url/icon field), retry with minimal v5 payload
+        if (osRes.status === 400) {
+          const firstErr = await osRes.text().catch(() => '');
+          console.warn(`[Nanogram OneSignal] Full payload 400 for user ${recipientId}: ${firstErr.slice(0, 180)}`);
+          osRes = await fetch('https://api.onesignal.com/notifications', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `${usedScheme} ${rawOneSignalApiKey}`,
+            },
+            body: osV5MinimalBody,
+          });
+        }
+
+        let osJson: { id?: string; recipients?: number; errors?: unknown } | null = osRes.ok
+          ? ((await osRes.json().catch(() => null)) as {
+              id?: string;
+              recipients?: number;
+              errors?: unknown;
+            } | null)
+          : null;
+
+        // Automatic fallback to classic OneSignal REST API endpoint (include_external_user_ids)
+        if (!osRes.ok || (osJson && typeof osJson.recipients === 'number' && osJson.recipients === 0)) {
+          if (osRes.status !== 401) {
+            const legacyRes = await fetch('https://onesignal.com/api/v1/notifications', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `${usedScheme} ${rawOneSignalApiKey}`,
+              },
+              body: osLegacyBody,
+            });
+            if (legacyRes.ok) {
+              const legacyJson = (await legacyRes.json().catch(() => null)) as {
+                id?: string;
+                recipients?: number;
+                errors?: unknown;
+              } | null;
+              if (legacyJson && (legacyJson.id || typeof legacyJson.recipients === 'number')) {
+                osRes = legacyRes;
+                osJson = legacyJson;
+              }
+            }
+          }
+        }
+
         if (osRes.ok) {
-          const osJson = (await osRes.json().catch(() => null)) as {
-            id?: string;
-            recipients?: number;
-            errors?: unknown;
-          } | null;
           if (osJson && osJson.id) {
             if (typeof osJson.recipients === 'number' && osJson.recipients === 0) {
               failed += 1;
               lastError =
-                'OneSignal key worked, but no Android device is subscribed to this account yet. In Median.co enable OneSignal, rebuild & open the APK, and allow notifications.';
+                'OneSignal key worked, but no Android device is subscribed to this account yet. Open the Median APK, allow notifications, and sign in again.';
             } else {
               sent += 1;
             }
@@ -431,11 +518,12 @@ export async function dispatchWebPush(
         } else if (osRes.status === 401) {
           failed += 1;
           lastError =
-            'OneSignal rejected ONESIGNAL_REST_API_KEY (401). Create a fresh App API Key in OneSignal → Settings → API keys and IDs → Add Key, update the secret in AI Studio, tap Apply changes, and republish.';
+            'OneSignal rejected ONESIGNAL_REST_API_KEY (401). Save a fresh App API Key in AI Studio Settings → Secrets, tap Apply changes, and republish.';
         } else {
           const errText = await osRes.text().catch(() => '');
           failed += 1;
           lastError = `OneSignal returned ${osRes.status}${errText ? `: ${errText.slice(0, 120)}` : ''}`;
+          console.warn(`[Nanogram OneSignal] Delivery failed for user ${recipientId}: ${lastError}`);
         }
       } catch (err) {
         failed += 1;
@@ -487,6 +575,7 @@ export function createAndPushNotification(params: {
   void dispatchWebPush(params.recipientId, {
     notificationId,
     actorId: params.actorId ?? null,
+    postId: params.postId ?? null,
     type: params.type,
     title: params.title.slice(0, 120),
     body: cleanBody,

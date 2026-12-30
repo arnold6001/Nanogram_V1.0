@@ -6,6 +6,7 @@ interface AvatarProps {
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   ring?: boolean;
+  ringColor?: 'default' | 'green';
   className?: string;
 }
 
@@ -17,7 +18,14 @@ const SIZE_CLASSES: Record<NonNullable<AvatarProps['size']>, string> = {
   xl: 'w-20 h-20 text-xl sm:w-24 sm:h-24 sm:text-2xl',
 };
 
-export function Avatar({ src, name, size = 'md', ring = false, className = '' }: AvatarProps) {
+export function Avatar({
+  src,
+  name,
+  size = 'md',
+  ring = false,
+  ringColor = 'default',
+  className = '',
+}: AvatarProps) {
   const [failed, setFailed] = useState(false);
   const showImage = Boolean(src && isSafeUrl(src) && !failed);
   const sizeClass = SIZE_CLASSES[size];
@@ -52,7 +60,11 @@ export function Avatar({ src, name, size = 'md', ring = false, className = '' }:
   }
 
   return (
-    <div className={`p-[2.5px] rounded-full ng-ring-gradient shrink-0 inline-flex ${className}`}>
+    <div
+      className={`p-[2.5px] rounded-full ${
+        ringColor === 'green' ? 'ng-ring-green' : 'ng-ring-gradient'
+      } shrink-0 inline-flex ${className}`}
+    >
       {inner}
     </div>
   );

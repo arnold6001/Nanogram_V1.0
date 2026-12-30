@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
-import { ImagePlus, RefreshCw } from 'lucide-react';
+import { ArrowUp, ImagePlus, RefreshCw } from 'lucide-react';
 import { ChronicleBar } from '../components/ChronicleBar';
 import { ChronicleViewer } from '../components/ChronicleViewer';
 import { EnableNotificationsBanner } from '../components/EnableNotificationsBanner';
@@ -23,19 +23,28 @@ interface FeedPageProps {
 }
 
 export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: FeedPageProps) {
-  const { preferences, matchesHiddenWords } = usePreferences();
+  const { preferences, matchesHiddenWords, t } = usePreferences();
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
   const [followingOnly, setFollowingOnly] = useState(false);
-  const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video' | 'saved'>('all');
+  const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video' | 'music' | 'poll' | 'saved'>('all');
   const [feedSort, setFeedSort] = useState<'latest' | 'trending' | 'discussed'>('latest');
   const [pullDistance, setPullDistance] = useState(0);
   const [showingCached, setShowingCached] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
   const [dataSaver] = useState(() => isDataSaverEnabled());
   const touchStartYRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 700);
+    };
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   const loadFeed = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) {
@@ -144,11 +153,11 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2" role="tablist" aria-label="Feed">
             {[
-              { label: 'For you', selected: !followingOnly, onClick: () => setFollowingOnly(false) },
-              { label: 'Following', selected: followingOnly, onClick: () => setFollowingOnly(true) },
+              { id: 'foryou', label: t('feed.forYou'), selected: !followingOnly, onClick: () => setFollowingOnly(false) },
+              { id: 'following', label: t('feed.following'), selected: followingOnly, onClick: () => setFollowingOnly(true) },
             ].map((tab) => (
               <button
-                key={tab.label}
+                key={tab.id}
                 type="button"
                 role="tab"
                 aria-selected={tab.selected}
@@ -168,12 +177,12 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             type="button"
             onClick={triggerRefresh}
             disabled={refreshing || loading}
-            aria-label="Refresh feed"
+            aria-label={t('feed.refresh')}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-full border ng-border text-xs font-semibold ng-muted hover:opacity-80 disabled:opacity-50 min-h-[38px]"
             style={{ backgroundColor: 'var(--ng-surface-alt)' }}
           >
             <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+            <span className="hidden sm:inline">{refreshing ? t('feed.refreshing') : t('feed.refresh')}</span>
           </button>
         </div>
 
@@ -181,8 +190,8 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           <div className="px-3.5 py-2 rounded-xl border ng-border ng-surface-alt text-[11px] font-medium ng-muted flex items-center justify-between gap-2">
             <span>
               {showingCached
-                ? 'Zero-data mode: showing your saved feed from this device.'
-                : 'Data-Saver mode is on to help reduce Safaricom/Airtel mobile data usage.'}
+                ? t('feed.zeroDataBanner')
+                : t('feed.dataSaverBanner')}
             </span>
           </div>
         )}
@@ -206,10 +215,12 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
               {(
                 [
-                  { id: 'all', label: 'All' },
-                  { id: 'image', label: 'Photos' },
-                  { id: 'video', label: 'Videos' },
-                  { id: 'saved', label: 'Saved' },
+                  { id: 'all', label: t('feed.filterAll') },
+                  { id: 'image', label: t('feed.filterPhotos') },
+                  { id: 'video', label: t('feed.filterVideos') },
+                  { id: 'music', label: t('feed.filterMusic') },
+                  { id: 'poll', label: t('feed.filterPolls') },
+                  { id: 'saved', label: t('feed.filterSaved') },
                 ] as const
               ).map((chip) => {
                 const active = mediaFilter === chip.id;
@@ -236,9 +247,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
               className="px-2.5 py-1.5 rounded-full text-xs font-semibold border ng-border ng-surface-alt outline-none cursor-pointer"
               style={{ color: 'var(--ng-text)' }}
             >
-              <option value="latest">Latest</option>
-              <option value="trending">Most liked</option>
-              <option value="discussed">Most discussed</option>
+              <option value="latest">{t('feed.sortLatest')}</option>
+              <option value="trending">{t('feed.sortLiked')}</option>
+              <option value="discussed">{t('feed.sortDiscussed')}</option>
             </select>
           </div>
         )}
@@ -263,19 +274,19 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           <div className="ng-surface border rounded-2xl p-10 text-center space-y-3">
             <ImagePlus className="w-9 h-9 mx-auto ng-muted" />
             <h2 className="font-display text-lg font-bold">
-              {followingOnly ? 'Your Following feed is quiet' : 'Your feed is quiet'}
+              {followingOnly ? t('feed.emptyFollowingTitle') : t('feed.emptyTitle')}
             </h2>
             <p className="text-sm ng-muted max-w-xs mx-auto">
               {followingOnly
-                ? 'Follow accounts to see their posts here.'
-                : 'Share your first photo or video post to kick off Nanogram.'}
+                ? t('feed.emptyFollowingDesc')
+                : t('feed.emptyDesc')}
             </p>
             <button
               type="button"
               onClick={() => followingOnly ? onNavigate('/search') : onOpenCreate('post')}
               className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary min-h-[44px]"
             >
-              {followingOnly ? 'Find people' : 'Create First Post'}
+              {followingOnly ? t('feed.findPeople') : t('feed.createFirstPost')}
             </button>
           </div>
         ) : (() => {
@@ -284,6 +295,8 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
               if (matchesHiddenWords(p.caption)) return false;
               if (mediaFilter === 'image') return p.mediaKind === 'image';
               if (mediaFilter === 'video') return p.mediaKind === 'video';
+              if (mediaFilter === 'music') return Boolean(p.audioTitle || p.audioUrl);
+              if (mediaFilter === 'poll') return Boolean(p.poll);
               if (mediaFilter === 'saved') return p.isSaved;
               return true;
             })
@@ -297,7 +310,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           if (visiblePosts.length === 0) {
             return (
               <div className="ng-surface border rounded-2xl p-8 text-center space-y-2">
-                <p className="text-sm font-semibold">No {mediaFilter === 'saved' ? 'saved' : mediaFilter} posts in this view</p>
+                <p className="text-sm font-semibold">
+                  No {mediaFilter === 'saved' ? 'saved' : mediaFilter === 'poll' ? 'poll' : mediaFilter === 'music' ? 'music' : mediaFilter} posts in this view
+                </p>
                 <button
                   type="button"
                   onClick={() => setMediaFilter('all')}
@@ -311,15 +326,24 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
 
           return (
             <div className="space-y-5">
-              {visiblePosts.map((post) => (
-                <PostCard
-                  key={post.id}
-                  post={post}
-                  onNavigate={onNavigate}
-                  onUpdate={handleUpdatePost}
-                  onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
-                />
-              ))}
+              {visiblePosts.map((post) => {
+                const chronIdx = chronicles.findIndex(
+                  (g) => !g.sharedThread && g.user.id === post.author.id && g.items.length > 0
+                );
+                return (
+                  <PostCard
+                    key={post.id}
+                    post={post}
+                    onNavigate={onNavigate}
+                    onUpdate={handleUpdatePost}
+                    onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
+                    hasActiveChronicle={chronIdx >= 0}
+                    onOpenChronicle={
+                      chronIdx >= 0 ? () => setActiveChronicleIdx(chronIdx) : undefined
+                    }
+                  />
+                );
+              })}
             </div>
           );
         })()}
@@ -364,6 +388,16 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             );
           }}
         />
+      )}
+      {showBackToTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          aria-label="Back to top"
+          className="fixed bottom-24 lg:bottom-8 right-5 z-30 w-10 h-10 rounded-full ng-surface border ng-border shadow-xl flex items-center justify-center hover:scale-105 transition-transform"
+        >
+          <ArrowUp className="w-4 h-4" />
+        </button>
       )}
     </div>
   );

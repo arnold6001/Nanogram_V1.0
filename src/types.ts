@@ -119,6 +119,8 @@ export interface CommentItem {
   parentCommentId?: number | null;
   replyToUsername?: string | null;
   body: string;
+  mediaUrl?: string;
+  sticker?: string;
   createdAt: number;
   editedAt?: number | null;
   canDelete?: boolean;
@@ -585,6 +587,7 @@ export interface GroupChatSummary {
   inviteCode: string;
   pinnedMessageId: number | null;
   themeId: ChatThemeId;
+  quickReaction?: string;
   createdAt: number;
   myRole: GroupRole;
   muted: boolean;
@@ -611,6 +614,47 @@ export interface GroupMemberItem {
   hasBadge: boolean;
   role: GroupRole;
   joinedAt: number;
+  addedById?: number | null;
+  addedByName?: string;
+}
+
+export interface LiveStreamItem {
+  id: number;
+  hostId: number;
+  title: string;
+  mode: 'camera' | 'screen';
+  screenScope: 'entire_screen' | 'single_app';
+  audioMode: 'none' | 'device' | 'mic' | 'both';
+  facecamMode: 'off' | 'front' | 'back';
+  showTouches: boolean;
+  status: 'live' | 'paused' | 'ended';
+  audience: 'public' | 'friends' | 'inner_circle';
+  viewersCount: number;
+  likesCount: number;
+  startedAt: number;
+  endedAt: number | null;
+  updatedAt: number;
+  host: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
+}
+
+export interface LiveStreamComment {
+  id: number;
+  streamId: number;
+  body: string;
+  createdAt: number;
+  author: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
 }
 
 export interface GroupPollData {

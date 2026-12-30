@@ -241,13 +241,31 @@ export function syncMedianPushIdentity(userId: number | null): void {
   installMedianBridgeHooks();
   lastKnownUserId = userId;
   applyMedianExternalId(userId);
-  // Retry once shortly after mount in case Median finishes injecting the bridge asynchronously
   if (typeof window !== 'undefined' && userId) {
-    window.setTimeout(() => {
-      if (lastKnownUserId === userId) {
-        applyMedianExternalId(userId);
+    // Also grant privacy consent and ensure push subscription opts in when bridge becomes ready
+    const attemptSync = () => {
+      if (lastKnownUserId !== userId) return;
+      const os = getMedianBridge()?.onesignal;
+      if (!os) return;
+      try {
+        if (typeof os.userPrivacyConsent?.grant === 'function') {
+          void os.userPrivacyConsent.grant();
+        }
+      } catch {
+        // ignore optional bridge method
       }
-    }, 1500);
+      applyMedianExternalId(userId);
+      try {
+        if (os.Notifications?.permission && typeof os.User?.pushSubscription?.optIn === 'function') {
+          void os.User.pushSubscription.optIn();
+        }
+      } catch {
+        // ignore optional bridge method
+      }
+    };
+    for (const delay of [500, 2000, 5000]) {
+      window.setTimeout(attemptSync, delay);
+    }
   }
 }
 

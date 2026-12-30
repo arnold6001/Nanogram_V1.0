@@ -21,6 +21,7 @@ import {
   Maximize2,
   MessageCircle,
   Mic,
+  MoreVertical,
   Palette,
   Pencil,
   Phone,
@@ -38,6 +39,7 @@ import {
   Sparkles,
   SquarePen,
   Trash2,
+  User,
   Users,
   Video,
   Volume2,
@@ -46,9 +48,11 @@ import {
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { ChatCallModal } from '../components/ChatCallModal';
+import { ChronicleViewer } from '../components/ChronicleViewer';
 import { CreateGroupModal } from '../components/CreateGroupModal';
 import { GroupChatPanel } from '../components/GroupChatPanel';
 import { MediaFrame } from '../components/MediaFrame';
+import { NewMessageSheet } from '../components/NewMessageSheet';
 import { NotesBar } from '../components/NotesBar';
 import { PresenceCornerBadge } from '../components/PresenceBadge';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -65,6 +69,7 @@ import {
 import { formatPresenceStatus, formatRelativeTime } from '../lib/format';
 import { useAuth } from '../context/AuthContext';
 import type {
+  ChronicleGroup,
   ConversationItem,
   DirectMessage,
   GroupChatSummary,
@@ -132,6 +137,7 @@ interface MessagesPageProps {
   initialRoomId?: number | null;
   onNavigate: (path: string) => void;
   onOpenCreate?: () => void;
+  onActiveChatChange?: (active: boolean) => void;
   unreadNotificationsCount?: number;
 }
 
@@ -142,6 +148,7 @@ export function MessagesPage({
   initialRoomId = null,
   onNavigate,
   onOpenCreate,
+  onActiveChatChange,
   unreadNotificationsCount = 0,
 }: MessagesPageProps) {
   const { user } = useAuth();
@@ -180,6 +187,7 @@ export function MessagesPage({
   const [groups, setGroups] = useState<GroupChatSummary[]>([]);
   const [groupsLoading, setGroupsLoading] = useState(false);
   const [activeGroup, setActiveGroup] = useState<GroupChatSummary | null>(null);
+  const [newMessageSheetOpen, setNewMessageSheetOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [joinCodeOpen, setJoinCodeOpen] = useState(false);
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -287,6 +295,7 @@ export function MessagesPage({
   const [savingMemory, setSavingMemory] = useState(false);
   const [stickerTrayOpen, setStickerTrayOpen] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [chatHeaderMenuOpen, setChatHeaderMenuOpen] = useState(false);
   const [activeCall, setActiveCall] = useState<'audio' | 'video' | null>(null);
   const [heartPopId, setHeartPopId] = useState<number | null>(null);
   const [userIsScrolledUp, setUserIsScrolledUp] = useState(false);
@@ -309,12 +318,56 @@ export function MessagesPage({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const dmComposerRef = useRef<HTMLTextAreaElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordTimerRef = useRef<number | null>(null);
   const recordShouldSendRef = useRef(true);
   const typingTimeoutRef = useRef<number | null>(null);
   const typingActiveRef = useRef(false);
+
+  const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
+  const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest<{ groups: ChronicleGroup[] }>('/api/chronicles')
+      .then((res) => {
+        if (!cancelled) setChronicles(res.groups || []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const activeChronicleUserIds = chronicles
+    .filter((g) => !g.sharedThread && g.items.length > 0)
+    .map((g) => g.user.id);
+
+  const openChronicleForUser = (userId: number) => {
+    const idx = chronicles.findIndex(
+      (g) => !g.sharedThread && g.user.id === userId && g.items.length > 0
+    );
+    if (idx >= 0) setActiveChronicleIdx(idx);
+  };
+
+  useEffect(() => {
+    onActiveChatChange?.(Boolean(activePeer || activeGroup || activePulseRoom));
+  }, [activePeer, activeGroup, activePulseRoom, onActiveChatChange]);
+
+  useEffect(() => {
+    return () => {
+      onActiveChatChange?.(false);
+    };
+  }, [onActiveChatChange]);
+
+  useEffect(() => {
+    const el = dmComposerRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+  }, [draft]);
 
   const loadConversations = useCallback(async () => {
     try {
@@ -414,6 +467,7 @@ export function MessagesPage({
     try {
       setActivePulseRoom(null);
       setActiveGroup(null);
+      setChatHeaderMenuOpen(false);
       setThreadSearchOpen(false);
       setThreadSearchQuery('');
       const res = await apiRequest<{
@@ -1228,7 +1282,7 @@ export function MessagesPage({
 
             <button
               type="button"
-              onClick={() => searchInputRef.current?.focus()}
+              onClick={() => setNewMessageSheetOpen(true)}
               aria-label="Start new message"
               className="w-10 h-10 rounded-full flex items-center justify-end hover:opacity-80 transition-opacity"
               style={{ color: 'var(--ng-text)' }}
@@ -1745,6 +1799,8 @@ export function MessagesPage({
               <div className="pb-2">
                 <NotesBar
                   variant="inbox"
+                  activeChronicleUserIds={activeChronicleUserIds}
+                  onOpenChronicle={openChronicleForUser}
                   onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
                   onReplyInMessages={(username) => {
                     const match = conversations.find(
@@ -1817,7 +1873,13 @@ export function MessagesPage({
                       onClick={() => openThread(person.id)}
                       className="w-full px-4 py-2.5 flex items-center gap-3.5 text-left hover:bg-white/5 transition-colors"
                     >
-                      <Avatar src={person.avatarUrl} name={person.displayName} size="lg" />
+                      <Avatar
+                        src={person.avatarUrl}
+                        name={person.displayName}
+                        size="lg"
+                        ring={activeChronicleUserIds.includes(person.id)}
+                        ringColor="green"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-[15px] font-semibold">
                           <span className="truncate">{person.displayName}</span>
@@ -1865,12 +1927,31 @@ export function MessagesPage({
                         backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
                       }}
                     >
-                      <div className="relative shrink-0">
+                      <div
+                        className="relative shrink-0"
+                        onClick={(e) => {
+                          if (activeChronicleUserIds.includes(conv.peer.id)) {
+                            e.stopPropagation();
+                            openChronicleForUser(conv.peer.id);
+                          }
+                        }}
+                        title={
+                          activeChronicleUserIds.includes(conv.peer.id)
+                            ? `View ${conv.peer.displayName}'s Chronicle`
+                            : undefined
+                        }
+                      >
                         <Avatar
                           src={conv.peer.avatarUrl}
                           name={conv.peer.displayName}
                           size="lg"
-                          className="[&>div]:w-[56px] [&>div]:h-[56px] [&>div]:border-0"
+                          ring={activeChronicleUserIds.includes(conv.peer.id)}
+                          ringColor="green"
+                          className={
+                            activeChronicleUserIds.includes(conv.peer.id)
+                              ? '[&>div]:w-[52px] [&>div]:h-[52px] shadow-[0_0_10px_rgba(34,197,94,0.45)] rounded-full'
+                              : '[&>div]:w-[56px] [&>div]:h-[56px] [&>div]:border-0'
+                          }
                         />
                         <PresenceCornerBadge
                           isOnline={conv.peer.isOnline}
@@ -1925,11 +2006,14 @@ export function MessagesPage({
         <section className={`${activePeer || activeGroup || activePulseRoom ? 'flex' : 'hidden md:flex'} flex-col flex-1 min-w-0`}>
           {activePeer ? (
             <>
-              <div className="px-4 py-3 border-b ng-border flex items-center gap-3">
+              <div className="px-3 sm:px-4 py-3 border-b ng-border flex items-center gap-2.5 relative">
                 <button
                   type="button"
-                  onClick={() => setActivePeer(null)}
-                  className="md:hidden min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ng-muted"
+                  onClick={() => {
+                    setChatHeaderMenuOpen(false);
+                    setActivePeer(null);
+                  }}
+                  className="md:hidden min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl ng-muted shrink-0"
                   aria-label="Back to inbox"
                 >
                   <ArrowLeft className="w-5 h-5" />
@@ -1937,10 +2021,24 @@ export function MessagesPage({
                 <button
                   type="button"
                   onClick={() => onNavigate(`/profile/${activePeer.username}`)}
-                  className="flex items-center gap-3 min-w-0 flex-1 text-left"
+                  className="flex items-center gap-2.5 min-w-0 flex-1 overflow-hidden text-left"
                 >
-                  <div className="relative shrink-0">
-                    <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="sm" />
+                  <div
+                    className="relative shrink-0"
+                    onClick={(e) => {
+                      if (activeChronicleUserIds.includes(activePeer.id)) {
+                        e.stopPropagation();
+                        openChronicleForUser(activePeer.id);
+                      }
+                    }}
+                  >
+                    <Avatar
+                      src={activePeer.avatarUrl}
+                      name={activePeer.displayName}
+                      size="sm"
+                      ring={activeChronicleUserIds.includes(activePeer.id)}
+                      ringColor="green"
+                    />
                     <PresenceCornerBadge
                       isOnline={peerOnline}
                       lastActiveAt={activePeer.lastActiveAt}
@@ -1948,8 +2046,8 @@ export function MessagesPage({
                       size="sm"
                     />
                   </div>
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1 text-sm font-semibold">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1 text-sm font-semibold min-w-0">
                       <span className="truncate">{activePeer.displayName}</span>
                       {activePeer.hasBadge && <VerifiedBadge size="xs" />}
                       {isNanoBotActive && (
@@ -1976,7 +2074,7 @@ export function MessagesPage({
                             {(peerOnline || isNanoBotActive) && (
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                             )}
-                            <span className={peerOnline || isNanoBotActive ? 'text-emerald-400 font-medium' : ''}>
+                            <span className={peerOnline || isNanoBotActive ? 'text-emerald-400 font-medium truncate' : 'truncate'}>
                               {statusText}
                             </span>
                           </span>
@@ -1985,73 +2083,37 @@ export function MessagesPage({
                     </div>
                   </div>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => togglePinDm(activePeer.id)}
-                  title={pinnedDmIds.includes(activePeer.id) ? 'Unpin chat' : 'Pin chat to top'}
-                  aria-label={pinnedDmIds.includes(activePeer.id) ? 'Unpin chat' : 'Pin chat to top'}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                    pinnedDmIds.includes(activePeer.id)
-                      ? 'bg-[#5b9bff]/15 text-[#5b9bff]'
-                      : 'hover:bg-white/10'
-                  }`}
-                >
-                  <Pin className={`w-4 h-4 ${pinnedDmIds.includes(activePeer.id) ? 'rotate-45' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !chatSoundsOn;
-                    setChatSoundsOn(next);
-                    setChatSoundsEnabled(next);
-                    if (next) playTypingClick('char');
-                  }}
-                  title={chatSoundsOn ? 'Mute typing & chat sounds' : 'Enable typing & chat sounds'}
-                  aria-label={chatSoundsOn ? 'Mute typing and chat sounds' : 'Enable typing and chat sounds'}
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
-                    chatSoundsOn ? 'hover:bg-white/10' : 'text-rose-400 bg-rose-500/10'
-                  }`}
-                >
-                  {chatSoundsOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setThreadSearchOpen((open) => !open);
-                    setThreadSearchQuery('');
-                  }}
-                  aria-label="Search in conversation"
-                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
-                    threadSearchOpen ? 'bg-[#5b9bff]/15 text-[#5b9bff]' : 'hover:bg-white/10'
-                  }`}
-                >
-                  <Search className="w-4 h-4" />
-                </button>
-                {!isNanoBotActive && (
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setActiveCall('audio')}
-                      aria-label="Start audio call"
-                      className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
-                    >
-                      <Phone className="w-5 h-5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveCall('video')}
-                      aria-label="Start video call"
-                      className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
-                    >
-                      <Video className="w-5 h-5" />
-                    </button>
-                  </div>
-                )}
-                {isNanoBotActive && (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-0.5 sm:gap-1 shrink-0 relative">
+                  {!isNanoBotActive ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatHeaderMenuOpen(false);
+                          setActiveCall('audio');
+                        }}
+                        aria-label="Start audio call"
+                        className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+                      >
+                        <Phone className="w-5 h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatHeaderMenuOpen(false);
+                          setActiveCall('video');
+                        }}
+                        aria-label="Start video call"
+                        className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 transition-colors"
+                      >
+                        <Video className="w-5 h-5" />
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
                       onClick={() => {
+                        setChatHeaderMenuOpen(false);
                         setMemoryDrawerOpen(true);
                         setMemoryDrawerTab('awareness');
                         setConfirmClearMem(false);
@@ -2089,41 +2151,162 @@ export function MessagesPage({
                       <Brain className="w-4 h-4 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
                       <span className="hidden sm:inline">Awareness</span>
                     </button>
-                    {messages.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={clearingAi}
-                        title={confirmClearAi ? 'Tap again to clear chat' : 'Clear chat'}
-                        aria-label={confirmClearAi ? 'Confirm clear chat' : 'Clear chat'}
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmClearAi(false);
+                      setChatHeaderMenuOpen((open) => !open);
+                    }}
+                    aria-label="Chat options"
+                    aria-expanded={chatHeaderMenuOpen}
+                    className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors ${
+                      chatHeaderMenuOpen ? 'bg-white/15' : 'hover:bg-white/10'
+                    }`}
+                  >
+                    <MoreVertical className="w-5 h-5" />
+                  </button>
+
+                  {chatHeaderMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
                         onClick={() => {
-                          if (!confirmClearAi) {
-                            setConfirmClearAi(true);
-                            return;
-                          }
-                          setClearingAi(true);
+                          setChatHeaderMenuOpen(false);
                           setConfirmClearAi(false);
-                          void apiRequest('/api/ai/reset', { method: 'POST' })
-                            .then(() => {
-                              setMessages([]);
-                              void loadConversations();
-                            })
-                            .catch((err) => setMessageError((err as Error).message))
-                            .finally(() => setClearingAi(false));
                         }}
-                        className={`min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border shrink-0 transition-colors inline-flex items-center justify-center gap-1 ${
-                          confirmClearAi
-                            ? 'bg-rose-600 text-white border-rose-600'
-                            : 'ng-border ng-surface-alt ng-muted hover:opacity-85'
-                        }`}
+                      />
+                      <div
+                        className="absolute right-0 top-11 z-40 w-56 rounded-2xl border p-1.5 shadow-2xl space-y-0.5"
+                        style={{
+                          backgroundColor: 'var(--ng-surface)',
+                          borderColor: 'var(--ng-border)',
+                        }}
                       >
-                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                        <span className={confirmClearAi ? 'inline' : 'hidden sm:inline'}>
-                          {clearingAi ? 'Clearing...' : confirmClearAi ? 'Confirm?' : 'Clear'}
-                        </span>
-                      </button>
-                    )}
-                  </div>
-                )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            togglePinDm(activePeer.id);
+                            setChatHeaderMenuOpen(false);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2.5 text-sm hover:bg-white/5 text-left"
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            <Pin
+                              className={`w-4 h-4 ${
+                                pinnedDmIds.includes(activePeer.id)
+                                  ? 'rotate-45 text-[#5b9bff]'
+                                  : 'ng-muted'
+                              }`}
+                            />
+                            <span>
+                              {pinnedDmIds.includes(activePeer.id) ? 'Unpin chat' : 'Pin chat to top'}
+                            </span>
+                          </span>
+                          {pinnedDmIds.includes(activePeer.id) && (
+                            <span className="text-[10px] font-bold uppercase text-[#5b9bff]">Pinned</span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = !chatSoundsOn;
+                            setChatSoundsOn(next);
+                            setChatSoundsEnabled(next);
+                            if (next) playTypingClick('char');
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2.5 text-sm hover:bg-white/5 text-left"
+                        >
+                          <span className="inline-flex items-center gap-2.5">
+                            {chatSoundsOn ? (
+                              <Volume2 className="w-4 h-4 text-emerald-400" />
+                            ) : (
+                              <VolumeX className="w-4 h-4 text-rose-400" />
+                            )}
+                            <span>Typing &amp; chat sounds</span>
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-full ${
+                              chatSoundsOn
+                                ? 'bg-emerald-500/15 text-emerald-400'
+                                : 'bg-rose-500/15 text-rose-400'
+                            }`}
+                          >
+                            {chatSoundsOn ? 'On' : 'Off'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setThreadSearchOpen((open) => !open);
+                            setThreadSearchQuery('');
+                            setChatHeaderMenuOpen(false);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:bg-white/5 text-left"
+                        >
+                          <Search
+                            className={`w-4 h-4 ${
+                              threadSearchOpen ? 'text-[#5b9bff]' : 'ng-muted'
+                            }`}
+                          />
+                          <span>{threadSearchOpen ? 'Close search' : 'Search messages'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setChatHeaderMenuOpen(false);
+                            onNavigate(`/profile/${activePeer.username}`);
+                          }}
+                          className="w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm hover:bg-white/5 text-left"
+                        >
+                          <User className="w-4 h-4 ng-muted" />
+                          <span>View profile</span>
+                        </button>
+
+                        {isNanoBotActive && messages.length > 0 && (
+                          <button
+                            type="button"
+                            disabled={clearingAi}
+                            onClick={() => {
+                              if (!confirmClearAi) {
+                                setConfirmClearAi(true);
+                                return;
+                              }
+                              setClearingAi(true);
+                              setConfirmClearAi(false);
+                              setChatHeaderMenuOpen(false);
+                              void apiRequest('/api/ai/reset', { method: 'POST' })
+                                .then(() => {
+                                  setMessages([]);
+                                  void loadConversations();
+                                })
+                                .catch((err) => setMessageError((err as Error).message))
+                                .finally(() => setClearingAi(false));
+                            }}
+                            className={`w-full px-3 py-2.5 rounded-xl flex items-center gap-2.5 text-sm text-left transition-colors ${
+                              confirmClearAi
+                                ? 'bg-rose-600 text-white font-semibold'
+                                : 'text-rose-400 hover:bg-rose-500/10'
+                            }`}
+                          >
+                            <Trash2 className="w-4 h-4 shrink-0" />
+                            <span>
+                              {clearingAi
+                                ? 'Clearing chat…'
+                                : confirmClearAi
+                                  ? 'Tap again to clear chat'
+                                  : 'Clear Nano AI chat'}
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
               </div>
 
               {threadSearchOpen && (
@@ -2185,40 +2368,51 @@ export function MessagesPage({
                     </button>
                   </div>
                 )}
-                {messages.length === 0 && (
-                  <div className="py-12 flex flex-col items-center gap-4 text-center">
-                    <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="lg" />
-                    <div className="space-y-1 max-w-xs">
-                      <p className="text-sm font-semibold inline-flex items-center gap-1.5">
+                {!trimmedThreadSearch && (
+                  <div className="pt-4 pb-6 flex flex-col items-center gap-3 text-center">
+                    <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="xl" />
+                    <div className="space-y-0.5 max-w-xs">
+                      <p className="text-base font-bold inline-flex items-center gap-1.5 justify-center">
                         <span>{activePeer.displayName}</span>
+                        {activePeer.hasBadge && <VerifiedBadge size="xs" />}
                         {isNanoBotActive && (
                           <Sparkles className="w-4 h-4" style={{ color: 'var(--ng-brand-blue)' }} />
                         )}
                       </p>
-                      <p className="text-xs ng-muted">
-                        {isNanoBotActive
-                          ? 'Self-aware AI built for Nanogram. Ask me about my owner, live stats, captions, ideas, code, or anything else!'
-                          : `Say hello to @${activePeer.username} to start your chat.`}
-                      </p>
+                      <p className="text-xs ng-muted">{activePeer.username}</p>
+                      {isNanoBotActive && (
+                        <p className="text-xs ng-muted pt-1">
+                          Self-aware AI built for Nanogram. Ask me anything!
+                        </p>
+                      )}
                     </div>
-                    <div className="flex flex-wrap justify-center gap-2 max-w-sm">
-                      {(isNanoBotActive
-                        ? nanoBotStarters
-                        : ['Hey! 👋', 'How are you?', 'Love your latest post! 🔥', 'Free to chat?']
-                      ).map((starter) => (
-                        <button
-                          key={starter}
-                          type="button"
-                          onClick={() => {
-                            setDraft(starter);
-                            announceTyping();
-                          }}
-                          className="px-3.5 py-1.5 rounded-full ng-surface-alt border ng-border text-xs font-medium hover:opacity-85 transition-opacity"
-                        >
-                          {starter}
-                        </button>
-                      ))}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/profile/${activePeer.username}`)}
+                      className="px-4 py-1.5 rounded-xl ng-surface-alt border ng-border text-xs font-semibold hover:opacity-85 transition-opacity"
+                    >
+                      View profile
+                    </button>
+                    {messages.length === 0 && (
+                      <div className="flex flex-wrap justify-center gap-2 max-w-sm pt-2">
+                        {(isNanoBotActive
+                          ? nanoBotStarters
+                          : ['Hey! 👋', 'How are you?', 'Love your latest post! 🔥', 'Free to chat?']
+                        ).map((starter) => (
+                          <button
+                            key={starter}
+                            type="button"
+                            onClick={() => {
+                              setDraft(starter);
+                              announceTyping();
+                            }}
+                            className="px-3.5 py-1.5 rounded-full ng-surface-alt border ng-border text-xs font-medium hover:opacity-85 transition-opacity"
+                          >
+                            {starter}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -2601,7 +2795,7 @@ export function MessagesPage({
                 <div ref={endRef} />
               </div>
 
-              <div className="border-t ng-border p-3 pb-[86px] lg:pb-3 space-y-2">
+              <div className="px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
                 {isNanoBotActive && !recording && !editingMessage && (
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                     {[
@@ -2797,7 +2991,11 @@ export function MessagesPage({
                         setPlusMenuOpen(false);
                         void sendMessage(e);
                       }}
-                      className="flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-full border ng-border ng-surface-alt min-h-[50px]"
+                      className={`border ng-border ng-surface-alt transition-all ${
+                        draft.length > 0 || attachment
+                          ? 'rounded-[26px] px-3 pt-2.5 pb-2 space-y-2'
+                          : 'flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-[26px] min-h-[50px]'
+                      }`}
                     >
                       <input
                         ref={cameraInputRef}
@@ -2822,18 +3020,23 @@ export function MessagesPage({
                           event.currentTarget.value = '';
                         }}
                       />
-                      <button
-                        type="button"
-                        onClick={() => cameraInputRef.current?.click()}
-                        disabled={uploading || Boolean(editingMessage)}
-                        aria-label="Open camera"
-                        className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 disabled:opacity-40 shadow-sm"
-                        style={{ background: CHAT_THEMES[chatTheme].bubble }}
-                      >
-                        <Camera className="w-4 h-4" />
-                      </button>
-                      <input
-                        type="text"
+
+                      {!(draft.length > 0 || attachment) && (
+                        <button
+                          type="button"
+                          onClick={() => cameraInputRef.current?.click()}
+                          disabled={uploading || Boolean(editingMessage)}
+                          aria-label="Open camera"
+                          className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 disabled:opacity-40 shadow-sm"
+                          style={{ background: CHAT_THEMES[chatTheme].bubble }}
+                        >
+                          <Camera className="w-4 h-4" />
+                        </button>
+                      )}
+
+                      <textarea
+                        ref={dmComposerRef}
+                        rows={1}
                         value={draft}
                         onChange={(event) => {
                           const nextVal = event.target.value;
@@ -2847,21 +3050,61 @@ export function MessagesPage({
                           setDraft(nextVal);
                           if (!editingMessage) announceTyping();
                         }}
+                        onKeyDown={(event) => {
+                          const isDesktop = typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches;
+                          if (isDesktop && event.key === 'Enter' && !event.shiftKey) {
+                            event.preventDefault();
+                            if ((draft.trim() || attachment) && !sending && !uploading) {
+                              setStickerTrayOpen(false);
+                              setPlusMenuOpen(false);
+                              void sendMessage(event as unknown as FormEvent);
+                            }
+                          }
+                        }}
                         placeholder={uploading ? 'Uploading media…' : editingMessage ? 'Edit your message...' : 'Message...'}
                         maxLength={1000}
-                        className="flex-1 min-w-0 px-2 py-1.5 bg-transparent text-sm outline-none"
+                        className={`w-full bg-transparent text-[15px] leading-snug outline-none resize-none max-h-[132px] overflow-y-auto ${
+                          draft.length > 0 || attachment ? 'px-1 py-0.5' : 'flex-1 min-w-0 px-2 py-1.5'
+                        }`}
                         style={{ color: 'var(--ng-text)' }}
                       />
-                      {draft.trim() || attachment ? (
-                        <button
-                          type="submit"
-                          disabled={(!draft.trim() && !attachment) || sending || uploading}
-                          aria-label={editingMessage ? 'Save edited message' : 'Send message'}
-                          className="h-9 px-4 rounded-full text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 disabled:opacity-45"
-                          style={{ background: CHAT_THEMES[chatTheme].bubble }}
-                        >
-                          {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                        </button>
+
+                      {draft.length > 0 || attachment ? (
+                        <div className="flex items-center justify-between gap-2 pt-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStickerTrayOpen((s) => !s);
+                                setPlusMenuOpen(false);
+                              }}
+                              aria-label="Quick stickers and emojis"
+                              className="w-9 h-9 rounded-full text-white flex items-center justify-center shrink-0 shadow-sm hover:opacity-90 transition-opacity"
+                              style={{ background: CHAT_THEMES[chatTheme].bubble }}
+                            >
+                              <Search className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              disabled={uploading || Boolean(editingMessage)}
+                              aria-label="Attach media"
+                              className="w-8 h-8 rounded-full ng-muted flex items-center justify-center hover:bg-white/10 disabled:opacity-40"
+                            >
+                              <ImagePlus className="w-4 h-4" />
+                            </button>
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={(!draft.trim() && !attachment) || sending || uploading}
+                            aria-label={editingMessage ? 'Save edited message' : 'Send message'}
+                            className="h-9 px-5 rounded-full text-white text-xs font-semibold flex items-center justify-center gap-1 shrink-0 disabled:opacity-45 shadow-sm"
+                            style={{ background: CHAT_THEMES[chatTheme].bubble }}
+                          >
+                            {editingMessage ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
+                          </button>
+                        </div>
                       ) : (
                         <div className="flex items-center gap-0.5 shrink-0">
                           <button
@@ -3218,7 +3461,7 @@ export function MessagesPage({
                 )}
               </div>
 
-              <div className="border-t ng-border p-3 pb-[86px] lg:pb-3 space-y-2">
+              <div className="px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2">
                 {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
                 {activePulseRoom.isCreator ? (
                   <>
@@ -3918,6 +4161,15 @@ export function MessagesPage({
         />
       )}
 
+      <NewMessageSheet
+        open={newMessageSheetOpen}
+        onClose={() => setNewMessageSheetOpen(false)}
+        onSelectUser={(person) => {
+          void openThread(person.id);
+        }}
+        onCreateGroup={() => setCreateGroupOpen(true)}
+      />
+
       <CreateGroupModal
         open={createGroupOpen}
         onClose={() => setCreateGroupOpen(false)}
@@ -4091,6 +4343,42 @@ export function MessagesPage({
             className="w-full h-full rounded-full object-cover bg-black"
           />
         </button>
+      )}
+      {activeChronicleIdx !== null && chronicles[activeChronicleIdx] && (
+        <ChronicleViewer
+          groups={chronicles}
+          initialGroupIndex={activeChronicleIdx}
+          onClose={() => setActiveChronicleIdx(null)}
+          onNavigateProfile={(uname) => {
+            setActiveChronicleIdx(null);
+            onNavigate(`/profile/${encodeURIComponent(uname)}`);
+          }}
+          onNavigateTag={(tag) => {
+            setActiveChronicleIdx(null);
+            onNavigate(`/search/tag/${encodeURIComponent(tag)}`);
+          }}
+          onOpenMessages={(uname) => {
+            setActiveChronicleIdx(null);
+            const match = conversations.find(
+              (c) => c.peer.username.toLowerCase() === uname.toLowerCase()
+            );
+            if (match) void openThread(match.peer.id);
+          }}
+          onUpdateItem={(userId, itemId, patch) => {
+            setChronicles((prev) =>
+              prev.map((group) =>
+                group.user.id !== userId
+                  ? group
+                  : {
+                      ...group,
+                      items: group.items.map((item) =>
+                        item.id === itemId ? { ...item, ...patch } : item
+                      ),
+                    }
+              )
+            );
+          }}
+        />
       )}
     </div>
   );

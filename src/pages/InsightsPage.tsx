@@ -2,9 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   AlertCircle,
   Bookmark,
-  Check,
   CheckCircle2,
   Clapperboard,
+  Copy,
+  Download,
   Heart,
   Info,
   Layers,
@@ -27,6 +28,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
+import { downloadWatermarkedMedia } from '../lib/watermark';
 import { CommentThreadList } from '../components/CommentThread';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
@@ -86,6 +88,9 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [editCaptionDraft, setEditCaptionDraft] = useState('');
   const [hiddenToast, setHiddenToast] = useState<{ item: PostItem; timer: number } | null>(null);
   const [actionNotice, setActionNotice] = useState('');
+  const [heartPopId, setHeartPopId] = useState<number | null>(null);
+  const [copiedCaption, setCopiedCaption] = useState(false);
+  const lastTapRef = useRef<{ id: number; time: number }>({ id: 0, time: 0 });
 
   const friendAvatars = useMemo(() => {
     const seen = new Set<number>();
@@ -245,7 +250,7 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     void loadInsights(false);
   }, [loadInsights, refreshKey]);
 
-  const handleLike = async (item: PostItem) => {
+  const handleLike = useCallback(async (item: PostItem) => {
     try {
       const res = await apiRequest<{ isLiked: boolean; likesCount: number }>(
         `/api/posts/${item.id}/like`,
@@ -259,7 +264,81 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     } catch {
       // ignore
     }
+  }, []);
+
+  const cyclePlaybackSpeed = (itemId: number) => {
+    const idx = PLAYBACK_SPEEDS.indexOf(playbackSpeed as (typeof PLAYBACK_SPEEDS)[number]);
+    const next = PLAYBACK_SPEEDS[(idx + 1) % PLAYBACK_SPEEDS.length] ?? 1;
+    setPlaybackSpeed(next);
+    const vid = insightVideoRefs.current[itemId];
+    if (vid) vid.playbackRate = next;
+    showNotice(`Playback speed ${next}×`);
   };
+
+  const handleMediaDoubleTap = (item: PostItem) => {
+    const now = Date.now();
+    if (lastTapRef.current.id === item.id && now - lastTapRef.current.time < 280) {
+      lastTapRef.current = { id: 0, time: 0 };
+      setHeartPopId(item.id);
+      window.setTimeout(() => {
+        setHeartPopId((curr) => (curr === item.id ? null : curr));
+      }, 650);
+      if (!item.isLiked) {
+        void handleLike(item);
+      }
+      return;
+    }
+    lastTapRef.current = { id: item.id, time: now };
+  };
+
+  // Keyboard navigation & quick controls for desktop/tablet viewing
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (aboutInsight || commentPost || editingInsight || sharePost) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return;
+      }
+      if (visibleInsights.length === 0) return;
+      const currentIdx = Math.max(
+        0,
+        visibleInsights.findIndex((item) => item.id === activeInsightId)
+      );
+      const activeItem = visibleInsights[currentIdx];
+
+      if (e.key === 'ArrowDown' || e.key === 'j') {
+        const nextItem = visibleInsights[Math.min(visibleInsights.length - 1, currentIdx + 1)];
+        if (nextItem && nextItem.id !== activeInsightId) {
+          e.preventDefault();
+          const el = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-insight-id="${nextItem.id}"]`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      } else if (e.key === 'ArrowUp' || e.key === 'k') {
+        const prevItem = visibleInsights[Math.max(0, currentIdx - 1)];
+        if (prevItem && prevItem.id !== activeInsightId) {
+          e.preventDefault();
+          const el = scrollContainerRef.current?.querySelector<HTMLElement>(`[data-insight-id="${prevItem.id}"]`);
+          el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      } else if ((e.key === 'm' || e.key === 'M') && activeItem) {
+        e.preventDefault();
+        const next = !globalSoundOn;
+        setGlobalSound(next);
+      } else if ((e.key === 'l' || e.key === 'L') && activeItem) {
+        e.preventDefault();
+        void handleLike(activeItem);
+      } else if (e.key === ' ' && activeItem?.mediaKind === 'video') {
+        const vid = insightVideoRefs.current[activeItem.id];
+        if (vid) {
+          e.preventDefault();
+          if (vid.paused) void vid.play().catch(() => {});
+          else vid.pause();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [aboutInsight, activeInsightId, commentPost, editingInsight, globalSoundOn, handleLike, setGlobalSound, sharePost, visibleInsights]);
 
   const handleNantag = async (item: PostItem) => {
     if (item.author.id === user?.id) return;
@@ -356,6 +435,7 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     setReportOpen(false);
     setReportNotice('');
     setConfirmDeleteId(null);
+    setCopiedCaption(false);
 
     void apiRequest<{ summary: string; answer: string }>('/api/ai/insight-ask', {
       method: 'POST',
@@ -374,10 +454,9 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
       .finally(() => setAboutAiLoading(false));
   };
 
-  const askAboutInsight = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!aboutInsight || !aboutAiQuestion.trim() || aboutAiLoading) return;
-    const q = aboutAiQuestion.trim();
+  const runAboutAiPrompt = async (questionText: string) => {
+    const q = questionText.trim();
+    if (!aboutInsight || !q || aboutAiLoading) return;
     setAboutAiLoading(true);
     try {
       const res = await apiRequest<{ summary: string; answer: string }>('/api/ai/insight-ask', {
@@ -391,6 +470,11 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     } finally {
       setAboutAiLoading(false);
     }
+  };
+
+  const askAboutInsight = async (e: FormEvent) => {
+    e.preventDefault();
+    await runAboutAiPrompt(aboutAiQuestion);
   };
 
   const submitEditCaption = async (e: FormEvent) => {
@@ -670,7 +754,10 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                 data-insight-id={item.id}
                 className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-black border-0 lg:border ng-border"
               >
-                <div className={item.mediaKind === 'video' ? 'w-full h-full pt-12 pb-20 flex items-center justify-center bg-black' : 'w-full h-full bg-black'}>
+                <div
+                  onClick={() => handleMediaDoubleTap(item)}
+                  className={item.mediaKind === 'video' ? 'w-full h-full pt-12 pb-14 flex items-center justify-center bg-black relative select-none' : 'w-full h-full bg-black relative select-none'}
+                >
                   <MediaFrame
                     src={item.mediaUrl}
                     kind={item.mediaKind}
@@ -693,15 +780,30 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                         : undefined
                     }
                   />
+                  {heartPopId === item.id && (
+                    <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-20">
+                      <Heart
+                        className="w-20 h-20 text-[#ff453a] fill-[#ff453a] drop-shadow-2xl animate-ping"
+                        style={{ animationDuration: '550ms', animationIterationCount: 1 }}
+                      />
+                    </div>
+                  )}
                 </div>
 
                 {item.mediaKind === 'video' && (
                   <div className="absolute top-16 right-4 z-10 flex items-center gap-2">
-                    {playbackSpeed !== 1 && (
-                      <span className="px-2 py-1 rounded-full bg-black/60 text-white text-[10px] font-bold backdrop-blur-sm">
-                        {playbackSpeed}×
-                      </span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => cyclePlaybackSpeed(item.id)}
+                      aria-label={`Change playback speed (${playbackSpeed}x)`}
+                      className={`h-9 px-2.5 rounded-full text-xs font-bold backdrop-blur-sm transition-colors ${
+                        playbackSpeed !== 1
+                          ? 'bg-[#4f6df5]/85 text-white'
+                          : 'bg-black/55 text-white/90 hover:bg-black/75'
+                      }`}
+                    >
+                      {playbackSpeed}×
+                    </button>
                     <button
                       type="button"
                       onClick={() => toggleInsightSound(item.id)}
@@ -781,30 +883,6 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                   {item.caption && (
                     <p className="text-sm leading-snug text-white/95 line-clamp-2">{item.caption}</p>
                   )}
-
-                  {/* Quick Preference Strip: Not interested | Interested */}
-                  <div className="pointer-events-auto flex items-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      onClick={() => void handleFeedback(item, 'not_interested')}
-                      className="flex-1 py-1.5 px-3 rounded-xl bg-white/12 hover:bg-white/20 border border-white/15 backdrop-blur-md text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      <span>Not interested</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleFeedback(item, 'interested')}
-                      className={`flex-1 py-1.5 px-3 rounded-xl border backdrop-blur-md text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors ${
-                        item.feedbackStatus === 'interested'
-                          ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100'
-                          : 'bg-white/12 hover:bg-white/20 border-white/15 text-white'
-                      }`}
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      <span>{item.feedbackStatus === 'interested' ? 'Interested ✓' : 'Interested'}</span>
-                    </button>
-                  </div>
                 </div>
 
                 {/* Right Vertical Engagement Rail */}
@@ -943,6 +1021,19 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                   <Send className="w-4 h-4" />
                 </button>
               </form>
+              <div className="flex flex-wrap gap-1.5">
+                {['Summarize vibe', 'Top hashtags', 'Audio details', 'Remix idea'].map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    disabled={aboutAiLoading}
+                    onClick={() => void runAboutAiPrompt(chip)}
+                    className="px-2.5 py-1 rounded-full bg-white/8 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-white/85 disabled:opacity-40 transition-colors"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Audio Track Row */}
@@ -1095,6 +1186,41 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
               >
                 <XCircle className="w-5 h-5 shrink-0" />
                 <span className="text-[15px] font-medium">Not interested</span>
+              </button>
+
+              {aboutInsight.caption && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(aboutInsight.caption).then(() => {
+                      setCopiedCaption(true);
+                      window.setTimeout(() => setCopiedCaption(false), 1800);
+                    }).catch(() => {});
+                  }}
+                  className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
+                >
+                  <Copy className="w-5 h-5 shrink-0" />
+                  <span className="text-[15px] font-medium">
+                    {copiedCaption ? 'Caption copied!' : 'Copy caption'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  showNotice('Downloading watermarked media…');
+                  void downloadWatermarkedMedia(
+                    aboutInsight.mediaUrl,
+                    aboutInsight.mediaKind,
+                    aboutInsight.author.username,
+                    `nanogram-insight-${aboutInsight.id}`
+                  );
+                }}
+                className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
+              >
+                <Download className="w-5 h-5 shrink-0" />
+                <span className="text-[15px] font-medium">Download watermarked media</span>
               </button>
 
               {(user?.id === aboutInsight.author.id || user?.role === 'admin') && (
