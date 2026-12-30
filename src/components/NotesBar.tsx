@@ -25,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import { Avatar } from './Avatar';
+import { PresenceCornerBadge } from './PresenceBadge';
 import {
   findBubbleSwatch,
   NANO_REACTION_CLIPS,
@@ -71,6 +72,18 @@ interface CloudStatusNote {
   audience: NoteAudience;
   noteStyle: NoteStyle;
   updatedAtMs: number;
+  isOnline?: boolean;
+  lastActiveAt?: number | null;
+}
+
+interface ActiveContactItem {
+  id: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  hasBadge: boolean;
+  isOnline: boolean;
+  lastActiveAt: number | null;
 }
 
 const MOOD_PRESETS = ['✨', '🎵', '☕', '🔥', '💭', '🌙', '📍', '💪', '🎉', '😌'];
@@ -261,6 +274,7 @@ interface NotesBarProps {
 export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed' }: NotesBarProps) {
   const { user } = useAuth();
   const [notes, setNotes] = useState<CloudStatusNote[]>([]);
+  const [activeContacts, setActiveContacts] = useState<ActiveContactItem[]>([]);
   const [composerOpen, setComposerOpen] = useState(false);
   const [songPickerOpen, setSongPickerOpen] = useState(false);
   const [openTrimmerOnPick, setOpenTrimmerOnPick] = useState(false);
@@ -463,6 +477,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
   const loadNotes = async () => {
     if (!user) {
       setNotes([]);
+      setActiveContacts([]);
       return;
     }
     try {
@@ -487,7 +502,10 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           username: string;
           displayName: string;
           avatarUrl: string;
+          isOnline?: boolean;
+          lastActiveAt?: number | null;
         }>;
+        activeContacts?: ActiveContactItem[];
       }>('/api/notes');
       setNotes(
         res.notes.map((r) => ({
@@ -512,8 +530,11 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
           audience: r.audience === 'inner_circle' ? 'inner_circle' : 'friends',
           noteStyle: (r.noteStyle as NoteStyle) || 'bubble',
           updatedAtMs: r.updatedAt || Date.now(),
+          isOnline: Boolean(r.isOnline),
+          lastActiveAt: r.lastActiveAt ?? null,
         }))
       );
+      setActiveContacts(Array.isArray(res.activeContacts) ? res.activeContacts : []);
     } catch {
       // ignore if offline
     }
@@ -933,7 +954,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                       )
                     }
                     aria-label={playingId === `note:${myNote.id}` ? 'Pause your song' : 'Play your song'}
-                    className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2 shadow-md"
+                    className="absolute bottom-0 left-0 w-6 h-6 rounded-full flex items-center justify-center border-2 shadow-md"
                     style={{
                       backgroundColor: 'var(--ng-brand-blue)',
                       borderColor: 'var(--ng-bg)',
@@ -951,7 +972,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                     type="button"
                     onClick={openComposer}
                     aria-label="Add note or song"
-                    className="absolute bottom-0 right-0 w-5 h-5 rounded-full flex items-center justify-center border-2"
+                    className="absolute bottom-0 left-0 w-5 h-5 rounded-full flex items-center justify-center border-2"
                     style={{
                       backgroundColor: 'var(--ng-surface-alt)',
                       borderColor: 'var(--ng-bg)',
@@ -960,6 +981,9 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                   >
                     <MessageSquarePlus className="w-2.5 h-2.5" />
                   </button>
+                )}
+                {isCloudReady && user?.showActivity !== false && (
+                  <PresenceCornerBadge isOnline={true} size="md" />
                 )}
               </div>
             </div>
@@ -1035,7 +1059,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                         }`}
                       />
                     </button>
-                    {note.songUrl ? (
+                    {note.songUrl && (
                       <button
                         type="button"
                         onClick={() =>
@@ -1047,7 +1071,7 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                           )
                         }
                         aria-label={isPlaying ? `Pause ${note.songTitle}` : `Play ${note.songTitle}`}
-                        className="absolute bottom-0 right-0 w-6 h-6 rounded-full flex items-center justify-center border-2 shadow-md"
+                        className="absolute bottom-0 left-0 w-6 h-6 rounded-full flex items-center justify-center border-2 shadow-md"
                         style={{
                           backgroundColor: isPlaying ? '#ec4899' : 'var(--ng-brand-blue)',
                           borderColor: 'var(--ng-bg)',
@@ -1056,12 +1080,13 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                       >
                         {isPlaying ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3 ml-[1px]" />}
                       </button>
-                    ) : (
-                      <span
-                        aria-hidden="true"
-                        className="ng-online-dot absolute bottom-0 right-0 w-4 h-4 rounded-full"
-                      />
                     )}
+                    <PresenceCornerBadge
+                      isOnline={note.isOnline}
+                      lastActiveAt={note.lastActiveAt}
+                      isBot={['nano_ai', 'nanobot'].includes(note.username.toLowerCase())}
+                      size="md"
+                    />
                   </div>
                 </div>
                 <div className="flex flex-col items-center leading-tight max-w-full">
@@ -1077,6 +1102,51 @@ export function NotesBar({ onNavigateProfile, onReplyInMessages, variant = 'feed
                     ) : (
                       `@${note.username}`
                     )}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Recently active / online friends without a current note */}
+          {activeContacts.map((contact) => {
+            const isBot = ['nano_ai', 'nanobot'].includes(contact.username.toLowerCase());
+            return (
+              <div
+                key={`active-${contact.id}`}
+                className="flex flex-col items-center gap-1.5 w-[76px] shrink-0 group"
+              >
+                <div className="relative pt-11 flex flex-col items-center">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onReplyInMessages
+                        ? onReplyInMessages(contact.username)
+                        : onNavigateProfile(contact.username)
+                    }
+                    aria-label={`Chat with ${contact.displayName}`}
+                    className="relative rounded-full focus:outline-none transition-transform group-hover:-translate-y-0.5"
+                  >
+                    <Avatar
+                      src={contact.avatarUrl || null}
+                      name={contact.displayName}
+                      size="lg"
+                      className="[&>div]:w-[64px] [&>div]:h-[64px] [&>div]:border-0"
+                    />
+                    <PresenceCornerBadge
+                      isOnline={contact.isOnline}
+                      lastActiveAt={contact.lastActiveAt}
+                      isBot={isBot}
+                      size="md"
+                    />
+                  </button>
+                </div>
+                <div className="flex flex-col items-center leading-tight max-w-full">
+                  <span className="text-[11px] font-medium truncate max-w-full">
+                    {contact.displayName.split(' ')[0] || contact.username}
+                  </span>
+                  <span className="text-[10px] ng-muted truncate max-w-full">
+                    @{contact.username}
                   </span>
                 </div>
               </div>

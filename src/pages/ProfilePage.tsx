@@ -37,6 +37,7 @@ import { AddAccountModal } from '../components/AddAccountModal';
 import { Avatar } from '../components/Avatar';
 import { ChronicleViewer } from '../components/ChronicleViewer';
 import { MediaFrame } from '../components/MediaFrame';
+import { PresenceCornerBadge } from '../components/PresenceBadge';
 import { SongPickerSheet, type MusicTrack } from '../components/SongPickerSheet';
 import { UserListModal } from '../components/UserListModal';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -821,7 +822,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
             >
               <Avatar src={profile.avatarUrl} name={profile.displayName} size="xl" ring />
             </button>
-            {profile.isSelf && (
+            {profile.isSelf ? (
               <label
                 title="Update profile picture"
                 className="absolute bottom-0 right-0 w-8 h-8 rounded-full ng-btn-primary border-2 flex items-center justify-center cursor-pointer"
@@ -835,6 +836,13 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                 />
                 <Plus className="w-4 h-4" strokeWidth={2.5} />
               </label>
+            ) : (
+              <PresenceCornerBadge
+                isOnline={profile.isOnline}
+                lastActiveAt={profile.lastActiveAt}
+                isBot={['nano_ai', 'nanobot'].includes(profile.username.toLowerCase())}
+                size="lg"
+              />
             )}
           </div>
 

@@ -288,7 +288,8 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
               n.location, n.sticker_id AS stickerId, n.note_style AS noteStyle,
               n.clip_start_sec AS clipStartSec, n.clip_length_sec AS clipLengthSec,
               n.audience, n.updated_at AS updatedAt, n.expires_at AS expiresAt,
-              u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl, u.has_badge AS hasBadge
+              u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl, u.has_badge AS hasBadge,
+              u.show_activity AS showActivity, u.last_active_at AS lastActiveAt
        FROM status_notes n
        JOIN users u ON u.id = n.user_id
        WHERE n.expires_at > ? AND u.is_banned = 0
@@ -317,6 +318,8 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
     displayName: string;
     avatarUrl: string;
     hasBadge: number;
+    showActivity: number;
+    lastActiveAt: number;
   }>;
 
   const filtered = rows.filter((row) => {
@@ -327,12 +330,87 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
     return Boolean(inCircle);
   });
 
+  const noteUserIds = new Set<number>([userId, ...filtered.map((r) => r.userId)]);
+  const cutoff24h = now - 24 * 60 * 60 * 1000;
+  const candidateContacts = db
+    .prepare(
+      `SELECT DISTINCT u.id, u.username, u.display_name AS displayName, u.avatar_url AS avatarUrl,
+              u.has_badge AS hasBadge, u.show_activity AS showActivity, u.last_active_at AS lastActiveAt
+       FROM users u
+       WHERE u.id != ?
+         AND u.is_banned = 0
+         AND u.show_activity = 1
+         AND u.last_active_at > ?
+         AND (
+           EXISTS (SELECT 1 FROM nantags f WHERE f.follower_id = ? AND f.following_id = u.id AND f.status = 'accepted')
+           OR EXISTS (SELECT 1 FROM messages m WHERE (m.sender_id = ? AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = ?))
+           OR LOWER(u.username) = 'nano_ai'
+         )
+         AND NOT EXISTS (SELECT 1 FROM blocked_users b WHERE (b.blocker_id = ? AND b.blocked_id = u.id) OR (b.blocker_id = u.id AND b.blocked_id = ?))
+       ORDER BY u.last_active_at DESC
+       LIMIT 20`
+    )
+    .all(userId, cutoff24h, userId, userId, userId, userId, userId) as Array<{
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: number;
+    showActivity: number;
+    lastActiveAt: number;
+  }>;
+
+  const activeContacts = candidateContacts
+    .filter((c) => !noteUserIds.has(c.id))
+    .slice(0, 12)
+    .map((c) => {
+      const isBot = ['nano_ai', 'nanobot'].includes(c.username.toLowerCase());
+      const isOnline = isBot || (c.lastActiveAt > 0 && now - c.lastActiveAt < 120_000);
+      return {
+        id: c.id,
+        username: c.username,
+        displayName: c.displayName,
+        avatarUrl: c.avatarUrl,
+        hasBadge: Boolean(c.hasBadge),
+        isOnline,
+        lastActiveAt: isBot ? now : c.lastActiveAt || null,
+      };
+    });
+
   res.json({
-    notes: filtered.map((r) => ({
-      ...r,
-      hasBadge: Boolean(r.hasBadge),
-      isOwner: r.userId === userId,
-    })),
+    notes: filtered.map((r) => {
+      const canSeeActivity = r.showActivity !== 0;
+      const isBot = ['nano_ai', 'nanobot'].includes(r.username.toLowerCase());
+      const isOnline = isBot || (canSeeActivity && r.lastActiveAt > 0 && now - r.lastActiveAt < 120_000);
+      const lastActiveAt = isBot ? now : canSeeActivity && r.lastActiveAt > 0 ? r.lastActiveAt : null;
+      return {
+        userId: r.userId,
+        text: r.text,
+        moodEmoji: r.moodEmoji,
+        bubbleColor: r.bubbleColor,
+        musicTitle: r.musicTitle,
+        musicArtist: r.musicArtist,
+        musicUrl: r.musicUrl,
+        musicCoverUrl: r.musicCoverUrl,
+        musicLyrics: r.musicLyrics,
+        location: r.location,
+        stickerId: r.stickerId,
+        noteStyle: r.noteStyle,
+        clipStartSec: r.clipStartSec,
+        clipLengthSec: r.clipLengthSec,
+        audience: r.audience,
+        updatedAt: r.updatedAt,
+        expiresAt: r.expiresAt,
+        username: r.username,
+        displayName: r.displayName,
+        avatarUrl: r.avatarUrl,
+        hasBadge: Boolean(r.hasBadge),
+        isOnline,
+        lastActiveAt,
+        isOwner: r.userId === userId,
+      };
+    }),
+    activeContacts,
   });
 });
 

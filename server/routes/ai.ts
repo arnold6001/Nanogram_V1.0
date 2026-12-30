@@ -51,13 +51,13 @@ router.get('/info', requireAuth, (req: AuthedRequest, res) => {
     ownerDisplayName: 'Arnold Chirchir',
     starterPrompts: [
       'Who is the owner?',
-      'Who are you?',
       'Daily briefing',
-      'Top creators',
+      'Give me a riddle',
+      'Translate hello to Swahili',
+      'Time in Nairobi',
+      'Coding tip',
+      'Creator tip',
       'My stats',
-      'What do you remember about me?',
-      'Flip a coin',
-      'Write me a cool bio',
     ],
   });
 });

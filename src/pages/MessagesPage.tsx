@@ -24,6 +24,7 @@ import {
   Palette,
   Pencil,
   Phone,
+  Pin,
   Plus,
   PlusSquare,
   Radio,
@@ -49,7 +50,9 @@ import { CreateGroupModal } from '../components/CreateGroupModal';
 import { GroupChatPanel } from '../components/GroupChatPanel';
 import { MediaFrame } from '../components/MediaFrame';
 import { NotesBar } from '../components/NotesBar';
+import { PresenceCornerBadge } from '../components/PresenceBadge';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { VoiceNotePlayer } from '../components/VoiceNotePlayer';
 import { apiRequest } from '../lib/api';
 import {
   isChatSoundsEnabled,
@@ -232,14 +235,35 @@ export function MessagesPage({
   } | null>(null);
   const [nanoBotStarters, setNanoBotStarters] = useState<string[]>([
     'Who is the owner?',
-    'Who are you?',
     'Daily briefing',
-    'Top creators',
+    'Give me a riddle',
+    'Translate hello to Swahili',
+    'Time in Nairobi',
+    'Coding tip',
+    'Creator tip',
     'My stats',
-    'What do you remember about me?',
-    'Flip a coin',
-    'Write me a cool bio',
   ]);
+  const [pinnedDmIds, setPinnedDmIds] = useState<number[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('nanogram.pinnedDms');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((id): id is number => typeof id === 'number') : [];
+    } catch {
+      return [];
+    }
+  });
+  const togglePinDm = useCallback((peerId: number) => {
+    setPinnedDmIds((prev) => {
+      const next = prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [peerId, ...prev];
+      try {
+        window.localStorage.setItem('nanogram.pinnedDms', JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  }, []);
   const [confirmClearAi, setConfirmClearAi] = useState(false);
   const [clearingAi, setClearingAi] = useState(false);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
@@ -1135,10 +1159,16 @@ export function MessagesPage({
   const lastOutgoingMessageId = [...messages].reverse().find((message) => message.fromSelf)?.id;
   const totalUnreadMessages = conversations.reduce((sum, conv) => sum + (conv.unreadCount || 0), 0);
   const totalUnreadGroups = groups.reduce((sum, g) => sum + (g.muted ? 0 : g.unreadCount || 0), 0);
-  const visibleConversations =
+  const baseConversations =
     inboxFilter === 'unread'
       ? conversations.filter((conv) => conv.unreadCount > 0)
       : conversations;
+  const visibleConversations = [...baseConversations].sort((a, b) => {
+    const aPinned = pinnedDmIds.includes(a.peer.id);
+    const bPinned = pinnedDmIds.includes(b.peer.id);
+    if (aPinned === bPinned) return 0;
+    return aPinned ? -1 : 1;
+  });
   const trimmedThreadSearch = threadSearchQuery.trim().toLowerCase();
   const displayedMessages = trimmedThreadSearch
     ? messages.filter(
@@ -1519,20 +1549,27 @@ export function MessagesPage({
                                   backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
                                 }}
                               >
-                                {g.avatarUrl ? (
-                                  <img
-                                    src={g.avatarUrl}
-                                    alt={g.name}
-                                    className="w-12 h-12 rounded-2xl object-cover shrink-0 border ng-border"
+                                <div className="relative shrink-0">
+                                  {g.avatarUrl ? (
+                                    <img
+                                      src={g.avatarUrl}
+                                      alt={g.name}
+                                      className="w-12 h-12 rounded-2xl object-cover border ng-border"
+                                    />
+                                  ) : (
+                                    <div
+                                      className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-display font-bold text-base shadow-sm"
+                                      style={{ background: CHAT_THEMES[g.themeId || 'berry'].bubble }}
+                                    >
+                                      {g.name.slice(0, 2).toUpperCase()}
+                                    </div>
+                                  )}
+                                  <PresenceCornerBadge
+                                    isOnline={g.hasOnlineMember}
+                                    lastActiveAt={g.lastMemberActiveAt}
+                                    size="md"
                                   />
-                                ) : (
-                                  <div
-                                    className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-display font-bold text-base shrink-0 shadow-sm"
-                                    style={{ background: CHAT_THEMES[g.themeId || 'berry'].bubble }}
-                                  >
-                                    {g.name.slice(0, 2).toUpperCase()}
-                                  </div>
-                                )}
+                                </div>
                                 <div className="min-w-0 flex-1">
                                   <div className="flex items-center gap-1.5 text-sm">
                                     <span className={`truncate ${isUnread ? 'font-bold' : 'font-semibold'}`}>
@@ -1807,12 +1844,9 @@ export function MessagesPage({
                 visibleConversations.map((conv) => {
                   const selected = activePeer?.id === conv.peer.id;
                   const isUnread = conv.unreadCount > 0;
+                  const isPinned = pinnedDmIds.includes(conv.peer.id);
+                  const isBotPeer = ['nano_ai', 'nanobot'].includes(conv.peer.username.toLowerCase());
                   const relTime = formatRelativeTime(conv.lastMessage.createdAt);
-                  const presenceText = formatPresenceStatus(
-                    conv.peer.isOnline,
-                    conv.peer.lastActiveAt,
-                    ['nano_ai', 'nanobot'].includes(conv.peer.username.toLowerCase())
-                  );
                   const subtitle = conv.peer.isTyping
                     ? 'Typing…'
                     : conv.lastMessage.fromSelf
@@ -1838,12 +1872,12 @@ export function MessagesPage({
                           size="lg"
                           className="[&>div]:w-[56px] [&>div]:h-[56px] [&>div]:border-0"
                         />
-                        {conv.peer.isOnline && (
-                          <span
-                            aria-label="Active now"
-                            className="absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-[var(--ng-bg)]"
-                          />
-                        )}
+                        <PresenceCornerBadge
+                          isOnline={conv.peer.isOnline}
+                          lastActiveAt={conv.peer.lastActiveAt}
+                          isBot={isBotPeer}
+                          size="md"
+                        />
                       </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 text-[15px] min-w-0">
@@ -1853,10 +1887,8 @@ export function MessagesPage({
                             {conv.peer.displayName}
                           </span>
                           {conv.peer.hasBadge && <VerifiedBadge size="xs" />}
-                          {!conv.peer.isOnline && presenceText && (
-                            <span className="text-[11px] ng-muted font-normal shrink-0 ml-auto">
-                              {presenceText.replace('Active ', '')}
-                            </span>
+                          {isPinned && (
+                            <Pin className="w-3 h-3 ng-muted shrink-0 ml-auto rotate-45" aria-label="Pinned chat" />
                           )}
                         </div>
                         <div
@@ -1909,12 +1941,12 @@ export function MessagesPage({
                 >
                   <div className="relative shrink-0">
                     <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="sm" />
-                    {(peerOnline || isNanoBotActive) && (
-                      <span
-                        aria-label="Active now"
-                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-[var(--ng-bg)]"
-                      />
-                    )}
+                    <PresenceCornerBadge
+                      isOnline={peerOnline}
+                      lastActiveAt={activePeer.lastActiveAt}
+                      isBot={isNanoBotActive}
+                      size="sm"
+                    />
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1 text-sm font-semibold">
@@ -1952,6 +1984,19 @@ export function MessagesPage({
                       })()}
                     </div>
                   </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => togglePinDm(activePeer.id)}
+                  title={pinnedDmIds.includes(activePeer.id) ? 'Unpin chat' : 'Pin chat to top'}
+                  aria-label={pinnedDmIds.includes(activePeer.id) ? 'Unpin chat' : 'Pin chat to top'}
+                  className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                    pinnedDmIds.includes(activePeer.id)
+                      ? 'bg-[#5b9bff]/15 text-[#5b9bff]'
+                      : 'hover:bg-white/10'
+                  }`}
+                >
+                  <Pin className={`w-4 h-4 ${pinnedDmIds.includes(activePeer.id) ? 'rotate-45' : ''}`} />
                 </button>
                 <button
                   type="button"
@@ -2379,18 +2424,7 @@ export function MessagesPage({
                                       </div>
                                     )}
                                     {msg.mediaUrl && msg.mediaKind === 'audio' && (
-                                      <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px] max-w-[min(19rem,76vw)]">
-                                        <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
-                                          <Mic className="w-3.5 h-3.5 shrink-0" />
-                                          <span>Voice note</span>
-                                        </div>
-                                        <audio
-                                          src={msg.mediaUrl}
-                                          controls
-                                          preload="metadata"
-                                          className="w-full h-9"
-                                        />
-                                      </div>
+                                      <VoiceNotePlayer src={msg.mediaUrl} />
                                     )}
                                   </>
                                 )}

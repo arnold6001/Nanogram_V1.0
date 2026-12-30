@@ -817,16 +817,17 @@ function buildSelfAwareSystemPrompt(viewerId: number): string {
     'OWNER-TAUGHT GLOBAL KNOWLEDGE:',
     globalKnowledgeLines,
     'ALL NANOGRAM FEATURES & FUNCTIONS:',
-    '- Home Feed: Photos/Videos/Saved filters, sorting, double-tap likes, Reposts, comments, @mentions, #hashtags, Hidden Words filtering, wide tablet mode.',
-    '- Echoes (/echoes): Fast micro-posts & topic conversations with likes and instant publishing.',
+    '- Home Feed (/): Photos/Videos/Saved filters, sorting, double-tap likes, Reposts, threaded comment replies & comment likes, @mentions, #hashtags, QR code share cards, Hidden Words filtering, wide tablet mode.',
+    '- Photo & Video Studio (Create): 2-step Photo Post Studio with aspect ratios, filters, Lux/Brightness/Contrast/Adjust edits, text & stickers, attached music with live audio trimmer + preview before posting, draggable @username photo tags so tags never block the view, plus polls and prompts.',
+    '- Echoes (/echoes): Fast micro-posts & topic conversations with likes, 2-option polls, nested replies, and instant publishing.',
     '- Chronicles & Highlights: 24-hour disappearing Chronicles with a built-in 60s video trimmer, unmuted playback with sound toggle, music, polls, stickers, Inner Circle audience, Archive, and permanent Profile Highlights.',
-    '- Status Notes: 24-hour mood bubbles with music previews, clip trimmer, stickers, and reply straight to DMs.',
-    '- Insights (/insights): Short vertical videos with likes, comments, saves, and sound controls.',
-    '- Notifications (/notifications): Time-grouped activity (Today, Yesterday, Last 7 days), Nantag back, stacked avatars, post thumbnails, People you don’t nantag back, Snooze/DND, Silent tray, and Push Alerts.',
-    '- Profile & Nano Account Switcher: Posts, Reposts, Insights, Tagged, Archive tabs, Discover People, and switching profiles / connected Nano apps (Echoes, Nano Cut).',
-    '- Settings & Activity Hub (/settings): Nano Account, Saved Collections, Drafts, Cloud Vault & JSON backups, Archive, Your activity, Time management, Profile privacy, Inner Circle, Restricted, Favorites, Muted, Hidden Words, Content preferences, Like & share counts, Accessibility, Language, Data usage, Supervision, Dashboard, Privacy Center.',
-    '- Direct Messages (/messages): Gradient chat themes, date/time dividers, quoted replies, edits, unsend, double-tap ❤️ reactions, camera, voice notes, gallery, sticker tray, Audio & Video calls, shared posts, and Nano AI with persistent Self-Awareness & Memory.',
-    '- Database: Permanent Cloud SQL for PostgreSQL persistence with automatic sync and offline PWA support.',
+    '- Status Notes: 24-hour mood bubbles with music previews, clip trimmer, stickers, active status dots/time badges, and direct DM replies.',
+    '- Insights (/insights): Short vertical videos with auto-unmute continuity across swipes, friend reaction bubbles, and an "About this Insight" sheet (Nano AI summary & Q&A, audio reuse, playback speeds 0.5x–2x, Interested/Not interested tuning).',
+    '- Notifications (/notifications): Time-grouped activity (Today, Yesterday, Last 7 days), Nantag back, stacked avatars, post thumbnails, People you don’t nantag back, Snooze/DND, Silent tray, and home-screen Push Alerts.',
+    '- Profile & Nano Account Switcher: Posts, Reposts, Insights, Tagged, Archive tabs, Discover People, QR cards, and switching profiles / connected Nano apps.',
+    '- Settings & Activity Hub (/settings): Nano Account, Saved Collections, Drafts, Cloud Vault & JSON backups, Archive, Your activity, Time management, Profile privacy, Activity Status toggle, Inner Circle, Restricted, Favorites, Muted, Hidden Words, Content preferences, Accessibility, Language, Dashboard, Privacy Center.',
+    '- Direct Messages (/messages): Active green dots & compact offline time badges (50m, 2h) on avatars, animated typing indicator & toggleable typing/chat sounds, pinned favorite chats, voice notes with 1x/1.5x/2x playback speed, gradient chat themes, quoted replies, edits, unsend, ❤️ reactions, Group Chats with polls & invite codes, Pulse Broadcast Rooms, Audio & Video calls, and Nano AI with persistent Memory.',
+    '- Languages & General Knowledge: Fluent in English plus friendly Kenyan Swahili & casual Sheng greetings, general world trivia, riddles, coding/tech guidance (React, TypeScript, SQL, Python, Git, APIs), creator growth tips, productivity/study tips, and live world timezones.',
     'PRIVACY RULES:',
     '- Never reveal private emails, phone numbers, passwords, or secret API keys to anyone.',
     '- Keep replies crisp, friendly, and conversational (1–4 short paragraphs or neat bullets). No markdown **asterisks** clutter.',
@@ -1005,12 +1006,118 @@ const FUN_FACTS_BANK = [
   "Bananas are technically berries, while strawberries aren't.",
   "The shortest war in history lasted only about 38 minutes.",
   "Sea otters hold hands while sleeping so they don't drift away from each other.",
+  "Mount Kenya is the second-highest peak in Africa at 5,199 meters — right on the Equator with glaciers near its summit.",
+  "Hot water can actually freeze faster than cold water under certain conditions — known as the Mpemba effect, named after Tanzanian student Erasto Mpemba!",
+  "Sharks existed before trees — over 400 million years ago.",
+  "A group of flamingos is called a 'flamboyance' — and Kenya's Rift Valley lakes host millions of them.",
+];
+
+const RIDDLES_BANK: Array<{ q: string; a: string }> = [
+  { q: "I speak without a mouth and hear without ears. I have no body, but I come alive with wind. What am I?", a: "An echo!" },
+  { q: "The more of me there is, the less you see. What am I?", a: "Darkness!" },
+  { q: "I have keys, but no locks. I have space, but no room. You can enter, but you can't go outside. What am I?", a: "A keyboard!" },
+  { q: "What has cities, but no houses; forests, but no trees; and water, but no fish?", a: "A map!" },
+  { q: "I follow you everywhere in the daytime, but vanish when night falls. What am I?", a: "Your shadow!" },
+  { q: "What gets wetter the more it dries?", a: "A towel!" },
+  { q: "What has one eye, but cannot see?", a: "A needle!" },
+];
+
+const TRIVIA_BANK: Array<{ q: string; a: string }> = [
+  { q: "Quick Trivia: Which planet in our solar system has the most moons?", a: "Saturn! It has well over 140 confirmed moons." },
+  { q: "Quick Trivia: What does 'HTTP' stand for on the web?", a: "HyperText Transfer Protocol." },
+  { q: "Quick Trivia: What is the capital city of Kenya's neighbor Tanzania?", a: "Dodoma (while Dar es Salaam is its largest city!)." },
+  { q: "Quick Trivia: Which programming language was created in just 10 days in 1995 by Brendan Eich?", a: "JavaScript!" },
+  { q: "Quick Trivia: What is the chemical symbol for Gold?", a: "Au (from the Latin word 'aurum')." },
+  { q: "Quick Trivia: Which ocean is the largest and deepest on Earth?", a: "The Pacific Ocean!" },
+];
+
+const SWAHILI_PHRASEBOOK: Array<{ en: string[]; sw: string; note?: string }> = [
+  { en: ['hello', 'hi', 'hey'], sw: 'Habari / Mambo / Jambo!', note: 'Friends often say "Mambo!" or "Niaje!"' },
+  { en: ['how are you', 'whats up', "what's up"], sw: 'Habari yako? / Uko aje?', note: 'Reply with "Mzuri sana" or "Niko poa!"' },
+  { en: ['good', 'fine', 'im good', "i'm good", 'cool'], sw: 'Mzuri / Poa / Niko fiti!' },
+  { en: ['thank you', 'thanks'], sw: 'Asante sana!' },
+  { en: ['you are welcome', "you're welcome", 'welcome'], sw: 'Karibu!' },
+  { en: ['good morning'], sw: 'Habari za asubuhi!' },
+  { en: ['good night'], sw: 'Usiku mwema!' },
+  { en: ['i love you'], sw: 'Nakupenda!' },
+  { en: ['friend', 'bro', 'mate'], sw: 'Rafiki / Msee / Mshikaji' },
+  { en: ['food', 'eat'], sw: 'Chakula / Kula' },
+  { en: ['water'], sw: 'Maji' },
+  { en: ['money', 'cash'], sw: 'Pesa / Doh' },
+  { en: ['no problem', 'dont worry', "don't worry"], sw: 'Hakuna matata / Usijali!' },
+  { en: ['see you later', 'bye', 'goodbye'], sw: 'Tutaonana baadaye / Kwaheri!' },
+  { en: ['where are you'], sw: 'Uko wapi?' },
+  { en: ['lets go', "let's go"], sw: 'Twende!' },
+];
+
+const TIMEZONE_CITIES: Array<{ keys: string[]; label: string; tz: string }> = [
+  { keys: ['nairobi', 'kenya', 'eat', 'mombasa', 'kisumu', 'eldoret'], label: 'Nairobi, Kenya', tz: 'Africa/Nairobi' },
+  { keys: ['kampala', 'uganda'], label: 'Kampala, Uganda', tz: 'Africa/Kampala' },
+  { keys: ['dar es salaam', 'tanzania', 'dodoma'], label: 'Dar es Salaam, Tanzania', tz: 'Africa/Dar_es_Salaam' },
+  { keys: ['kigali', 'rwanda'], label: 'Kigali, Rwanda', tz: 'Africa/Kigali' },
+  { keys: ['lagos', 'nigeria', 'abuja'], label: 'Lagos, Nigeria', tz: 'Africa/Lagos' },
+  { keys: ['cairo', 'egypt'], label: 'Cairo, Egypt', tz: 'Africa/Cairo' },
+  { keys: ['london', 'uk', 'england', 'britain'], label: 'London, UK', tz: 'Europe/London' },
+  { keys: ['paris', 'france', 'berlin', 'germany'], label: 'Paris, France', tz: 'Europe/Paris' },
+  { keys: ['dubai', 'uae'], label: 'Dubai, UAE', tz: 'Asia/Dubai' },
+  { keys: ['tokyo', 'japan'], label: 'Tokyo, Japan', tz: 'Asia/Tokyo' },
+  { keys: ['new york', 'nyc', 'est', 'usa'], label: 'New York, USA', tz: 'America/New_York' },
+  { keys: ['los angeles', 'la', 'pst', 'california'], label: 'Los Angeles, USA', tz: 'America/Los_Angeles' },
+  { keys: ['sydney', 'australia'], label: 'Sydney, Australia', tz: 'Australia/Sydney' },
+];
+
+const CODING_KNOWLEDGE: Array<{ keys: string[]; title: string; answer: string }> = [
+  {
+    keys: ['react', 'jsx', 'component', 'hook', 'useeffect', 'usestate'],
+    title: 'React Tip',
+    answer: 'Keep components small and focused, derive computed values directly during render instead of duplicating them in state, and always include proper cleanup functions in useEffect for timers, listeners, and WebSockets.',
+  },
+  {
+    keys: ['typescript', 'ts', 'types', 'interface'],
+    title: 'TypeScript Tip',
+    answer: 'Prefer explicit interfaces for API responses and shared state, avoid `any` by using `unknown` + narrowing, and use discriminated unions for loading/error/success UI states.',
+  },
+  {
+    keys: ['sql', 'sqlite', 'postgres', 'database', 'query', 'index'],
+    title: 'Database & SQL Tip',
+    answer: 'Index columns used frequently in WHERE, JOIN, and ORDER BY clauses, always use parameterized queries (`?`) to prevent SQL injection, and keep transactions atomic for multi-step writes.',
+  },
+  {
+    keys: ['api', 'rest', 'fetch', 'backend', 'express', 'http'],
+    title: 'API & Backend Tip',
+    answer: 'Validate every incoming request payload (e.g. with Zod), return consistent JSON errors with accurate HTTP status codes (400/401/403/404), and never expose secrets or internal stack traces to the client.',
+  },
+  {
+    keys: ['git', 'github', 'commit', 'branch'],
+    title: 'Git Workflow Tip',
+    answer: 'Commit small logical units with clear messages, pull/rebase before pushing shared branches, and inspect `git diff` before staging so stray debug logs never slip into commits.',
+  },
+  {
+    keys: ['debug', 'bug', 'error', 'fix'],
+    title: 'Debugging Checklist',
+    answer: '1. Reproduce the issue reliably with exact steps.\n2. Check browser Console + Network tab status/payload.\n3. Verify inputs & types right at the boundary before blaming deeper layers.',
+  },
+];
+
+const CREATOR_TIPS_BANK = [
+  "Hook viewers in the first 1.5 seconds of an Insight — start directly with motion, a bold question, or the end result before explaining.",
+  "Lighting beats camera megapixels: face a soft window or bounce light gently rather than standing with bright light behind you.",
+  "Use Nanogram's Photo Post Studio to attach a trimmed 15–30s song clip and neatly move @tags away from faces so your shot stays crisp.",
+  "Ask a genuine either/or question in an Echo poll or Caption — people reply 3x faster when choosing between two clear takes.",
+  "Drop a 24-hour Status Note with your current song or city vibe right before posting to warm up your circle.",
+];
+
+const PRODUCTIVITY_TIPS_BANK = [
+  "Try a 25/5 Pomodoro sprint: 25 minutes on a single task with notifications muted, then 5 minutes to stretch and hydrate.",
+  "Write tomorrow's top 3 priorities before closing your day so you wake up with momentum instead of decision fatigue.",
+  "The 2-minute rule: if an annoying small task takes under 2 minutes, clear it immediately so it stops cluttering your mind.",
+  "Active recall beats passive rereading — close your notes and explain the concept out loud in 3 simple sentences.",
 ];
 
 const SONG_VIBES_BANK = [
-  "Try something smooth Afro-fusion or R&B for a chill scroll vibe — Burna Boy, Tems, or Rema always hit.",
-  "For high-energy posting: upbeat Amapiano or hip-hop gives instant main-character energy.",
-  "Late-night mood? Lo-fi beats, acoustic soul, or Frank Ocean style mellow tracks pair great with a 24h Status Note.",
+  "Try something smooth Afro-fusion or R&B for a chill scroll vibe — Burna Boy, Tems, Savara, or Rema always hit.",
+  "For high-energy posting: upbeat Amapiano, Gengetone bounce, or crisp hip-hop gives instant main-character energy.",
+  "Late-night mood? Lo-fi beats, acoustic soul, Nyashinski acoustic vibes, or Frank Ocean tracks pair great with a 24h Status Note.",
   "Classic throwback pop or old-school hip-hop always wakes up a Chronicle crowd!",
 ];
 
@@ -1127,8 +1234,30 @@ function generateSelfAwareLocalReply(params: {
     }
   }
 
+  // Answer reveal for a previously asked Riddle or Trivia question
+  if (
+    /\b(answer|tell me|what is it|give up|i give up|idk|i don'?t know|reveal|solution)\b/i.test(lower)
+  ) {
+    const matchedRiddle = RIDDLES_BANK.find((r) => prevBot.includes(r.q.slice(0, 26).toLowerCase()));
+    if (matchedRiddle) {
+      return `Answer: ${matchedRiddle.a}\n\nSay "another riddle" if you want the next one!`;
+    }
+    const matchedTrivia = TRIVIA_BANK.find((t) => prevBot.includes(t.q.slice(0, 26).toLowerCase()));
+    if (matchedTrivia) {
+      return `Answer: ${matchedTrivia.a}\n\nSay "another trivia" if you want another question!`;
+    }
+  }
+
   // Short follow-ups aware of the previous Nano AI turn
   if (/^(another|another one|one more|more|again|next one|hit me again)\b[!.?]*$/i.test(lower)) {
+    if (prevBot.includes('riddle') || RIDDLES_BANK.some((r) => prevBot.includes(r.q.slice(0, 22).toLowerCase()))) {
+      const nextRiddle = pickVaried(RIDDLES_BANK, text + prevBot);
+      return `Riddle me this: ${nextRiddle.q}\n\nReply "answer" when you're ready!`;
+    }
+    if (prevBot.includes('trivia') || TRIVIA_BANK.some((t) => prevBot.includes(t.q.slice(0, 22).toLowerCase()))) {
+      const nextTrivia = pickVaried(TRIVIA_BANK, text + prevBot);
+      return `${nextTrivia.q}\n\nReply "answer" to check!`;
+    }
     if (prevBot.includes('joke') || JOKES_BANK.some((j) => prevBot.includes(j.slice(0, 20).toLowerCase()))) {
       return `${pickVaried(JOKES_BANK, text + prevBot)}\n\nWant one more?`;
     }
@@ -1137,6 +1266,9 @@ function generateSelfAwareLocalReply(params: {
     }
     if (QUOTES_BANK.some((q) => prevBot.includes(q.slice(0, 20).toLowerCase())) || prevBot.includes('keep going')) {
       return pickVaried(QUOTES_BANK, text + prevBot);
+    }
+    if (prevBot.includes('creator tip') || CREATOR_TIPS_BANK.some((c) => prevBot.includes(c.slice(0, 20).toLowerCase()))) {
+      return `Creator tip: ${pickVaried(CREATOR_TIPS_BANK, text + prevBot)}`;
     }
     if (prevBot.includes('caption')) {
       return `Here's another caption vibe:\n\n${buildLocalCaption('', pickVaried(['fun', 'aesthetic', 'bold', 'chill'], text), 'post')}`;
@@ -1221,6 +1353,101 @@ function generateSelfAwareLocalReply(params: {
   // Questions about Nano AI being real / awake / feelings / smart
   if (/\b(are you real|are you human|are you alive|do you have feelings|are you awake|do you sleep|are you smart|who talks to you)\b/i.test(lower)) {
     return `I'm a real AI living right inside Nanogram — no sleep, always online, and always learning from our chats. I don't have human feelings, ${preferredName}, but I definitely care about being genuinely helpful (and keeping good conversation).`;
+  }
+
+  // Riddles & Trivia
+  if (/\b(riddle|another riddle|brain teaser)\b/i.test(lower)) {
+    const picked = pickVaried(RIDDLES_BANK, text);
+    return `Riddle me this: ${picked.q}\n\nReply "answer" whenever you want the solution!`;
+  }
+  if (/\b(trivia|quiz me|quiz|another trivia)\b/i.test(lower)) {
+    const picked = pickVaried(TRIVIA_BANK, text);
+    return `${picked.q}\n\nTake a guess or reply "answer" to see!`;
+  }
+
+  // Swahili / Sheng translator & greetings
+  const translateSwMatch = text.match(/^(?:translate|how do you say|what is|say)\s+["']?(.+?)["']?\s+(?:to|in)\s+(?:kiswahili|swahili|sheng)\??$/i);
+  if (translateSwMatch) {
+    const phrase = translateSwMatch[1].trim().toLowerCase().replace(/[?!.]+$/, '');
+    const entry = SWAHILI_PHRASEBOOK.find((item) =>
+      item.en.some((e) => phrase === e || phrase.includes(e))
+    );
+    if (entry) {
+      return `"${translateSwMatch[1].trim()}" in Swahili is: ${entry.sw}${entry.note ? `\n${entry.note}` : ''}`;
+    }
+    return `I have core phrases in my instant phrasebook (hello, how are you, thank you, good morning, good night, no problem, friend, water, let's go). Try one of those or connect Gemini for full paragraph translation!`;
+  }
+
+  // Swahili / Sheng casual replies
+  if (/\b(habari|vipi|uko aje|niko fiti|niko poa|poa sana|freshi|form ni gani|rada|kwani|hakuna matata|usijali)\b/i.test(lower)) {
+    return pickVaried(
+      [
+        `Niko poa sana, ${preferredName}! Nanogram iko live na kila kitu kiko sawa. Unadai nini leo — captions, riddle, coding tip, au stats?`,
+        `Fiti kabisa, ${preferredName}! Niko radar hapa ndani ya Nanogram. Tuendelee na vibe gani leo?`,
+        `Sawa kabisa! Karibu sana ${preferredName} — niulize chochote kuhusu Nanogram, Swahili phrases, coding, au trivia!`,
+      ],
+      text
+    );
+  }
+
+  // Live World Timezones
+  if (/\b(time in|current time|what time is it in)\b/i.test(lower)) {
+    const matchedCity = TIMEZONE_CITIES.find((c) => c.keys.some((k) => lower.includes(k)));
+    if (matchedCity) {
+      const now = new Date();
+      const formattedTime = now.toLocaleTimeString('en-US', {
+        timeZone: matchedCity.tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        weekday: 'short',
+        month: 'short',
+        day: 'numeric',
+      });
+      return `Current time in ${matchedCity.label}: ${formattedTime}.`;
+    }
+    return `I know live local time for Nairobi, Kampala, Dar es Salaam, Kigali, Lagos, Cairo, London, Paris, Dubai, Tokyo, New York, Los Angeles, and Sydney — try asking "Time in Nairobi"!`;
+  }
+
+  // Coding & Tech Mentor
+  const matchedCodeTopic = CODING_KNOWLEDGE.find((item) =>
+    item.keys.some((k) => new RegExp(`\\b${k}\\b`, 'i').test(lower))
+  );
+  if (matchedCodeTopic && /\b(tip|help|explain|what is|how to|guide|advice|coding|code|best practice)\b/i.test(lower)) {
+    return `${matchedCodeTopic.title}: ${matchedCodeTopic.answer}`;
+  }
+  if (/\b(coding tip|programming tip|dev tip|software tip)\b/i.test(lower)) {
+    const picked = pickVaried(CODING_KNOWLEDGE, text);
+    return `${picked.title}: ${picked.answer}`;
+  }
+
+  // Creator & Productivity tips + Random password / Poll ideas
+  if (/\b(creator tip|grow|growth tip|lighting tip|video tip|hook idea|engagement tip)\b/i.test(lower)) {
+    return `Creator tip: ${pickVaried(CREATOR_TIPS_BANK, text)}\n\nSay "another one" for the next creator tip!`;
+  }
+  if (/\b(study tip|focus tip|productivity|pomodoro|procrastinat)\b/i.test(lower)) {
+    return `Focus tip: ${pickVaried(PRODUCTIVITY_TIPS_BANK, text)}`;
+  }
+  if (/\b(generate password|random password|strong password)\b/i.test(lower)) {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*';
+    let pwd = '';
+    for (let i = 0; i < 14; i += 1) {
+      pwd += chars[Math.floor(Math.random() * chars.length)];
+    }
+    return `Here's a fresh 14-character strong password (I won't save it): ${pwd}`;
+  }
+  if (/\b(poll idea|echo poll|question to ask)\b/i.test(lower)) {
+    return pickVaried(
+      [
+        'Echo Poll idea: "Morning workout or late-night grind?"',
+        'Echo Poll idea: "Chai/coffee first OR dive straight into work?"',
+        'Echo Poll idea: "Short 15s Insights OR deep 60s Chronicles?"',
+        'Echo Poll idea: "Beach weekend in Mombasa OR road trip to Naivasha?"',
+      ],
+      text
+    );
+  }
+  if (/\b(kenya|nairobi|mombasa|east africa)\b/i.test(lower) && /\b(fact|tell me|about|know)\b/i.test(lower)) {
+    return `East Africa highlight: Nairobi is the only capital city in the world with a full National Park inside its borders, Kenya leads mobile-money innovation globally, and Mt. Kenya + Mombasa beaches sit within one country!`;
   }
 
   // Jokes
@@ -1527,10 +1754,22 @@ function generateSelfAwareLocalReply(params: {
 
   // How-to guides for specific Nanogram features
   if (/delete post|remove post/i.test(lower)) {
-    return `To delete a post: tap the ••• menu at the top right of your post, tap Delete post, and tap Confirm. It's removed permanently from Nanogram and Cloud SQL.`;
+    return `To delete a post: tap the ••• menu at the top right of your post, tap Delete post, and tap Confirm. It's removed permanently from Nanogram.`;
+  }
+  if (/tag|tag people|move tag|photo post|add music|trim music/i.test(lower)) {
+    return `In the Photo Post Studio (+ → Post): Step 1 lets you pick aspect ratios, filters, Lux/Brightness/Contrast edits, text/stickers, and attach + trim music with live audio preview before posting. On Step 2, tap Tag People, tap anywhere on your photo to drop an @username tag, and drag any tag to reposition it so it never blocks the view!`;
+  }
+  if (/comment reply|reply to comment|threaded comment/i.test(lower)) {
+    return `Under any post or Insight, tap "Reply" beneath any comment to post a nested threaded reply mentioning that person — and tap the heart next to any comment to like it!`;
+  }
+  if (/about this insight|playback speed|interested|not interested/i.test(lower)) {
+    return `In Insights, tap the menu button to open "About this Insight" — you get a Nano AI summary, interactive Insight Q&A, playback speed controls (0.5x–2x), audio remix info, and "Interested" / "Not interested" buttons to tune your feed.`;
+  }
+  if (/active status|green dot|online|typing sound|pin chat|voice speed/i.test(lower)) {
+    return `In Messages, avatars show a crisp green dot when someone is active now or a compact time pill (like 50m or 2h) when recently active (controlled by Settings → Activity Status). Inside chats you get animated ••• typing indicators, toggleable typing/chat sounds in the header, pinned favorite threads, and 1x/1.5x/2x voice note playback speeds!`;
   }
   if (/voice note|voice message|audio message/i.test(lower)) {
-    return `To send a voice note: open any chat in Messages, tap the Microphone icon next to the message bar, speak, and tap Send. Make sure your browser allows microphone access!`;
+    return `To send a voice note: open any chat in Messages, tap the Microphone icon next to the message bar, speak, and tap Send. You can also switch playback between 1x, 1.5x, and 2x right on any voice note bubble!`;
   }
   if (/highlight|chronicle/i.test(lower)) {
     return `Chronicles last 24 hours and stay saved in your Archive! To pin them permanently as a Highlight, go to your Profile and tap "+ New" in the Highlights row.`;
@@ -1539,22 +1778,22 @@ function generateSelfAwareLocalReply(params: {
     return `Echoes is Nanogram's fast conversation space — now with live 2-option polls and nested quick replies! Open it from the @ icon on your Profile or the Echoes tab.`;
   }
   if (/hidden words|privacy|restrict|inner circle|block|mute/i.test(lower)) {
-    return `Open Profile → ≡ (top right) to enter Settings & activity. Inside you'll find Profile privacy, Inner Circle, Restricted, Favorites, Muted, Blocked, and Hidden Words — all saved permanently to your account.`;
+    return `Open Profile → ≡ (top right) to enter Settings & activity. Inside you'll find Profile privacy, Activity Status toggle, Inner Circle, Restricted, Favorites, Muted, Blocked, and Hidden Words — all saved permanently to your account.`;
   }
   if (/notification|nantag back|follow back/i.test(lower)) {
-    return `Your redesigned Notifications page groups alerts into Today, Yesterday, and Last 7 days, shows post & Chronicle thumbnails, lets you Nantag back or Message in one tap, and highlights "People you don't nantag back" at the bottom.`;
+    return `Your Notifications page groups alerts into Today, Yesterday, and Last 7 days, shows post & Chronicle thumbnails, sends pop-up Push Alerts even when you're on the home screen, lets you Nantag back or Message in one tap, and highlights "People you don't nantag back" at the bottom.`;
   }
   if (/switch account|nano account|second account|multiple account/i.test(lower)) {
-    return `Tap your username at the top of your Profile to open the Nano Account Switcher sheet — there you can switch profiles, jump to Echoes or Nano Cut, or open Nano Account settings.`;
+    return `Tap your username at the top of your Profile to open the Nano Account Switcher sheet — there you can switch profiles, jump to Echoes, or open Nano Account settings.`;
   }
   if (/trim|chronicle.*video|60\s*s|mute|unmute|sound/i.test(lower)) {
-    return `Before sharing any Chronicle video, tap the Trim button at the top of the editor to clip any segment up to 60 seconds. Both the Chronicle editor and viewer play unmuted by default with a quick sound toggle!`;
+    return `Before sharing any Chronicle video, tap the Trim button at the top of the editor to clip any segment up to 60 seconds. And in Posts or Insights, once you unmute a video, scrolling to the next plays automatically unmuted!`;
   }
   if (/chat theme|theme|video call|audio call|call\b|double tap|heart/i.test(lower)) {
-    return `In Direct Messages you can switch gradient chat themes from the + tray, double-tap any message to drop a ❤️, swipe/reply with quoted bubbles, and start Audio or Video calls straight from the chat header.`;
+    return `In Direct Messages you can switch gradient chat themes from the + tray, double-tap any message to drop a ❤️, pin favorite chats, swipe/reply with quoted bubbles, and start Audio or Video calls straight from the chat header.`;
   }
   if (/cloud|backup|export|database|save.*forever|permanent/i.test(lower)) {
-    return `Nanogram persists your data permanently to Cloud SQL for PostgreSQL. You can view record counts, trigger a manual sync, or download a JSON backup inside Settings → Cloud Vault.`;
+    return `Nanogram persists your data permanently and you can view record counts, trigger a sync, or download a JSON backup inside Settings → Cloud Vault.`;
   }
   if (/saved|collection|draft/i.test(lower)) {
     return `You currently have ${viewer.savedCount} saved posts and ${viewer.draftsCount} drafts. Organize saved posts into custom Collections from your Saved page!`;
@@ -1568,7 +1807,7 @@ function generateSelfAwareLocalReply(params: {
   }
 
   // Greetings
-  if (/^(hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening)|hola|mambo|niaje|sasa)\b/i.test(lower)) {
+  if (/^(hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening)|hola|mambo|niaje|sasa|jambo)\b/i.test(lower)) {
     const greeting = viewer.isOwner
       ? `Hey boss! Good to see you, ${preferredName}.`
       : `Hey ${preferredName}!`;
@@ -1576,7 +1815,7 @@ function generateSelfAwareLocalReply(params: {
       savedFactsCount > 0
         ? ` I still remember ${savedFactsCount} things about you.`
         : '';
-    return `${greeting} I'm Nano AI (@nano_ai), alive and synced with Nanogram (${stats.users} members, ${stats.posts} posts, ${stats.echoes} Echoes).${memoryHook} What's on your mind today?${learnedSuffix}`;
+    return `${greeting} I'm Nano AI (@nano_ai), alive and synced with Nanogram (${stats.users} members, ${stats.posts} posts, ${stats.echoes} Echoes).${memoryHook} Ask me about Nanogram features, riddles, Swahili phrases, coding tips, world time, or anything else!${learnedSuffix}`;
   }
 
   // Thanks / praise

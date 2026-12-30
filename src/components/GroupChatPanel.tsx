@@ -55,7 +55,9 @@ import type {
   UserSummary,
 } from '../types';
 import { Avatar } from './Avatar';
+import { PresenceCornerBadge } from './PresenceBadge';
 import { VerifiedBadge } from './VerifiedBadge';
+import { VoiceNotePlayer } from './VoiceNotePlayer';
 
 const MESSAGE_REACTIONS = ['❤️', '😂', '😮', '😢', '🙌', '👍'];
 const QUICK_STICKERS = ['😂', '❤️', '🔥', '🥹', '🙌', '😍', '🤝', '💯', '🎉', '😎', '🙏', '✨'];
@@ -850,20 +852,27 @@ export function GroupChatPanel({
           }}
           className="flex items-center gap-3 min-w-0 flex-1 text-left hover:opacity-90 transition-opacity"
         >
-          {group.avatarUrl ? (
-            <img
-              src={group.avatarUrl}
-              alt={group.name}
-              className="w-9 h-9 rounded-2xl object-cover shrink-0 border ng-border"
+          <div className="relative shrink-0">
+            {group.avatarUrl ? (
+              <img
+                src={group.avatarUrl}
+                alt={group.name}
+                className="w-9 h-9 rounded-2xl object-cover border ng-border"
+              />
+            ) : (
+              <div
+                className="w-9 h-9 rounded-2xl text-white flex items-center justify-center font-display text-sm font-bold shadow-sm"
+                style={{ background: theme.bubble }}
+              >
+                {group.name.slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <PresenceCornerBadge
+              isOnline={group.hasOnlineMember}
+              lastActiveAt={group.lastMemberActiveAt}
+              size="sm"
             />
-          ) : (
-            <div
-              className="w-9 h-9 rounded-2xl text-white flex items-center justify-center font-display text-sm font-bold shrink-0 shadow-sm"
-              style={{ background: theme.bubble }}
-            >
-              {group.name.slice(0, 2).toUpperCase()}
-            </div>
-          )}
+          </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-sm font-semibold">
               <span className="truncate">{group.name}</span>
@@ -1283,13 +1292,7 @@ export function GroupChatPanel({
                               <video src={msg.mediaUrl} controls playsInline className="max-h-72 max-w-full block" />
                             )}
                             {msg.mediaUrl && msg.mediaKind === 'audio' && (
-                              <div className="px-3 py-2.5 flex flex-col gap-1 min-w-[210px]">
-                                <div className="flex items-center gap-1.5 text-[11px] font-semibold opacity-85">
-                                  <Mic className="w-3.5 h-3.5 shrink-0" />
-                                  <span>Voice note</span>
-                                </div>
-                                <audio src={msg.mediaUrl} controls preload="metadata" className="w-full h-9" />
-                              </div>
+                              <VoiceNotePlayer src={msg.mediaUrl} />
                             )}
                           </>
                         )}

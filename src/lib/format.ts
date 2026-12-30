@@ -77,3 +77,33 @@ export function formatPresenceStatus(
   });
   return `Active ${dateLabel}`;
 }
+
+export function formatCompactPresence(
+  isOnline?: boolean,
+  lastActiveAt?: number | null,
+  isBot?: boolean
+): { isOnline: boolean; badgeText: string | null } {
+  if (isBot || isOnline) {
+    return { isOnline: true, badgeText: null };
+  }
+  if (!lastActiveAt || lastActiveAt <= 0) {
+    return { isOnline: false, badgeText: null };
+  }
+  const diffSec = Math.max(0, Math.floor((Date.now() - lastActiveAt) / 1000));
+  if (diffSec < 120) {
+    return { isOnline: true, badgeText: null };
+  }
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) {
+    return { isOnline: false, badgeText: `${diffMin}m` };
+  }
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) {
+    return { isOnline: false, badgeText: `${diffHr}h` };
+  }
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay <= 7) {
+    return { isOnline: false, badgeText: `${diffDay}d` };
+  }
+  return { isOnline: false, badgeText: null };
+}

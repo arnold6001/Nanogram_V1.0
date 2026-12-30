@@ -590,6 +590,8 @@ export interface GroupChatSummary {
   muted: boolean;
   membersCount: number;
   unreadCount: number;
+  hasOnlineMember?: boolean;
+  lastMemberActiveAt?: number | null;
   lastMessage: {
     id: number;
     senderUsername: string;

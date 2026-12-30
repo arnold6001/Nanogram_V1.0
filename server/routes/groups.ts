@@ -212,6 +212,23 @@ function hydrateGroupSummary(
     }
   }
 
+  const presenceRow = db
+    .prepare(`
+      SELECT MAX(u.last_active_at) AS max_active
+      FROM group_members gm
+      JOIN users u ON u.id = gm.user_id
+      WHERE gm.group_id = ?
+        AND gm.user_id != ?
+        AND u.is_banned = 0
+        AND u.show_activity = 1
+        AND u.last_active_at > 0
+    `)
+    .get(groupId, viewerId) as { max_active: number | null } | undefined;
+
+  const now = Date.now();
+  const lastMemberActiveAt = presenceRow?.max_active && presenceRow.max_active > 0 ? presenceRow.max_active : null;
+  const hasOnlineMember = Boolean(lastMemberActiveAt && now - lastMemberActiveAt < 120_000);
+
   return {
     id: row.id,
     name: row.name,
@@ -230,6 +247,8 @@ function hydrateGroupSummary(
     muted: row.my_muted === 1,
     membersCount: row.members_count,
     unreadCount: unread.cnt,
+    hasOnlineMember,
+    lastMemberActiveAt,
     lastMessage: last
       ? {
           id: last.id,
