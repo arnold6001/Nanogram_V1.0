@@ -5,9 +5,11 @@ export type RealtimeEventName =
   | 'dm:read'
   | 'group:new'
   | 'notification:new'
+  | 'notification:removed'
   | 'call:incoming'
   | 'monetization:updated'
-  | 'chronicle:viewed';
+  | 'chronicle:viewed'
+  | 'post:viewed';
 
 type Listener = (payload: unknown) => void;
 
@@ -36,9 +38,11 @@ function attachEventHandlers(es: EventSource): void {
     'dm:read',
     'group:new',
     'notification:new',
+    'notification:removed',
     'call:incoming',
     'monetization:updated',
     'chronicle:viewed',
+    'post:viewed',
   ];
   for (const ev of events) {
     es.addEventListener(ev, (raw) => {

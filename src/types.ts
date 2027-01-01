@@ -69,6 +69,8 @@ export interface PostItem {
   hideShares?: boolean;
   commentsDisabled?: boolean;
   allowReuse?: boolean;
+  isViewsPublic?: boolean;
+  viewsCount?: number;
   fitMode?: 'cover' | 'contain';
   promptText?: string;
   poll?: {
@@ -92,6 +94,22 @@ export interface PostItem {
   isLiked: boolean;
   isReposted?: boolean;
   isSaved?: boolean;
+  repostedBy?: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    repostedAt: number;
+    note?: string;
+  } | null;
+  repostedFrom?: {
+    postId: number | null;
+    authorId: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  } | null;
   feedbackStatus?: 'interested' | 'not_interested' | null;
   friendActivity?: Array<{
     userId: number;
@@ -258,6 +276,14 @@ export interface ChronicleItem {
   adId?: number;
   adTargetUrl?: string;
   adCtaLabel?: string;
+  repostedFrom?: {
+    chronicleId: number | null;
+    authorId: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge?: boolean;
+  } | null;
 }
 
 export interface ChronicleViewerEntry {
@@ -316,6 +342,7 @@ export interface AdItem {
   targetAudience: 'all' | 'high_engagement' | 'new_users' | 'creators';
   priority: number;
   isActive: boolean;
+  isPinnedTop?: boolean;
   startsAt: number;
   endsAt: number | null;
   impressionsCount: number;
@@ -329,6 +356,26 @@ export interface AdItem {
     avatarUrl: string;
     hasBadge: boolean;
   };
+}
+
+export interface AdSettings {
+  feedAdsEnabled: boolean;
+  feedFrequency: number;
+  hideForVerified: boolean;
+  adsensePublisherId: string;
+  adsenseSlotId: string;
+  customBannerUrl: string;
+  customBannerTargetUrl: string;
+  customBannerTitle: string;
+}
+
+export interface PublicAdSettings {
+  adsensePublisherId: string;
+  adsenseSlotId: string;
+  customBannerUrl: string;
+  customBannerTargetUrl: string;
+  customBannerTitle: string;
+  feedFrequency: number;
 }
 
 export interface UserProfile {

@@ -13,7 +13,7 @@ import {
 import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAdmin, type AuthedRequest } from '../middleware.ts';
-import { createAndPushNotification } from '../notifications.ts';
+import { createAndPushNotification, retractUnreadRepostNotification } from '../notifications.ts';
 import {
   buildBackupPayload,
   clearGithubBackupConfig,
@@ -1412,6 +1412,251 @@ router.post('/notifications/send', requireAdmin, (req: AuthedRequest, res) => {
   });
 
   res.json({ ok: true, delivered, targetLabel });
+});
+
+function readRepostsEnabled(db: ReturnType<typeof getDb>): boolean {
+  try {
+    const row = db
+      .prepare("SELECT value FROM app_config WHERE key = 'reposts_enabled'")
+      .get() as { value: string } | undefined;
+    if (!row) return true;
+    return row.value !== 'false' && row.value !== '0';
+  } catch {
+    return true;
+  }
+}
+
+// GET /api/admin/reposts/settings — global repost feature toggle status
+router.get('/reposts/settings', requireAdmin, (_req: AuthedRequest, res) => {
+  const db = getDb();
+  res.json({ repostsEnabled: readRepostsEnabled(db) });
+});
+
+// PUT /api/admin/reposts/settings — enable or disable reposts platform-wide
+router.put('/reposts/settings', requireAdmin, (req: AuthedRequest, res) => {
+  const parsed = z.object({ repostsEnabled: z.boolean() }).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Provide repostsEnabled boolean.' });
+    return;
+  }
+  const db = getDb();
+  const nextVal = parsed.data.repostsEnabled ? 'true' : 'false';
+  db.prepare(
+    `INSERT INTO app_config (key, value) VALUES ('reposts_enabled', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(nextVal);
+
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: 'reposts_global_toggle',
+    actorUsername: req.user?.username || 'admin',
+    targetLabel: 'reposts_enabled',
+    details: `Platform-wide Repost feature turned ${parsed.data.repostsEnabled ? 'ON' : 'OFF'}.`,
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ repostsEnabled: parsed.data.repostsEnabled });
+});
+
+// GET /api/admin/reposts — list recent reposts with attribution, notes, and moderation status
+router.get('/reposts', requireAdmin, (req: AuthedRequest, res) => {
+  const db = getDb();
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const like = `%${q}%`;
+
+  const rows = db
+    .prepare(`
+      SELECT
+        r.user_id AS reposter_id,
+        r.post_id AS post_id,
+        COALESCE(r.note, '') AS note,
+        r.created_at AS created_at,
+        ru.username AS reposter_username,
+        ru.display_name AS reposter_display_name,
+        ru.avatar_url AS reposter_avatar_url,
+        ru.has_badge AS reposter_has_badge,
+        COALESCE(ru.repost_restricted, 0) AS reposter_restricted,
+        p.user_id AS creator_id,
+        p.post_type AS post_type,
+        p.caption AS post_caption,
+        p.media_url AS post_media_url,
+        p.media_kind AS post_media_kind,
+        cu.username AS creator_username,
+        cu.display_name AS creator_display_name,
+        cu.avatar_url AS creator_avatar_url,
+        cu.has_badge AS creator_has_badge
+      FROM reposts r
+      JOIN users ru ON ru.id = r.user_id
+      JOIN posts p ON p.id = r.post_id
+      JOIN users cu ON cu.id = p.user_id
+      WHERE (? = '' OR LOWER(ru.username) LIKE ? OR LOWER(cu.username) LIKE ? OR LOWER(COALESCE(r.note, '')) LIKE ?)
+      ORDER BY r.created_at DESC
+      LIMIT 150
+    `)
+    .all(q, like, like, like) as Array<{
+    reposter_id: number;
+    post_id: number;
+    note: string;
+    created_at: number;
+    reposter_username: string;
+    reposter_display_name: string;
+    reposter_avatar_url: string;
+    reposter_has_badge: number;
+    reposter_restricted: number;
+    creator_id: number;
+    post_type: 'post' | 'insight';
+    post_caption: string;
+    post_media_url: string;
+    post_media_kind: 'image' | 'video';
+    creator_username: string;
+    creator_display_name: string;
+    creator_avatar_url: string;
+    creator_has_badge: number;
+  }>;
+
+  const totalRow = db.prepare('SELECT COUNT(*) AS cnt FROM reposts').get() as { cnt: number };
+  const restrictedRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM users WHERE COALESCE(repost_restricted, 0) = 1')
+    .get() as { cnt: number };
+  const dayStart = new Date();
+  dayStart.setHours(0, 0, 0, 0);
+  const todayRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM reposts WHERE created_at >= ?')
+    .get(dayStart.getTime()) as { cnt: number };
+
+  res.json({
+    repostsEnabled: readRepostsEnabled(db),
+    stats: {
+      totalReposts: totalRow.cnt,
+      repostsToday: todayRow.cnt,
+      restrictedUsers: restrictedRow.cnt,
+    },
+    reposts: rows.map((r) => ({
+      reposterId: r.reposter_id,
+      postId: r.post_id,
+      note: r.note,
+      createdAt: r.created_at,
+      reposter: {
+        id: r.reposter_id,
+        username: r.reposter_username,
+        displayName: r.reposter_display_name,
+        avatarUrl: r.reposter_avatar_url,
+        hasBadge: r.reposter_has_badge === 1,
+        repostRestricted: r.reposter_restricted === 1,
+      },
+      creator: {
+        id: r.creator_id,
+        username: r.creator_username,
+        displayName: r.creator_display_name,
+        avatarUrl: r.creator_avatar_url,
+        hasBadge: r.creator_has_badge === 1,
+      },
+      post: {
+        id: r.post_id,
+        postType: r.post_type,
+        caption: r.post_caption,
+        mediaUrl: r.post_media_url,
+        mediaKind: r.post_media_kind,
+      },
+    })),
+  });
+});
+
+// DELETE /api/admin/reposts/:userId/:postId — remove a repost without deleting the original creator's post
+router.delete('/reposts/:userId/:postId', requireAdmin, (req: AuthedRequest, res) => {
+  const userId = Number(req.params.userId);
+  const postId = Number(req.params.postId);
+  if (!Number.isInteger(userId) || userId <= 0 || !Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid repost identifier.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare('SELECT id, user_id FROM posts WHERE id = ?')
+    .get(postId) as { id: number; user_id: number } | undefined;
+  const reposter = db
+    .prepare('SELECT username FROM users WHERE id = ?')
+    .get(userId) as { username: string } | undefined;
+
+  const existingRepost = db
+    .prepare('SELECT copied_post_id FROM reposts WHERE user_id = ? AND post_id = ?')
+    .get(userId, postId) as { copied_post_id: number | null } | undefined;
+
+  const result = db
+    .prepare('DELETE FROM reposts WHERE user_id = ? AND post_id = ?')
+    .run(userId, postId);
+
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Repost entry not found.' });
+    return;
+  }
+
+  if (existingRepost?.copied_post_id && existingRepost.copied_post_id !== postId) {
+    const copyId = existingRepost.copied_post_id;
+    db.prepare('DELETE FROM likes WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM comments WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM saved_posts WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM post_hashtags WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM post_tags WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM post_poll_votes WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM post_views WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM notifications WHERE post_id = ?').run(copyId);
+    db.prepare('DELETE FROM posts WHERE id = ? AND user_id = ?').run(copyId, userId);
+  }
+
+  if (post) {
+    retractUnreadRepostNotification(post.user_id, userId, postId);
+  }
+
+  recordActivityLog({
+    level: 'warning',
+    category: 'admin',
+    action: 'repost_removed',
+    actorUsername: req.user?.username || 'admin',
+    targetLabel: `repost:${reposter?.username || userId}->post:${postId}`,
+    details: 'Removed repost attribution without deleting the original post.',
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ ok: true });
+});
+
+// PATCH /api/admin/users/:userId/repost-restriction — restrict or restore a user's ability to repost
+router.patch('/users/:userId/repost-restriction', requireAdmin, (req: AuthedRequest, res) => {
+  const userId = Number(req.params.userId);
+  const parsed = z.object({ restricted: z.boolean() }).safeParse(req.body);
+  if (!Number.isInteger(userId) || userId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Provide valid userId and restricted boolean.' });
+    return;
+  }
+  const db = getDb();
+  const userRow = db
+    .prepare('SELECT id, username, role FROM users WHERE id = ?')
+    .get(userId) as { id: number; username: string; role: string } | undefined;
+  if (!userRow) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+
+  db.prepare('UPDATE users SET repost_restricted = ? WHERE id = ?').run(
+    parsed.data.restricted ? 1 : 0,
+    userId
+  );
+
+  recordActivityLog({
+    level: 'warning',
+    category: 'admin',
+    action: parsed.data.restricted ? 'user_repost_restricted' : 'user_repost_unrestricted',
+    actorUsername: req.user?.username || 'admin',
+    targetLabel: `@${userRow.username}`,
+    details: parsed.data.restricted
+      ? `Restricted @${userRow.username} from reposting.`
+      : `Restored repost permission for @${userRow.username}.`,
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ ok: true, userId, restricted: parsed.data.restricted });
 });
 
 export default router;

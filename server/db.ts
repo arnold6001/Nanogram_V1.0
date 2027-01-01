@@ -1230,13 +1230,67 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_ads_advertiser ON ads(advertiser_user_id);
   `);
 
-  // Ensure posts table has media_type and filter_used
+  // Ensure posts table has media_type, filter_used, and is_views_public (default private = 0)
   if (!postCols.some((c) => c.name === 'media_type')) {
     db.exec("ALTER TABLE posts ADD COLUMN media_type TEXT NOT NULL DEFAULT 'image'");
     db.exec("UPDATE posts SET media_type = media_kind WHERE media_kind != ''");
   }
   if (!postCols.some((c) => c.name === 'filter_used')) {
     db.exec("ALTER TABLE posts ADD COLUMN filter_used TEXT NOT NULL DEFAULT ''");
+  }
+  if (!postCols.some((c) => c.name === 'is_views_public')) {
+    db.exec('ALTER TABLE posts ADD COLUMN is_views_public INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Ensure ads table supports pinning sponsored posts at the top of the feed
+  const adCols = db.prepare('PRAGMA table_info(ads)').all() as Array<{ name: string }>;
+  if (!adCols.some((c) => c.name === 'is_pinned_top')) {
+    db.exec('ALTER TABLE ads ADD COLUMN is_pinned_top INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Ensure post_views table exists for real-time distinct viewer tracking on posts & insights
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS post_views (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      viewer_id INTEGER NOT NULL,
+      viewed_at INTEGER NOT NULL,
+      UNIQUE(post_id, viewer_id),
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+      FOREIGN KEY (viewer_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_post_views_post_time ON post_views(post_id, viewed_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_post_views_viewer ON post_views(viewer_id);
+  `);
+
+  // Ensure reposts table supports optional repost notes, independent copied_post_id, and users table supports repost restriction
+  const repostCols = db.prepare('PRAGMA table_info(reposts)').all() as Array<{ name: string }>;
+  if (!repostCols.some((c) => c.name === 'note')) {
+    db.exec("ALTER TABLE reposts ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+  }
+  if (!repostCols.some((c) => c.name === 'copied_post_id')) {
+    db.exec('ALTER TABLE reposts ADD COLUMN copied_post_id INTEGER');
+  }
+  const userColsForRepost = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  if (!userColsForRepost.some((c) => c.name === 'repost_restricted')) {
+    db.exec('ALTER TABLE users ADD COLUMN repost_restricted INTEGER NOT NULL DEFAULT 0');
+  }
+
+  // Ensure posts table supports independent repost copies with original creator attribution
+  if (!postCols.some((c) => c.name === 'original_post_id')) {
+    db.exec('ALTER TABLE posts ADD COLUMN original_post_id INTEGER');
+  }
+  if (!postCols.some((c) => c.name === 'original_author_id')) {
+    db.exec('ALTER TABLE posts ADD COLUMN original_author_id INTEGER');
+  }
+
+  // Ensure chronicles table supports independent repost copies with original creator attribution
+  const chronicleColsForRepost = db.prepare('PRAGMA table_info(chronicles)').all() as Array<{ name: string }>;
+  if (!chronicleColsForRepost.some((c) => c.name === 'original_chronicle_id')) {
+    db.exec('ALTER TABLE chronicles ADD COLUMN original_chronicle_id INTEGER');
+  }
+  if (!chronicleColsForRepost.some((c) => c.name === 'original_author_id')) {
+    db.exec('ALTER TABLE chronicles ADD COLUMN original_author_id INTEGER');
   }
 
   // Ensure insights table exists

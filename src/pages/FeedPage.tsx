@@ -6,7 +6,7 @@ import { EnableNotificationsBanner } from '../components/EnableNotificationsBann
 import { NotesBar } from '../components/NotesBar';
 import { PostCard } from '../components/PostCard';
 import { RightRail } from '../components/RightRail';
-import { SponsoredAdCard } from '../components/SponsoredAdCard';
+import { AdBannerCard, SponsoredAdCard } from '../components/SponsoredAdCard';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import {
@@ -14,7 +14,7 @@ import {
   saveFeedSnapshot,
 } from '../lib/offlineCache';
 import { subscribeRealtime } from '../lib/realtime';
-import type { AdItem, ChronicleGroup, ChronicleItem, PostItem } from '../types';
+import type { AdItem, ChronicleGroup, ChronicleItem, PostItem, PublicAdSettings } from '../types';
 
 interface FeedPageProps {
   refreshKey: number;
@@ -28,7 +28,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
   const [postAds, setPostAds] = useState<AdItem[]>([]);
-  const [postAdFreq, setPostAdFreq] = useState(5);
+  const [pinnedAds, setPinnedAds] = useState<AdItem[]>([]);
+  const [adSettings, setAdSettings] = useState<PublicAdSettings | null>(null);
+  const [postAdFreq, setPostAdFreq] = useState(6);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
@@ -60,12 +62,24 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
       const [postRes, chronRes, postAdsRes, chronAdsRes] = await Promise.all([
         apiRequest<{ posts: PostItem[] }>(`/api/posts${followingOnly ? '?feed=following' : ''}`),
         apiRequest<{ groups: ChronicleGroup[] }>('/api/chronicles'),
-        apiRequest<{ ads: AdItem[]; frequencyEvery: number }>('/api/ads/feed?placement=post').catch(() => ({ ads: [] as AdItem[], frequencyEvery: 5 })),
+        apiRequest<{
+          ads: AdItem[];
+          pinnedAds?: AdItem[];
+          frequencyEvery: number;
+          adSettings?: PublicAdSettings | null;
+        }>('/api/ads/feed?placement=post').catch(() => ({
+          ads: [] as AdItem[],
+          pinnedAds: [] as AdItem[],
+          frequencyEvery: 6,
+          adSettings: null,
+        })),
         apiRequest<{ ads: AdItem[] }>('/api/ads/feed?placement=chronicle').catch(() => ({ ads: [] as AdItem[] })),
       ]);
       setPosts(postRes.posts);
       setPostAds(postAdsRes.ads);
-      setPostAdFreq(Math.max(2, postAdsRes.frequencyEvery || 5));
+      setPinnedAds(postAdsRes.pinnedAds ?? []);
+      setAdSettings(postAdsRes.adSettings ?? null);
+      setPostAdFreq(Math.max(2, postAdsRes.frequencyEvery || 6));
 
       const sponsoredChronicleGroups: ChronicleGroup[] = chronAdsRes.ads.map((ad) => ({
         user: {
@@ -399,7 +413,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             .sort((a, b) => {
               if (feedSort === 'trending') return b.likesCount - a.likesCount || b.createdAt - a.createdAt;
               if (feedSort === 'discussed') return b.commentsCount - a.commentsCount || b.createdAt - a.createdAt;
-              return b.createdAt - a.createdAt;
+              const aTime = a.repostedBy?.repostedAt ?? a.createdAt;
+              const bTime = b.repostedBy?.repostedAt ?? b.createdAt;
+              return bTime - aTime;
             });
 
           if (visiblePosts.length === 0) {
@@ -419,21 +435,37 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             );
           }
 
+          const hasBannerSlot = Boolean(
+            adSettings &&
+              ((adSettings.adsensePublisherId && adSettings.adsenseSlotId) || adSettings.customBannerUrl)
+          );
+
           return (
             <div className="space-y-5">
+              {mediaFilter === 'all' &&
+                pinnedAds.map((pinnedAd) => (
+                  <SponsoredAdCard
+                    key={`pinned-ad-${pinnedAd.id}`}
+                    ad={pinnedAd}
+                    variant="post"
+                    onNavigate={onNavigate}
+                  />
+                ))}
               {visiblePosts.map((post, idx) => {
                 const chronIdx = chronicles.findIndex(
                   (g) => !g.sharedThread && !g.isSponsored && g.user.id === post.author.id && g.items.length > 0
                 );
                 const shouldShowAd =
-                  postAds.length > 0 &&
+                  (postAds.length > 0 || hasBannerSlot) &&
                   mediaFilter === 'all' &&
                   (idx + 1) % postAdFreq === 0;
-                const adToShow = shouldShowAd
-                  ? postAds[Math.floor(idx / postAdFreq) % postAds.length]
+                const slotIdx = Math.floor(idx / postAdFreq);
+                const adToShow = shouldShowAd && postAds.length > 0
+                  ? postAds[slotIdx % postAds.length]
                   : null;
+                const showBannerInstead = shouldShowAd && !adToShow && hasBannerSlot && adSettings;
                 return (
-                  <div key={post.id} className="space-y-5">
+                  <div key={`${post.id}-${post.repostedBy?.id ?? 'orig'}`} className="space-y-5">
                     <PostCard
                       post={post}
                       onNavigate={onNavigate}
@@ -450,6 +482,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
                         variant="post"
                         onNavigate={onNavigate}
                       />
+                    )}
+                    {showBannerInstead && adSettings && (
+                      <AdBannerCard settings={adSettings} />
                     )}
                   </div>
                 );

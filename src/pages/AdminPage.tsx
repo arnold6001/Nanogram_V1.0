@@ -19,6 +19,7 @@ import {
   Mail,
   Megaphone,
   RefreshCw,
+  Repeat2,
   Rocket,
   Search,
   Send,
@@ -30,6 +31,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdminAdsTab } from '../components/AdminAdsTab';
+import { AdminRepostsTab } from '../components/AdminRepostsTab';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -157,7 +159,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [authBusy, setAuthBusy] = useState(false);
 
   // Dashboard state
-  const [tab, setTab] = useState<'overview' | 'users' | 'ads' | 'badges' | 'monetization' | 'reports' | 'resets' | 'content' | 'backup' | 'logs' | 'updates' | 'notify'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'ads' | 'reposts' | 'badges' | 'monetization' | 'reports' | 'resets' | 'content' | 'backup' | 'logs' | 'updates' | 'notify'>('overview');
 
   // Official Nanogram Notification Sender state
   const [notifyMode, setNotifyMode] = useState<'single' | 'multiple' | 'broadcast'>('single');
@@ -1224,6 +1226,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               { id: 'overview' as const, label: 'Overview', icon: Shield, badge: 0 },
               { id: 'users' as const, label: 'Users', icon: Users, badge: 0 },
               { id: 'ads' as const, label: 'Ads Manager', icon: Megaphone, badge: 0 },
+              { id: 'reposts' as const, label: 'Reposts & Attribution', icon: Repeat2, badge: 0 },
               { id: 'badges' as const, label: 'Verified Badges', icon: BadgeCheck, badge: badgeRequests.filter((r) => r.status === 'pending').length },
               { id: 'monetization' as const, label: 'Monetization', icon: Coins, badge: redemptions.filter((r) => r.status === 'pending').length },
               { id: 'reports' as const, label: 'Reports', icon: Flag, badge: reports.filter((report) => report.status === 'open').length },
@@ -3093,6 +3096,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           </div>
         )}
         {tab === 'ads' && <AdminAdsTab />}
+        {tab === 'reposts' && <AdminRepostsTab />}
       </main>
 
       {previewScreenshot && (

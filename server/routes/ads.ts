@@ -7,6 +7,67 @@ import { getClientIp } from '../security.ts';
 
 const router = Router();
 
+export interface AdSettings {
+  feedAdsEnabled: boolean;
+  feedFrequency: number;
+  hideForVerified: boolean;
+  adsensePublisherId: string;
+  adsenseSlotId: string;
+  customBannerUrl: string;
+  customBannerTargetUrl: string;
+  customBannerTitle: string;
+}
+
+const DEFAULT_AD_SETTINGS: AdSettings = {
+  feedAdsEnabled: true,
+  feedFrequency: 6,
+  hideForVerified: true,
+  adsensePublisherId: '',
+  adsenseSlotId: '',
+  customBannerUrl: '',
+  customBannerTargetUrl: '',
+  customBannerTitle: '',
+};
+
+function loadAdSettings(db: ReturnType<typeof getDb>): AdSettings {
+  try {
+    const row = db
+      .prepare("SELECT value FROM app_config WHERE key = 'ad_settings'")
+      .get() as { value: string } | undefined;
+    if (!row?.value) return { ...DEFAULT_AD_SETTINGS };
+    const parsed = JSON.parse(row.value) as Partial<AdSettings>;
+    return {
+      feedAdsEnabled: typeof parsed.feedAdsEnabled === 'boolean' ? parsed.feedAdsEnabled : true,
+      feedFrequency:
+        typeof parsed.feedFrequency === 'number' && Number.isFinite(parsed.feedFrequency)
+          ? Math.max(2, Math.min(20, Math.round(parsed.feedFrequency)))
+          : 6,
+      hideForVerified: typeof parsed.hideForVerified === 'boolean' ? parsed.hideForVerified : true,
+      adsensePublisherId: typeof parsed.adsensePublisherId === 'string' ? parsed.adsensePublisherId.trim().slice(0, 64) : '',
+      adsenseSlotId: typeof parsed.adsenseSlotId === 'string' ? parsed.adsenseSlotId.trim().slice(0, 64) : '',
+      customBannerUrl: typeof parsed.customBannerUrl === 'string' ? parsed.customBannerUrl.trim().slice(0, 600) : '',
+      customBannerTargetUrl: typeof parsed.customBannerTargetUrl === 'string' ? parsed.customBannerTargetUrl.trim().slice(0, 600) : '',
+      customBannerTitle: typeof parsed.customBannerTitle === 'string' ? parsed.customBannerTitle.trim().slice(0, 120) : '',
+    };
+  } catch {
+    return { ...DEFAULT_AD_SETTINGS };
+  }
+}
+
+function saveAdSettings(db: ReturnType<typeof getDb>, next: AdSettings): void {
+  db.prepare(
+    `INSERT INTO app_config (key, value) VALUES ('ad_settings', ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+  ).run(JSON.stringify(next));
+}
+
+function sanitizeMediaUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/uploads/')) return trimmed;
+  return sanitizeHttpUrl(trimmed);
+}
+
 function sanitizeHttpUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -36,6 +97,7 @@ interface AdRow {
   target_audience: 'all' | 'high_engagement' | 'new_users' | 'creators';
   priority: number;
   is_active: number;
+  is_pinned_top?: number;
   starts_at: number;
   ends_at: number | null;
   impressions_count: number;
@@ -67,6 +129,7 @@ function serializeAd(r: AdRow) {
     targetAudience: r.target_audience,
     priority: r.priority,
     isActive: r.is_active === 1,
+    isPinnedTop: r.is_pinned_top === 1,
     startsAt: r.starts_at,
     endsAt: r.ends_at,
     impressionsCount: r.impressions_count,
@@ -92,6 +155,17 @@ router.get('/feed', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
   const viewerId = req.user!.id;
   const now = Date.now();
+  const adSettings = loadAdSettings(db);
+
+  // Respect global feed ads toggle and auto-hide ads for Verified Badge users when enabled
+  if (!adSettings.feedAdsEnabled) {
+    res.json({ ads: [], pinnedAds: [], frequencyEvery: adSettings.feedFrequency, adSettings: null, hiddenForVerified: false });
+    return;
+  }
+  if (adSettings.hideForVerified && req.user!.has_badge === 1) {
+    res.json({ ads: [], pinnedAds: [], frequencyEvery: adSettings.feedFrequency, adSettings: null, hiddenForVerified: true });
+    return;
+  }
 
   // Gather lightweight audience signals for viewer matching
   const viewerMeta = db
@@ -117,8 +191,8 @@ router.get('/feed', requireAuth, (req: AuthedRequest, res) => {
       SELECT
         a.id, a.post_id, a.chronicle_id, a.advertiser_user_id, a.placement, a.caption,
         a.media_url, a.media_kind, a.target_url, a.cta_label, a.algorithm, a.frequency_every,
-        a.target_audience, a.priority, a.is_active, a.starts_at, a.ends_at,
-        a.impressions_count, a.clicks_count, a.created_at,
+        a.target_audience, a.priority, a.is_active, COALESCE(a.is_pinned_top, 0) AS is_pinned_top,
+        a.starts_at, a.ends_at, a.impressions_count, a.clicks_count, a.created_at,
         u.username, u.display_name, u.avatar_url, u.has_badge
       FROM ads a
       JOIN users u ON u.id = a.advertiser_user_id
@@ -165,12 +239,24 @@ router.get('/feed', requireAuth, (req: AuthedRequest, res) => {
     .sort((a, b) => b.score - a.score)
     .map((item) => serializeAd(item.ad));
 
-  const frequencyEvery =
-    scored.length > 0
-      ? Math.max(2, Math.min(20, Math.min(...scored.map((a) => a.frequencyEvery))))
-      : 5;
+  const pinnedAds = scored.filter((a) => a.isPinnedTop);
+  const rotatingAds = scored.filter((a) => !a.isPinnedTop);
+  const frequencyEvery = adSettings.feedFrequency;
 
-  res.json({ ads: scored, frequencyEvery });
+  res.json({
+    ads: rotatingAds,
+    pinnedAds,
+    frequencyEvery,
+    hiddenForVerified: false,
+    adSettings: {
+      adsensePublisherId: adSettings.adsensePublisherId,
+      adsenseSlotId: adSettings.adsenseSlotId,
+      customBannerUrl: adSettings.customBannerUrl,
+      customBannerTargetUrl: adSettings.customBannerTargetUrl,
+      customBannerTitle: adSettings.customBannerTitle,
+      feedFrequency: adSettings.feedFrequency,
+    },
+  });
 });
 
 // POST /api/ads/:id/impression — record an ad impression
@@ -304,6 +390,75 @@ router.get('/admin/user-content/:userId', requireAdmin, (req: AuthedRequest, res
   });
 });
 
+// GET /api/ads/admin/settings — fetch global AdSense & feed monetization settings
+router.get('/admin/settings', requireAdmin, (_req: AuthedRequest, res) => {
+  const db = getDb();
+  res.json({ settings: loadAdSettings(db) });
+});
+
+const adSettingsSchema = z.object({
+  feedAdsEnabled: z.boolean().optional(),
+  feedFrequency: z.number().int().min(2).max(20).optional(),
+  hideForVerified: z.boolean().optional(),
+  adsensePublisherId: z.string().trim().max(64).optional(),
+  adsenseSlotId: z.string().trim().max(64).optional(),
+  customBannerUrl: z.string().trim().max(600).optional(),
+  customBannerTargetUrl: z.string().trim().max(600).optional(),
+  customBannerTitle: z.string().trim().max(120).optional(),
+});
+
+// PUT /api/ads/admin/settings — save global AdSense & feed monetization settings
+router.put('/admin/settings', requireAdmin, (req: AuthedRequest, res) => {
+  const parsed = adSettingsSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid ad settings.' });
+    return;
+  }
+  const db = getDb();
+  const current = loadAdSettings(db);
+  const d = parsed.data;
+
+  const safeBannerUrl = d.customBannerUrl !== undefined ? (d.customBannerUrl ? sanitizeMediaUrl(d.customBannerUrl) : '') : current.customBannerUrl;
+  if (d.customBannerUrl && !safeBannerUrl) {
+    res.status(400).json({ error: 'Enter a valid custom banner image URL or upload an image.' });
+    return;
+  }
+  const safeTargetUrl =
+    d.customBannerTargetUrl !== undefined
+      ? d.customBannerTargetUrl
+        ? sanitizeHttpUrl(d.customBannerTargetUrl)
+        : ''
+      : current.customBannerTargetUrl;
+  if (d.customBannerTargetUrl && !safeTargetUrl) {
+    res.status(400).json({ error: 'Enter a valid http:// or https:// destination URL.' });
+    return;
+  }
+
+  const next: AdSettings = {
+    feedAdsEnabled: d.feedAdsEnabled ?? current.feedAdsEnabled,
+    feedFrequency: d.feedFrequency ?? current.feedFrequency,
+    hideForVerified: d.hideForVerified ?? current.hideForVerified,
+    adsensePublisherId: d.adsensePublisherId ?? current.adsensePublisherId,
+    adsenseSlotId: d.adsenseSlotId ?? current.adsenseSlotId,
+    customBannerUrl: safeBannerUrl,
+    customBannerTargetUrl: safeTargetUrl,
+    customBannerTitle: d.customBannerTitle ?? current.customBannerTitle,
+  };
+  saveAdSettings(db, next);
+
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: 'ad_settings_updated',
+    actorUsername: req.user!.username,
+    targetLabel: 'ad_settings',
+    details: `Feed ads ${next.feedAdsEnabled ? 'ON' : 'OFF'}, every ${next.feedFrequency} posts, hide for verified: ${next.hideForVerified ? 'ON' : 'OFF'}.`,
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ settings: next });
+});
+
 // GET /api/ads/admin/list — all ad campaigns
 router.get('/admin/list', requireAdmin, (_req: AuthedRequest, res) => {
   const db = getDb();
@@ -312,12 +467,12 @@ router.get('/admin/list', requireAdmin, (_req: AuthedRequest, res) => {
       SELECT
         a.id, a.post_id, a.chronicle_id, a.advertiser_user_id, a.placement, a.caption,
         a.media_url, a.media_kind, a.target_url, a.cta_label, a.algorithm, a.frequency_every,
-        a.target_audience, a.priority, a.is_active, a.starts_at, a.ends_at,
-        a.impressions_count, a.clicks_count, a.created_at,
+        a.target_audience, a.priority, a.is_active, COALESCE(a.is_pinned_top, 0) AS is_pinned_top,
+        a.starts_at, a.ends_at, a.impressions_count, a.clicks_count, a.created_at,
         u.username, u.display_name, u.avatar_url, u.has_badge
       FROM ads a
       JOIN users u ON u.id = a.advertiser_user_id
-      ORDER BY a.is_active DESC, a.created_at DESC
+      ORDER BY COALESCE(a.is_pinned_top, 0) DESC, a.is_active DESC, a.created_at DESC
       LIMIT 150
     `)
     .all() as AdRow[];
@@ -337,6 +492,95 @@ const createAdSchema = z.object({
   targetAudience: z.enum(['all', 'high_engagement', 'new_users', 'creators']).default('all'),
   priority: z.number().int().min(1).max(10).default(5),
   durationDays: z.number().int().min(0).max(365).optional().default(14),
+  isPinnedTop: z.boolean().optional().default(false),
+});
+
+const createCustomAdSchema = z.object({
+  caption: z.string().trim().min(1, 'Caption or sponsor headline is required.').max(600),
+  mediaUrl: z.string().trim().min(1, 'Attach an image or video URL for the sponsor post.').max(600),
+  mediaKind: z.enum(['image', 'video']).optional().default('image'),
+  targetUrl: z.string().trim().max(500).optional().default(''),
+  ctaLabel: z.string().trim().min(2).max(32).default('Visit Site'),
+  placement: z.enum(['post', 'insight', 'chronicle']).optional().default('post'),
+  durationDays: z.number().int().min(0).max(365).optional().default(14),
+  isPinnedTop: z.boolean().optional().default(true),
+  priority: z.number().int().min(1).max(10).optional().default(8),
+  frequencyEvery: z.number().int().min(2).max(20).optional().default(6),
+});
+
+// POST /api/ads/admin/custom — create a standalone sponsored pinned post directly
+router.post('/admin/custom', requireAdmin, (req: AuthedRequest, res) => {
+  const parsed = createCustomAdSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Invalid sponsor post.' });
+    return;
+  }
+  const d = parsed.data;
+  const safeMedia = sanitizeMediaUrl(d.mediaUrl);
+  if (!safeMedia) {
+    res.status(400).json({ error: 'Invalid media URL. Upload a file or enter a valid http(s) URL.' });
+    return;
+  }
+  const safeTarget = d.targetUrl ? sanitizeHttpUrl(d.targetUrl) : '';
+  if (d.targetUrl && !safeTarget) {
+    res.status(400).json({ error: 'Enter a valid http:// or https:// destination URL.' });
+    return;
+  }
+  const db = getDb();
+  const now = Date.now();
+  const endsAt = d.durationDays > 0 ? now + d.durationDays * 24 * 60 * 60 * 1000 : null;
+
+  const info = db
+    .prepare(`
+      INSERT INTO ads (
+        post_id, chronicle_id, advertiser_user_id, placement, caption, media_url, media_kind,
+        target_url, cta_label, algorithm, frequency_every, target_audience, priority,
+        is_active, is_pinned_top, starts_at, ends_at, created_by, created_at
+      )
+      VALUES (NULL, NULL, ?, ?, ?, ?, ?, ?, ?, 'boost', ?, 'all', ?, 1, ?, ?, ?, ?, ?)
+    `)
+    .run(
+      req.user!.id,
+      d.placement,
+      d.caption,
+      safeMedia,
+      d.mediaKind,
+      safeTarget,
+      d.ctaLabel,
+      d.frequencyEvery,
+      d.priority,
+      d.isPinnedTop ? 1 : 0,
+      now,
+      endsAt,
+      req.user!.id,
+      now
+    );
+
+  const created = db
+    .prepare(`
+      SELECT
+        a.id, a.post_id, a.chronicle_id, a.advertiser_user_id, a.placement, a.caption,
+        a.media_url, a.media_kind, a.target_url, a.cta_label, a.algorithm, a.frequency_every,
+        a.target_audience, a.priority, a.is_active, COALESCE(a.is_pinned_top, 0) AS is_pinned_top,
+        a.starts_at, a.ends_at, a.impressions_count, a.clicks_count, a.created_at,
+        u.username, u.display_name, u.avatar_url, u.has_badge
+      FROM ads a
+      JOIN users u ON u.id = a.advertiser_user_id
+      WHERE a.id = ?
+    `)
+    .get(Number(info.lastInsertRowid)) as AdRow;
+
+  recordActivityLog({
+    level: 'info',
+    category: 'admin',
+    action: 'sponsored_post_created',
+    actorUsername: req.user!.username,
+    targetLabel: `ad:${created.id}`,
+    details: `Created custom sponsored ${d.isPinnedTop ? 'pinned ' : ''}post (${d.ctaLabel}).`,
+    ipAddress: getClientIp(req),
+  });
+
+  res.status(201).json({ ad: serializeAd(created) });
 });
 
 // POST /api/ads/admin — create a new ad from an existing user's post, insight, or chronicle
@@ -399,9 +643,9 @@ router.post('/admin', requireAdmin, (req: AuthedRequest, res) => {
       INSERT INTO ads (
         post_id, chronicle_id, advertiser_user_id, placement, caption, media_url, media_kind,
         target_url, cta_label, algorithm, frequency_every, target_audience, priority,
-        is_active, starts_at, ends_at, created_by, created_at
+        is_active, is_pinned_top, starts_at, ends_at, created_by, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
     `)
     .run(
       postId,
@@ -417,6 +661,7 @@ router.post('/admin', requireAdmin, (req: AuthedRequest, res) => {
       data.frequencyEvery,
       data.targetAudience,
       data.priority,
+      data.isPinnedTop ? 1 : 0,
       now,
       endsAt,
       req.user!.id,
@@ -428,8 +673,8 @@ router.post('/admin', requireAdmin, (req: AuthedRequest, res) => {
       SELECT
         a.id, a.post_id, a.chronicle_id, a.advertiser_user_id, a.placement, a.caption,
         a.media_url, a.media_kind, a.target_url, a.cta_label, a.algorithm, a.frequency_every,
-        a.target_audience, a.priority, a.is_active, a.starts_at, a.ends_at,
-        a.impressions_count, a.clicks_count, a.created_at,
+        a.target_audience, a.priority, a.is_active, COALESCE(a.is_pinned_top, 0) AS is_pinned_top,
+        a.starts_at, a.ends_at, a.impressions_count, a.clicks_count, a.created_at,
         u.username, u.display_name, u.avatar_url, u.has_badge
       FROM ads a
       JOIN users u ON u.id = a.advertiser_user_id
@@ -452,6 +697,7 @@ router.post('/admin', requireAdmin, (req: AuthedRequest, res) => {
 
 const updateAdSchema = z.object({
   isActive: z.boolean().optional(),
+  isPinnedTop: z.boolean().optional(),
   algorithm: z.enum(['balanced', 'engagement', 'reach', 'boost']).optional(),
   frequencyEvery: z.number().int().min(2).max(20).optional(),
   priority: z.number().int().min(1).max(10).optional(),
@@ -459,7 +705,7 @@ const updateAdSchema = z.object({
   targetUrl: z.string().trim().max(500).optional(),
 });
 
-// PATCH /api/ads/admin/:id — pause/resume or tune ad algorithm
+// PATCH /api/ads/admin/:id — pause/resume, pin/unpin, or tune ad algorithm
 router.patch('/admin/:id', requireAdmin, (req: AuthedRequest, res) => {
   const id = Number(req.params.id);
   const parsed = updateAdSchema.safeParse(req.body);
@@ -488,10 +734,11 @@ router.patch('/admin/:id', requireAdmin, (req: AuthedRequest, res) => {
 
   db.prepare(`
     UPDATE ads
-    SET is_active = ?, algorithm = ?, frequency_every = ?, priority = ?, cta_label = ?, target_url = ?
+    SET is_active = ?, is_pinned_top = ?, algorithm = ?, frequency_every = ?, priority = ?, cta_label = ?, target_url = ?
     WHERE id = ?
   `).run(
     parsed.data.isActive !== undefined ? (parsed.data.isActive ? 1 : 0) : existing.is_active,
+    parsed.data.isPinnedTop !== undefined ? (parsed.data.isPinnedTop ? 1 : 0) : (existing.is_pinned_top ?? 0),
     parsed.data.algorithm ?? existing.algorithm,
     parsed.data.frequencyEvery ?? existing.frequency_every,
     parsed.data.priority ?? existing.priority,
@@ -505,8 +752,8 @@ router.patch('/admin/:id', requireAdmin, (req: AuthedRequest, res) => {
       SELECT
         a.id, a.post_id, a.chronicle_id, a.advertiser_user_id, a.placement, a.caption,
         a.media_url, a.media_kind, a.target_url, a.cta_label, a.algorithm, a.frequency_every,
-        a.target_audience, a.priority, a.is_active, a.starts_at, a.ends_at,
-        a.impressions_count, a.clicks_count, a.created_at,
+        a.target_audience, a.priority, a.is_active, COALESCE(a.is_pinned_top, 0) AS is_pinned_top,
+        a.starts_at, a.ends_at, a.impressions_count, a.clicks_count, a.created_at,
         u.username, u.display_name, u.avatar_url, u.has_badge
       FROM ads a
       JOIN users u ON u.id = a.advertiser_user_id

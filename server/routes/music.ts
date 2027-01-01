@@ -93,49 +93,138 @@ async function fetchItunesTracks(query: string, limit = 15): Promise<SafeMusicTr
   }
 }
 
-const FEED_CACHE_TTL_MS = 30 * 60 * 1000;
+const FEED_CACHE_TTL_MS = 10 * 60 * 1000;
 const feedCache = new Map<string, { at: number; tracks: SafeMusicTrack[] }>();
 
 const FEED_SEEDS: Record<'for_you' | 'trending', string[]> = {
   for_you: [
-    'Sean Paul Temperature',
+    'Burna Boy Last Last',
+    'Wizkid Essence',
+    'Sauti Sol Suzanna',
+    'Bien Inauma',
+    'Nyashinski Malaika',
+    'Otile Brown Chaguo La Moyo',
+    'Omah Lay Soso',
+    'Ruger Asiwaju',
+    'The Weeknd Blinding Lights',
     'The Weeknd Hardest To Love',
+    'Sean Paul Temperature',
     'Ne-Yo Miss Independent',
     'Michael Jackson Human Nature',
-    'twenty one pilots Stressed Out',
-    'Burna Boy Last Last',
     'Michael Jackson Man in the Mirror',
-    'Old Man Canyon It Just Comes and Goes',
+    'Chris Brown Sensational',
+    'Rihanna Diamonds',
+    'twenty one pilots Stressed Out',
+    'Diamond Platnumz Yatapita',
+    'Harmonize Single Again',
+    'Zuchu Sukari',
+    'Fireboy DML Peru',
+    'Crayon Ngozi',
+    'Khaligraph Jones Yego',
+    'Nviiri The Storyteller Pombe Sigara',
+    'Bensoul Nairobi',
+    'Drake Passionfruit',
+    'Frank Ocean Pink + White',
+    'SZA Kill Bill',
+    'Daniel Caesar Best Part',
+    'Giveon Heartbreak Anniversary',
   ],
   trending: [
     'Tyla Water',
+    'Tyla Push 2 Start',
     'Rema Calm Down',
+    'Rema Benin Boys',
     'Asake Lonely At The Top',
+    'Asake Active',
+    'Ayra Starr Rush',
+    'Ayra Starr Commas',
     'SZA Snooze',
     'Kendrick Lamar Luther',
+    'Kendrick Lamar Not Like Us',
     'Sabrina Carpenter Espresso',
-    'Ayra Starr Rush',
+    'Sabrina Carpenter Please Please Please',
     'Drake One Dance',
+    'Billie Eilish Birds of a Feather',
+    'Central Cee Sprinter',
+    'Travis Scott FE!N',
+    'Future Like That',
+    'Doja Cat Agora Hills',
+    'Davido Unavailable',
+    'Davido Feel',
+    'Tems Me & U',
+    'Kizz Daniel Twe Twe',
+    'Odumodublvck Declan Rice',
+    'Bien Too Easy',
+    'Diamond Platnumz Komasava',
+    'Ariana Grande We Cant Be Friends',
+    'Rosé APT',
   ],
 };
 
-// GET /api/music/feed?tab=for_you|trending
-// Returns real cached iTunes tracks with artwork & 30s playable previews for instant picker browsing
+function shuffleArray<T>(input: T[]): T[] {
+  const arr = [...input];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+async function fetchItunesTracksWithOffset(
+  query: string,
+  limit = 6,
+  offset = 0
+): Promise<SafeMusicTrack[]> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const bust = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    const upstream = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=${limit}&offset=${offset}&_=${bust}`,
+      { signal: controller.signal, headers: { Accept: 'application/json' } }
+    );
+    if (!upstream.ok) return [];
+    const payload = (await upstream.json()) as { results?: ItunesTrack[] };
+    const results = Array.isArray(payload.results) ? payload.results : [];
+    return results.map(mapItunesTrack).filter((t): t is SafeMusicTrack => Boolean(t));
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// GET /api/music/feed?tab=for_you|trending&refresh=1&seed=<ts>
+// Always returns a fresh, randomized mix across Afrobeats, hip-hop, pop, and regional favorites
 router.get('/feed', requireAuth, async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const tab = req.query.tab === 'trending' ? 'trending' : 'for_you';
-  const cached = feedCache.get(tab);
-  if (cached && Date.now() - cached.at < FEED_CACHE_TTL_MS && cached.tracks.length > 0) {
-    res.json({ tracks: cached.tracks });
-    return;
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true' || Boolean(req.query.seed);
+
+  if (!forceRefresh) {
+    const cached = feedCache.get(tab);
+    if (cached && Date.now() - cached.at < FEED_CACHE_TTL_MS && cached.tracks.length > 0) {
+      res.json({ tracks: shuffleArray(cached.tracks) });
+      return;
+    }
   }
 
-  const seeds = FEED_SEEDS[tab];
-  const batches = await Promise.all(seeds.map((seed) => fetchItunesTracks(seed, 3)));
+  const allSeeds = FEED_SEEDS[tab];
+  // Pick 9 random seeds each refresh so every open feels completely fresh
+  const pickedSeeds = shuffleArray(allSeeds).slice(0, 9);
+  const batches = await Promise.all(
+    pickedSeeds.map((seed) => {
+      const randomOffset = Math.random() < 0.35 ? Math.floor(Math.random() * 4) : 0;
+      return fetchItunesTracksWithOffset(seed, 5, randomOffset);
+    })
+  );
+
   const seen = new Set<string>();
   const tracks: SafeMusicTrack[] = [];
 
   for (const batch of batches) {
-    for (const track of batch) {
+    const shuffledBatch = shuffleArray(batch);
+    for (const track of shuffledBatch) {
       const dedupeKey = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
@@ -143,24 +232,25 @@ router.get('/feed', requireAuth, async (req, res) => {
       break;
     }
   }
-  // Fill remaining slots up to 14 with extra results from the batches
-  if (tracks.length < 12) {
+
+  if (tracks.length < 14) {
     for (const batch of batches) {
-      for (const track of batch) {
+      for (const track of shuffleArray(batch)) {
         const dedupeKey = `${track.title.toLowerCase()}::${track.artist.toLowerCase()}`;
         if (seen.has(dedupeKey)) continue;
         seen.add(dedupeKey);
         tracks.push(track);
-        if (tracks.length >= 14) break;
+        if (tracks.length >= 16) break;
       }
-      if (tracks.length >= 14) break;
+      if (tracks.length >= 16) break;
     }
   }
 
-  if (tracks.length > 0) {
-    feedCache.set(tab, { at: Date.now(), tracks });
+  const finalTracks = shuffleArray(tracks);
+  if (finalTracks.length > 0) {
+    feedCache.set(tab, { at: Date.now(), tracks: finalTracks });
   }
-  res.json({ tracks });
+  res.json({ tracks: finalTracks });
 });
 
 // GET /api/music/search?q=<query>

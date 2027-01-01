@@ -6,6 +6,8 @@ import {
   Clapperboard,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Heart,
   Info,
   Layers,
@@ -41,6 +43,7 @@ import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import { useGlobalSound } from '../lib/mediaSound';
+import { subscribeRealtime } from '../lib/realtime';
 import type { AdItem, CommentItem, PostItem } from '../types';
 
 interface InsightsPageProps {
@@ -100,6 +103,63 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [heartPopId, setHeartPopId] = useState<number | null>(null);
   const [copiedCaption, setCopiedCaption] = useState(false);
   const lastTapRef = useRef<{ id: number; time: number }>({ id: 0, time: 0 });
+  const viewedInsightIdsRef = useRef<Set<number>>(new Set());
+
+  // Record view whenever activeInsightId comes into view and keep counts live via SSE
+  useEffect(() => {
+    if (!user || !activeInsightId || viewedInsightIdsRef.current.has(activeInsightId)) return;
+    viewedInsightIdsRef.current.add(activeInsightId);
+    void apiRequest<{ ok: boolean; viewsCount: number; isViewsPublic: boolean }>(
+      `/api/posts/${activeInsightId}/view`,
+      { method: 'POST' }
+    )
+      .then((res) => {
+        setInsights((prev) =>
+          prev.map((item) =>
+            item.id === activeInsightId && (res.isViewsPublic || item.author.id === user.id)
+              ? { ...item, viewsCount: res.viewsCount }
+              : item
+          )
+        );
+      })
+      .catch(() => {});
+  }, [activeInsightId, user]);
+
+  useEffect(() => {
+    return subscribeRealtime<{ postId: number; viewsCount: number }>('post:viewed', (payload) => {
+      if (!payload?.postId || typeof payload.viewsCount !== 'number') return;
+      setInsights((prev) =>
+        prev.map((item) =>
+          item.id === payload.postId ? { ...item, viewsCount: payload.viewsCount } : item
+        )
+      );
+      setAboutInsight((prev) =>
+        prev && prev.id === payload.postId ? { ...prev, viewsCount: payload.viewsCount } : prev
+      );
+    });
+  }, []);
+
+  const toggleInsightViewsVisibility = async (item: PostItem) => {
+    try {
+      const nextPublic = !item.isViewsPublic;
+      const res = await apiRequest<{ isViewsPublic: boolean; viewsCount: number }>(
+        `/api/posts/${item.id}/views-visibility`,
+        { method: 'PATCH', body: { isViewsPublic: nextPublic } }
+      );
+      setInsights((prev) =>
+        prev.map((p) =>
+          p.id === item.id ? { ...p, isViewsPublic: res.isViewsPublic, viewsCount: res.viewsCount } : p
+        )
+      );
+      setAboutInsight((prev) =>
+        prev && prev.id === item.id
+          ? { ...prev, isViewsPublic: res.isViewsPublic, viewsCount: res.viewsCount }
+          : prev
+      );
+    } catch {
+      // ignore
+    }
+  };
 
   const friendAvatars = useMemo(() => {
     const seen = new Set<number>();
@@ -918,6 +978,18 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                     )}
                   </div>
 
+                  {item.repostedFrom && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/profile/${encodeURIComponent(item.repostedFrom!.username)}`)}
+                      className="mb-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur-sm border border-emerald-400/35 text-[11px] font-semibold text-emerald-300 hover:bg-black/65"
+                    >
+                      <Repeat2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Reposted from @{item.repostedFrom.username}</span>
+                      {item.repostedFrom.hasBadge && <VerifiedBadge size="xs" />}
+                    </button>
+                  )}
+
                   {item.caption && (
                     <p className="text-sm leading-snug text-white/95 line-clamp-2">{item.caption}</p>
                   )}
@@ -979,6 +1051,26 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                       <span className="text-[11px] font-mono-num">{formatCount(item.sharesCount)}</span>
                     )}
                   </button>
+
+                  {(user?.id === item.author.id || item.isViewsPublic) && (
+                    <div
+                      className="flex flex-col items-center gap-0.5 min-w-[44px] min-h-[36px] justify-center"
+                      title={
+                        user?.id === item.author.id
+                          ? item.isViewsPublic
+                            ? 'Public view count'
+                            : 'Private view count (only you)'
+                          : 'Total views'
+                      }
+                    >
+                      {item.isViewsPublic || user?.id !== item.author.id ? (
+                        <Eye className="w-6 h-6 drop-shadow" />
+                      ) : (
+                        <EyeOff className="w-6 h-6 drop-shadow" />
+                      )}
+                      <span className="text-[11px] font-mono-num">{formatCount(item.viewsCount || 0)}</span>
+                    </div>
+                  )}
 
                   <button
                     type="button"
@@ -1292,6 +1384,22 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                         <MessageSquareOff className="w-5 h-5 shrink-0" />
                         <span className="text-[15px] font-medium">
                           {aboutInsight.commentsDisabled ? 'Turn on commenting' : 'Turn off commenting'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void toggleInsightViewsVisibility(aboutInsight)}
+                        className="w-full py-2.5 px-2 rounded-xl flex items-center gap-3.5 text-left hover:bg-white/8 transition-colors"
+                      >
+                        {aboutInsight.isViewsPublic ? (
+                          <EyeOff className="w-5 h-5 shrink-0" />
+                        ) : (
+                          <Eye className="w-5 h-5 shrink-0" />
+                        )}
+                        <span className="text-[15px] font-medium">
+                          {aboutInsight.isViewsPublic
+                            ? 'Hide view count from others'
+                            : 'Show view count to everyone'}
                         </span>
                       </button>
                     </>

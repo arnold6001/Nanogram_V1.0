@@ -370,6 +370,16 @@ function NanogramRouter() {
       }, 400);
     });
 
+    const unsubscribeNotifRemoved = subscribeRealtime<{
+      ids?: number[];
+      unreadCount?: number;
+    }>('notification:removed', (evt) => {
+      if (cancelled || !evt || typeof evt.unreadCount !== 'number') return;
+      setUnreadNotificationsCount(evt.unreadCount);
+      prevUnreadRef.current = evt.unreadCount;
+      updateAppBadge(evt.unreadCount);
+    });
+
     const onFocus = () => void fetchCounts();
     const onVisibility = () => {
       if (!document.hidden) void fetchCounts();
@@ -381,6 +391,7 @@ function NanogramRouter() {
       cancelled = true;
       window.clearInterval(timer);
       unsubscribeNotif();
+      unsubscribeNotifRemoved();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };

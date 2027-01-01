@@ -11,6 +11,7 @@ import {
   Heart,
   MessageCircle,
   Moon,
+  Repeat2,
   Search,
   Settings2,
   SlidersHorizontal,
@@ -223,6 +224,18 @@ export function NotificationsPage({
     const unsubRealtime = subscribeRealtime('notification:new', () => {
       void loadAll();
     });
+    const unsubRemoved = subscribeRealtime<{ ids?: number[]; unreadCount?: number }>(
+      'notification:removed',
+      (payload) => {
+        if (payload?.ids && payload.ids.length > 0) {
+          const removedSet = new Set(payload.ids);
+          setItems((prev) => prev.filter((n) => !removedSet.has(n.id)));
+        }
+        if (typeof payload?.unreadCount === 'number') {
+          onUnreadChange(payload.unreadCount);
+        }
+      }
+    );
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void loadAll();
@@ -231,9 +244,10 @@ export function NotificationsPage({
     return () => {
       window.clearInterval(interval);
       unsubRealtime();
+      unsubRemoved();
       window.removeEventListener('ng:push-status-changed', syncPush);
     };
-  }, [loadAll]);
+  }, [loadAll, onUnreadChange]);
 
   const mutedSet = useMemo(() => new Set(mutedActorIds), [mutedActorIds]);
   const unreadCount = useMemo(() => items.filter((i) => !i.readAt).length, [items]);
@@ -469,7 +483,11 @@ export function NotificationsPage({
     const isFollowing = actor ? Boolean(followingMap[actor.id]) : false;
     const isNantagEvent = item.type === 'nantag';
     const isLikeEvent = item.type === 'like';
-    const isMessageEvent = item.type === 'message' || item.type === 'share';
+    const isRepostEvent =
+      item.type === 'share' &&
+      ((item.body || '').toLowerCase().startsWith('reposted your') ||
+        (item.title || '').toLowerCase().includes('reposted your'));
+    const isMessageEvent = item.type === 'message' || (item.type === 'share' && !isRepostEvent);
 
     return (
       <div
@@ -509,6 +527,14 @@ export function NotificationsPage({
               className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#ff2d55] border-2 border-[var(--ng-bg)] flex items-center justify-center text-white"
             >
               <Heart className="w-2.5 h-2.5 fill-current" />
+            </span>
+          )}
+          {isRepostEvent && (
+            <span
+              aria-hidden="true"
+              className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-emerald-500 border-2 border-[var(--ng-bg)] flex items-center justify-center text-white"
+            >
+              <Repeat2 className="w-2.5 h-2.5" strokeWidth={2.6} />
             </span>
           )}
           {isMessageEvent && (

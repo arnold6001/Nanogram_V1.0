@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { ArrowUpRight, Megaphone } from 'lucide-react';
+import { ArrowUpRight, Megaphone, Pin } from 'lucide-react';
 import { apiRequest } from '../lib/api';
-import type { AdItem } from '../types';
+import type { AdItem, PublicAdSettings } from '../types';
 import { Avatar } from './Avatar';
 import { MediaFrame } from './MediaFrame';
 import { RichText } from './RichText';
@@ -123,10 +123,14 @@ export function SponsoredAdCard({ ad, variant = 'post', onNavigate }: SponsoredA
         </button>
 
         <span
-          className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide shrink-0"
-          style={{ backgroundColor: 'rgba(245,158,11,0.14)', color: '#f59e0b' }}
+          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide shrink-0"
+          style={{
+            backgroundColor: ad.isPinnedTop ? 'rgba(0,212,255,0.14)' : 'rgba(245,158,11,0.14)',
+            color: ad.isPinnedTop ? '#00D4FF' : '#f59e0b',
+          }}
         >
-          Ad
+          {ad.isPinnedTop && <Pin className="w-2.5 h-2.5" />}
+          {ad.isPinnedTop ? 'Pinned Sponsored' : 'Ad'}
         </span>
       </div>
 
@@ -182,3 +186,84 @@ export function SponsoredAdCard({ ad, variant = 'post', onNavigate }: SponsoredA
     </article>
   );
 }
+
+interface AdBannerCardProps {
+  settings: PublicAdSettings;
+}
+
+export function AdBannerCard({ settings }: AdBannerCardProps) {
+  const insRef = useRef<HTMLModElement | null>(null);
+  const hasAdsense = Boolean(settings.adsensePublisherId && settings.adsenseSlotId);
+  const hasCustomBanner = Boolean(settings.customBannerUrl);
+
+  useEffect(() => {
+    if (!hasAdsense) return;
+    const pubId = settings.adsensePublisherId;
+    const scriptId = 'ng-adsense-script';
+    if (!document.getElementById(scriptId)) {
+      const s = document.createElement('script');
+      s.id = scriptId;
+      s.async = true;
+      s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(pubId)}`;
+      s.crossOrigin = 'anonymous';
+      document.head.appendChild(s);
+    }
+    try {
+      const w = window as unknown as { adsbygoogle?: unknown[] };
+      (w.adsbygoogle = w.adsbygoogle || []).push({});
+    } catch {
+      // AdSense script blocked or not yet loaded
+    }
+  }, [hasAdsense, settings.adsensePublisherId, settings.adsenseSlotId]);
+
+  if (!hasAdsense && !hasCustomBanner) return null;
+
+  return (
+    <article
+      className="ng-surface border rounded-2xl overflow-hidden"
+      style={{ borderColor: 'var(--ng-border)' }}
+    >
+      <div className="px-4 py-2 flex items-center justify-between border-b ng-border">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold ng-muted">
+          <Megaphone className="w-3 h-3 text-amber-400" />
+          <span>{settings.customBannerTitle || 'Sponsored'}</span>
+        </span>
+        <span
+          className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide"
+          style={{ backgroundColor: 'rgba(245,158,11,0.14)', color: '#f59e0b' }}
+        >
+          Ad
+        </span>
+      </div>
+
+      {hasAdsense ? (
+        <div className="p-3 min-h-[110px] flex items-center justify-center bg-black/10">
+          <ins
+            ref={insRef}
+            className="adsbygoogle"
+            style={{ display: 'block', width: '100%' }}
+            data-ad-client={settings.adsensePublisherId}
+            data-ad-slot={settings.adsenseSlotId}
+            data-ad-format="auto"
+            data-full-width-responsive="true"
+          />
+        </div>
+      ) : (
+        <a
+          href={settings.customBannerTargetUrl || '#'}
+          target={settings.customBannerTargetUrl ? '_blank' : undefined}
+          rel={settings.customBannerTargetUrl ? 'noopener noreferrer' : undefined}
+          className="block bg-black hover:opacity-95 transition-opacity"
+        >
+          <img
+            src={settings.customBannerUrl}
+            alt={settings.customBannerTitle || 'Sponsored banner'}
+            className="w-full max-h-[320px] object-cover"
+            loading="lazy"
+          />
+        </a>
+      )}
+    </article>
+  );
+}
+

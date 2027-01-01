@@ -1,12 +1,15 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import {
   BarChart3,
   Clock,
   ExternalLink,
+  ImagePlus,
   Megaphone,
   Pause,
+  Pin,
   Play,
   RefreshCw,
+  Save,
   Search,
   Sparkles,
   Trash2,
@@ -14,7 +17,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatExactTimestamp } from '../lib/format';
-import type { AdItem } from '../types';
+import type { AdItem, AdSettings } from '../types';
 import { Avatar } from './Avatar';
 import { VerifiedBadge } from './VerifiedBadge';
 
@@ -38,7 +41,7 @@ interface UserContentItem {
   createdAt: number;
 }
 
-const CTA_PRESETS = ['Order Now', 'Visit Site', 'Shop Now', 'Learn More', 'Message Us'];
+const CTA_PRESETS = ['Visit Site', 'Message on WhatsApp', 'Learn More', 'Order Now', 'Shop Now', 'Message Us'];
 
 const ALGORITHM_OPTIONS = [
   {
@@ -91,8 +94,47 @@ export function AdminAdsTab() {
   const [targetAudience, setTargetAudience] = useState<'all' | 'high_engagement' | 'new_users' | 'creators'>('all');
   const [priority, setPriority] = useState(7);
   const [durationDays, setDurationDays] = useState(14);
+  const [pinTop, setPinTop] = useState(false);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+
+  // Global AdSense & Feed Ads Settings
+  const [adSettings, setAdSettings] = useState<AdSettings>({
+    feedAdsEnabled: true,
+    feedFrequency: 6,
+    hideForVerified: true,
+    adsensePublisherId: '',
+    adsenseSlotId: '',
+    customBannerUrl: '',
+    customBannerTargetUrl: '',
+    customBannerTitle: '',
+  });
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const bannerFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Standalone Sponsored Pinned Post creator
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customCaption, setCustomCaption] = useState('');
+  const [customMediaUrl, setCustomMediaUrl] = useState('');
+  const [customMediaKind, setCustomMediaKind] = useState<'image' | 'video'>('image');
+  const [customTargetUrl, setCustomTargetUrl] = useState('');
+  const [customCta, setCustomCta] = useState('Visit Site');
+  const [customDurationDays, setCustomDurationDays] = useState(14);
+  const [customPinTop, setCustomPinTop] = useState(true);
+  const [uploadingCustomMedia, setUploadingCustomMedia] = useState(false);
+  const customFileRef = useRef<HTMLInputElement | null>(null);
+
+  const loadSettings = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ settings: AdSettings }>('/api/ads/admin/settings', {
+        useAdminToken: true,
+      });
+      if (res.settings) setAdSettings(res.settings);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const loadAds = useCallback(async () => {
     setLoadingAds(true);
@@ -125,8 +167,9 @@ export function AdminAdsTab() {
 
   useEffect(() => {
     void loadAds();
+    void loadSettings();
     void searchUsers('');
-  }, [loadAds, searchUsers]);
+  }, [loadAds, loadSettings, searchUsers]);
 
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -162,7 +205,110 @@ export function AdminAdsTab() {
     setTargetAudience('all');
     setPriority(7);
     setDurationDays(14);
+    setPinTop(false);
     setNotice(null);
+  };
+
+  const uploadAdminMedia = async (file: File): Promise<{ url: string; kind: 'image' | 'video' }> => {
+    const fd = new FormData();
+    fd.append('media', file);
+    const res = await apiRequest<{ url: string; kind: 'image' | 'video' }>('/api/messages/upload', {
+      method: 'POST',
+      body: fd,
+    });
+    return res;
+  };
+
+  const handleSaveSettings = async (e: FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ settings: AdSettings }>('/api/ads/admin/settings', {
+        method: 'PUT',
+        useAdminToken: true,
+        body: adSettings,
+      });
+      setAdSettings(res.settings);
+      setNotice({ type: 'ok', text: 'AdSense & feed monetization settings saved.' });
+    } catch (err) {
+      setNotice({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Could not save ad settings.',
+      });
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleBannerUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingBanner(true);
+    setNotice(null);
+    try {
+      const up = await uploadAdminMedia(file);
+      setAdSettings((prev) => ({ ...prev, customBannerUrl: up.url }));
+      setNotice({ type: 'ok', text: 'Banner image uploaded. Click Save Settings to apply.' });
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Upload failed.' });
+    } finally {
+      setUploadingBanner(false);
+    }
+  };
+
+  const handleCustomMediaUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingCustomMedia(true);
+    setNotice(null);
+    try {
+      const up = await uploadAdminMedia(file);
+      setCustomMediaUrl(up.url);
+      setCustomMediaKind(up.kind === 'video' ? 'video' : 'image');
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Upload failed.' });
+    } finally {
+      setUploadingCustomMedia(false);
+    }
+  };
+
+  const handleCreateCustomAd = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customCaption.trim() || !customMediaUrl.trim()) {
+      setNotice({ type: 'error', text: 'Add a headline/caption and upload an image or enter a media URL.' });
+      return;
+    }
+    setSaving(true);
+    setNotice(null);
+    try {
+      await apiRequest('/api/ads/admin/custom', {
+        method: 'POST',
+        useAdminToken: true,
+        body: {
+          caption: customCaption.trim(),
+          mediaUrl: customMediaUrl.trim(),
+          mediaKind: customMediaKind,
+          targetUrl: customTargetUrl.trim(),
+          ctaLabel: customCta.trim() || 'Visit Site',
+          placement: 'post',
+          durationDays: customDurationDays,
+          isPinnedTop: customPinTop,
+        },
+      });
+      setCustomOpen(false);
+      setCustomCaption('');
+      setCustomMediaUrl('');
+      setCustomTargetUrl('');
+      setNotice({ type: 'ok', text: `Sponsored ${customPinTop ? 'pinned ' : ''}post launched!` });
+      await loadAds();
+    } catch (err) {
+      setNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not create sponsored post.' });
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleCreateAd = async (e: FormEvent) => {
@@ -186,12 +332,13 @@ export function AdminAdsTab() {
           targetAudience,
           priority,
           durationDays,
+          isPinnedTop: pinTop,
         },
       });
       setPromoteTarget(null);
       setNotice({
         type: 'ok',
-        text: `Launched @${selectedUser.username}'s ad into ${placement}s using the ${algorithm} algorithm.`,
+        text: `Launched @${selectedUser.username}'s ad into ${placement}s${pinTop ? ' (pinned to top)' : ''}.`,
       });
       await loadAds();
     } catch (err) {
@@ -210,6 +357,19 @@ export function AdminAdsTab() {
         method: 'PATCH',
         useAdminToken: true,
         body: { isActive: !ad.isActive },
+      });
+      await loadAds();
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleTogglePinTop = async (ad: AdItem) => {
+    try {
+      await apiRequest(`/api/ads/admin/${ad.id}`, {
+        method: 'PATCH',
+        useAdminToken: true,
+        body: { isPinnedTop: !ad.isPinnedTop },
       });
       await loadAds();
     } catch {
@@ -290,6 +450,163 @@ export function AdminAdsTab() {
           {notice.text}
         </div>
       )}
+
+      {/* Global AdSense & Feed Ads Settings */}
+      <form onSubmit={(e) => void handleSaveSettings(e)} className="ng-surface border ng-border rounded-2xl p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-base font-bold">Feed Ads &amp; Google AdSense Settings</h2>
+            <p className="text-xs ng-muted">
+              Control global feed ad delivery, frequency, Verified Badge ad-free perks, and AdSense or custom banners.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCustomOpen(true)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl ng-btn-primary text-xs font-bold"
+          >
+            <Pin className="w-3.5 h-3.5" />
+            <span>New Sponsored Pinned Post</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="flex items-center justify-between gap-2 p-3 rounded-xl border ng-border ng-surface-alt">
+            <div>
+              <div className="text-xs font-semibold">Feed Ads</div>
+              <div className="text-[11px] ng-muted">{adSettings.feedAdsEnabled ? 'ON' : 'OFF'}</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={adSettings.feedAdsEnabled}
+              onClick={() => setAdSettings((p) => ({ ...p, feedAdsEnabled: !p.feedAdsEnabled }))}
+              className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
+                adSettings.feedAdsEnabled ? 'bg-[#00D4FF]' : 'bg-white/15'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow transform transition-transform ${
+                  adSettings.feedAdsEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 p-3 rounded-xl border ng-border ng-surface-alt">
+            <div>
+              <div className="text-xs font-semibold">Ad-free for Verified</div>
+              <div className="text-[11px] ng-muted">Auto-hide for badge holders</div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={adSettings.hideForVerified}
+              onClick={() => setAdSettings((p) => ({ ...p, hideForVerified: !p.hideForVerified }))}
+              className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
+                adSettings.hideForVerified ? 'bg-[#00D4FF]' : 'bg-white/15'
+              }`}
+            >
+              <span
+                className={`block w-5 h-5 rounded-full bg-white shadow transform transition-transform ${
+                  adSettings.hideForVerified ? 'translate-x-5' : 'translate-x-0.5'
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="p-3 rounded-xl border ng-border ng-surface-alt flex items-center justify-between gap-2">
+            <label className="text-xs font-semibold">Every N posts</label>
+            <input
+              type="number"
+              min={2}
+              max={20}
+              value={adSettings.feedFrequency}
+              onChange={(e) => setAdSettings((p) => ({ ...p, feedFrequency: Number(e.target.value) || 6 }))}
+              className="w-16 h-8 px-2 rounded-lg border ng-border bg-black/20 text-xs font-mono-num text-center outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold ng-muted block">Google AdSense Publisher ID</label>
+            <input
+              type="text"
+              value={adSettings.adsensePublisherId}
+              onChange={(e) => setAdSettings((p) => ({ ...p, adsensePublisherId: e.target.value }))}
+              placeholder="ca-pub-XXXXXXXXXXXXXXXX"
+              className="w-full h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-semibold ng-muted block">AdSense Slot ID</label>
+            <input
+              type="text"
+              value={adSettings.adsenseSlotId}
+              onChange={(e) => setAdSettings((p) => ({ ...p, adsenseSlotId: e.target.value }))}
+              placeholder="1234567890"
+              className="w-full h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <label className="text-xs font-semibold ng-muted block">Or Custom Banner Image</label>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={adSettings.customBannerUrl}
+                onChange={(e) => setAdSettings((p) => ({ ...p, customBannerUrl: e.target.value }))}
+                placeholder="https://... or upload"
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+              />
+              <input ref={bannerFileRef} type="file" accept="image/*" onChange={(e) => void handleBannerUpload(e)} className="hidden" />
+              <button
+                type="button"
+                disabled={uploadingBanner}
+                onClick={() => bannerFileRef.current?.click()}
+                className="h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs font-semibold inline-flex items-center gap-1 shrink-0"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                {uploadingBanner ? '…' : 'Upload'}
+              </button>
+            </div>
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-semibold ng-muted block">Banner Destination URL</label>
+            <input
+              type="text"
+              value={adSettings.customBannerTargetUrl}
+              onChange={(e) => setAdSettings((p) => ({ ...p, customBannerTargetUrl: e.target.value }))}
+              placeholder="https://your-sponsor.com"
+              className="w-full h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-semibold ng-muted block">Banner Label</label>
+            <input
+              type="text"
+              value={adSettings.customBannerTitle}
+              onChange={(e) => setAdSettings((p) => ({ ...p, customBannerTitle: e.target.value }))}
+              placeholder="Sponsored"
+              className="w-full h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+            />
+          </div>
+        </div>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            disabled={savingSettings}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl ng-btn-primary text-xs font-bold disabled:opacity-50"
+          >
+            <Save className="w-3.5 h-3.5" />
+            <span>{savingSettings ? 'Saving…' : 'Save Settings'}</span>
+          </button>
+        </div>
+      </form>
 
       {/* Step 1: Search User & Browse Their Content */}
       <div className="ng-surface border ng-border rounded-2xl p-5 space-y-4">
@@ -461,6 +778,12 @@ export function AdminAdsTab() {
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-sky-500/15 text-sky-400">
                       {ad.algorithm}
                     </span>
+                    {ad.isPinnedTop && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-cyan-500/15 text-cyan-400">
+                        <Pin className="w-2.5 h-2.5" />
+                        Pinned Top
+                      </span>
+                    )}
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                         ad.isActive ? 'bg-emerald-500/15 text-emerald-400' : 'bg-white/10 ng-muted'
@@ -504,6 +827,16 @@ export function AdminAdsTab() {
                 </div>
 
                 <div className="flex sm:flex-col gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => void handleTogglePinTop(ad)}
+                    className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border text-xs font-semibold hover:opacity-85 ${
+                      ad.isPinnedTop ? 'border-cyan-500/50 text-cyan-400' : 'ng-border'
+                    }`}
+                  >
+                    <Pin className="w-3.5 h-3.5" />
+                    {ad.isPinnedTop ? 'Unpin' : 'Pin Top'}
+                  </button>
                   <button
                     type="button"
                     onClick={() => void handleToggleAd(ad)}
@@ -684,6 +1017,28 @@ export function AdminAdsTab() {
               </div>
             </div>
 
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl border ng-border ng-surface-alt">
+              <div>
+                <div className="text-xs font-semibold">Pin to top of feed</div>
+                <div className="text-[11px] ng-muted">Display as a featured Sponsored Pinned Post above regular posts</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={pinTop}
+                onClick={() => setPinTop((v) => !v)}
+                className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
+                  pinTop ? 'bg-[#00D4FF]' : 'bg-white/15'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow transform transition-transform ${
+                    pinTop ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
             <div className="flex items-center gap-2.5 pt-2">
               <button
                 type="button"
@@ -698,6 +1053,171 @@ export function AdminAdsTab() {
                 className="flex-1 py-2.5 rounded-xl ng-btn-primary text-sm font-bold disabled:opacity-50"
               >
                 {saving ? 'Launching…' : 'Launch Ad'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Standalone Sponsored Pinned Post Modal */}
+      {customOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setCustomOpen(false)}
+        >
+          <form
+            onSubmit={(e) => void handleCreateCustomAd(e)}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg ng-surface border ng-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-bold">New Sponsored Pinned Post</h3>
+                <p className="text-xs ng-muted">Create a dedicated sponsor post directly with image, CTA &amp; expiry</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCustomOpen(false)}
+                aria-label="Close sponsored post creator"
+                className="p-1.5 rounded-full ng-muted hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-semibold ng-muted block">Headline / Caption</label>
+              <textarea
+                rows={3}
+                value={customCaption}
+                onChange={(e) => setCustomCaption(e.target.value)}
+                placeholder="Write a crisp sponsored message or promotion…"
+                className="w-full p-3 rounded-xl border ng-border ng-surface-alt text-sm outline-none resize-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold ng-muted block">Media (Image or Video)</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={customMediaUrl}
+                  onChange={(e) => setCustomMediaUrl(e.target.value)}
+                  placeholder="https://... or upload below"
+                  className="flex-1 h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+                />
+                <input
+                  ref={customFileRef}
+                  type="file"
+                  accept="image/*,video/*"
+                  onChange={(e) => void handleCustomMediaUpload(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingCustomMedia}
+                  onClick={() => customFileRef.current?.click()}
+                  className="h-10 px-3.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {uploadingCustomMedia ? 'Uploading…' : 'Upload'}
+                </button>
+              </div>
+              {customMediaUrl && (
+                <div className="rounded-xl overflow-hidden border ng-border bg-black max-h-44">
+                  {customMediaKind === 'video' ? (
+                    <video src={customMediaUrl} muted playsInline controls className="w-full max-h-44 object-contain" />
+                  ) : (
+                    <img src={customMediaUrl} alt="Sponsor preview" className="w-full max-h-44 object-cover" />
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold ng-muted block">CTA Button Label</label>
+              <div className="flex flex-wrap gap-1.5">
+                {CTA_PRESETS.map((cta) => (
+                  <button
+                    key={cta}
+                    type="button"
+                    onClick={() => setCustomCta(cta)}
+                    className="px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors"
+                    style={{
+                      backgroundColor: customCta === cta ? 'var(--ng-brand-blue)' : 'var(--ng-surface-alt)',
+                      borderColor: customCta === cta ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                      color: customCta === cta ? '#ffffff' : 'var(--ng-text)',
+                    }}
+                  >
+                    {cta}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-xs font-semibold ng-muted block">Destination URL</label>
+                <input
+                  type="text"
+                  value={customTargetUrl}
+                  onChange={(e) => setCustomTargetUrl(e.target.value)}
+                  placeholder="https://wa.me/... or https://..."
+                  className="w-full h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs font-semibold ng-muted block">Duration</label>
+                <select
+                  value={customDurationDays}
+                  onChange={(e) => setCustomDurationDays(Number(e.target.value))}
+                  className="w-full h-10 px-2.5 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+                >
+                  <option value={3}>3 days</option>
+                  <option value={7}>7 days</option>
+                  <option value={14}>14 days</option>
+                  <option value={30}>30 days</option>
+                  <option value={0}>No expiry</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 p-3 rounded-xl border ng-border ng-surface-alt">
+              <div>
+                <div className="text-xs font-semibold">Pin to top of feed</div>
+                <div className="text-[11px] ng-muted">Keep anchored above regular feed posts</div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={customPinTop}
+                onClick={() => setCustomPinTop((v) => !v)}
+                className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
+                  customPinTop ? 'bg-[#00D4FF]' : 'bg-white/15'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-white shadow transform transition-transform ${
+                    customPinTop ? 'translate-x-5' : 'translate-x-0.5'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setCustomOpen(false)}
+                className="flex-1 py-2.5 rounded-xl border ng-border text-sm font-semibold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving}
+                className="flex-1 py-2.5 rounded-xl ng-btn-primary text-sm font-bold disabled:opacity-50"
+              >
+                {saving ? 'Publishing…' : 'Publish Sponsored Post'}
               </button>
             </div>
           </form>

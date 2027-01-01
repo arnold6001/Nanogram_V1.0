@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   Flag,
   Heart,
   HeartOff,
@@ -45,6 +46,7 @@ import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import { useGlobalSound } from '../lib/mediaSound';
+import { subscribeRealtime } from '../lib/realtime';
 import type { CommentItem, PostItem } from '../types';
 import { Avatar } from './Avatar';
 import { CommentThreadList } from './CommentThread';
@@ -140,6 +142,14 @@ export function PostCard({
   const [isVideoPlaying, setIsVideoPlaying] = useState(false);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
   const [globalSoundOn, setGlobalSound] = useGlobalSound();
+  const [liveViewsCount, setLiveViewsCount] = useState<number>(post.viewsCount ?? 0);
+  const [viewersOpen, setViewersOpen] = useState(false);
+  const [viewersLoading, setViewersLoading] = useState(false);
+  const [viewersList, setViewersList] = useState<
+    Array<{ id: number; username: string; displayName: string; avatarUrl: string; hasBadge: boolean; viewedAt: number }>
+  >([]);
+  const articleRef = useRef<HTMLElement | null>(null);
+  const viewRecordedRef = useRef<boolean>(false);
 
   const isSelf = user?.id === post.author.id;
   const canDelete = isSelf || user?.role === 'admin';
@@ -170,6 +180,86 @@ export function PostCard({
     observer.observe(el);
     return () => observer.disconnect();
   }, [isVideoSlide, hasPhotoAudio, activeSlide?.url]);
+
+  useEffect(() => {
+    setLiveViewsCount(post.viewsCount ?? 0);
+  }, [post.viewsCount, post.id]);
+
+  // Real-time distinct view counter via IntersectionObserver + SSE
+  useEffect(() => {
+    if (!user) return;
+    const node = articleRef.current;
+    if (!node || viewRecordedRef.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (entry && entry.isIntersecting && !viewRecordedRef.current) {
+          viewRecordedRef.current = true;
+          observer.disconnect();
+          void apiRequest<{ ok: boolean; viewsCount: number; isViewsPublic: boolean }>(
+            `/api/posts/${post.id}/view`,
+            { method: 'POST' }
+          )
+            .then((res) => {
+              if (res.viewsCount > 0 || isSelf || res.isViewsPublic) {
+                setLiveViewsCount(res.viewsCount);
+              }
+            })
+            .catch(() => {});
+        }
+      },
+      { threshold: 0.35 }
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [post.id, user, isSelf]);
+
+  useEffect(() => {
+    return subscribeRealtime<{ postId: number; viewsCount: number }>('post:viewed', (payload) => {
+      if (payload?.postId === post.id && typeof payload.viewsCount === 'number') {
+        setLiveViewsCount(payload.viewsCount);
+      }
+    });
+  }, [post.id]);
+
+  const openViewersModal = async () => {
+    if (!isSelf) return;
+    setViewersOpen(true);
+    setViewersLoading(true);
+    try {
+      const res = await apiRequest<{
+        viewsCount: number;
+        isViewsPublic: boolean;
+        viewers: Array<{ id: number; username: string; displayName: string; avatarUrl: string; hasBadge: boolean; viewedAt: number }>;
+      }>(`/api/posts/${post.id}/viewers`);
+      setLiveViewsCount(res.viewsCount);
+      setViewersList(res.viewers);
+    } catch {
+      setViewersList([]);
+    } finally {
+      setViewersLoading(false);
+    }
+  };
+
+  const toggleViewsVisibility = async () => {
+    if (!isSelf || savingAction) return;
+    setSavingAction(true);
+    setActionError('');
+    try {
+      const nextPublic = !post.isViewsPublic;
+      const res = await apiRequest<{ isViewsPublic: boolean; viewsCount: number }>(
+        `/api/posts/${post.id}/views-visibility`,
+        { method: 'PATCH', body: { isViewsPublic: nextPublic } }
+      );
+      setLiveViewsCount(res.viewsCount);
+      onUpdate({ ...post, isViewsPublic: res.isViewsPublic, viewsCount: res.viewsCount });
+      setMenuOpen(false);
+    } catch (err) {
+      setActionError((err as Error).message || 'Could not update view visibility.');
+    } finally {
+      setSavingAction(false);
+    }
+  };
 
   useEffect(() => {
     const vid = postVideoRef.current;
@@ -683,7 +773,39 @@ export function PostCard({
   };
 
   return (
-    <article className="ng-surface border rounded-2xl overflow-hidden">
+    <article ref={articleRef} className="ng-surface border rounded-2xl overflow-hidden">
+      {post.repostedFrom ? (
+        <div className="px-4 pt-2.5 pb-0.5 flex items-center gap-1.5 text-[11px] font-semibold ng-muted">
+          <Repeat2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>Reposted from</span>
+          <button
+            type="button"
+            onClick={() => onNavigate(`/profile/${encodeURIComponent(post.repostedFrom!.username)}`)}
+            className="text-emerald-400 hover:underline inline-flex items-center gap-1 truncate"
+          >
+            @{post.repostedFrom.username}
+            {post.repostedFrom.hasBadge && <VerifiedBadge size="xs" />}
+          </button>
+        </div>
+      ) : post.repostedBy ? (
+        <div className="px-4 pt-2.5 pb-1 space-y-1">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold ng-muted">
+            <Repeat2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <button
+              type="button"
+              onClick={() => onNavigate(`/profile/${encodeURIComponent(post.repostedBy!.username)}`)}
+              className="hover:underline truncate"
+            >
+              Reposted by @{post.repostedBy.username}
+            </button>
+          </div>
+          {post.repostedBy.note && (
+            <p className="text-[12px] leading-snug pl-5 italic opacity-85 break-words">
+              &ldquo;{post.repostedBy.note}&rdquo;
+            </p>
+          )}
+        </div>
+      ) : null}
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -1065,6 +1187,34 @@ export function PostCard({
               <span className="text-[13px] font-semibold font-mono-num">{formatCount(post.sharesCount)}</span>
             )}
           </button>
+
+          {(isSelf || post.isViewsPublic) && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isSelf) void openViewersModal();
+              }}
+              title={
+                isSelf
+                  ? post.isViewsPublic
+                    ? 'Views (Public) — tap to see who viewed'
+                    : 'Views (Only you) — tap to see who viewed'
+                  : 'Total views'
+              }
+              aria-label={`${liveViewsCount} views`}
+              className={`min-h-[34px] inline-flex items-center gap-1 text-[12px] font-semibold font-mono-num ng-muted ${
+                isSelf ? 'hover:text-[#00D4FF] cursor-pointer' : 'cursor-default'
+              }`}
+            >
+              {post.isViewsPublic || !isSelf ? (
+                <Eye className="w-[17px] h-[17px]" strokeWidth={1.9} />
+              ) : (
+                <EyeOff className="w-[17px] h-[17px]" strokeWidth={1.9} />
+              )}
+              <span>{formatCount(liveViewsCount)}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={toggleSaved}
@@ -1677,6 +1827,30 @@ export function PostCard({
                   <button
                     type="button"
                     disabled={savingAction}
+                    onClick={() => void toggleViewsVisibility()}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    {post.isViewsPublic ? <EyeOff className="w-4 h-4 shrink-0" /> : <Eye className="w-4 h-4 shrink-0" />}
+                    <span>
+                      {post.isViewsPublic ? 'Hide view count from others' : 'Show view count to everyone'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void openViewersModal();
+                    }}
+                    className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
+                  >
+                    <Eye className="w-4 h-4 shrink-0 text-[#00D4FF]" />
+                    <span>Who viewed ({formatCount(liveViewsCount)})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingAction}
                     onClick={() => void updatePostSettings({ commentsDisabled: !post.commentsDisabled })}
                     className="w-full flex items-center gap-3.5 px-3 py-2.5 rounded-xl hover:bg-black/5 dark:hover:bg-white/10 min-h-[44px]"
                   >
@@ -1831,6 +2005,82 @@ export function PostCard({
         </div>
       )}
       {qrOpen && <PostQrModal post={post} onClose={() => setQrOpen(false)} />}
+      {viewersOpen && isSelf && (
+        <div
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setViewersOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm ng-surface border ng-border rounded-t-3xl sm:rounded-3xl p-5 space-y-4 max-h-[75vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-display text-base font-bold flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-[#00D4FF]" />
+                  <span>Who viewed</span>
+                </h3>
+                <p className="text-[11px] ng-muted">
+                  {formatCount(liveViewsCount)} distinct {liveViewsCount === 1 ? 'viewer' : 'viewers'} ·{' '}
+                  {post.isViewsPublic ? 'Count is public' : 'Only you can see this'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewersOpen(false)}
+                aria-label="Close viewers list"
+                className="p-1.5 rounded-full ng-muted hover:bg-white/10"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+              {viewersLoading ? (
+                <p className="text-xs ng-muted text-center py-6">Loading viewers…</p>
+              ) : viewersList.length === 0 ? (
+                <p className="text-xs ng-muted text-center py-6">No viewers recorded yet.</p>
+              ) : (
+                viewersList.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => {
+                      setViewersOpen(false);
+                      onNavigate(`/profile/${encodeURIComponent(v.username)}`);
+                    }}
+                    className="w-full flex items-center gap-3 p-2 rounded-xl hover:bg-white/5 text-left"
+                  >
+                    <Avatar src={v.avatarUrl} name={v.displayName} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1 text-sm font-semibold">
+                        <span className="truncate">{v.displayName}</span>
+                        {v.hasBadge && <VerifiedBadge size="xs" />}
+                      </div>
+                      <div className="text-[11px] ng-muted truncate">@{v.username}</div>
+                    </div>
+                    <span className="text-[10px] ng-muted shrink-0">
+                      {formatRelativeTime(v.viewedAt)}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+
+            <button
+              type="button"
+              disabled={savingAction}
+              onClick={() => void toggleViewsVisibility()}
+              className="w-full py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold hover:opacity-90 flex items-center justify-center gap-2"
+            >
+              {post.isViewsPublic ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              <span>
+                {post.isViewsPublic ? 'Make view count private' : 'Show view count to everyone'}
+              </span>
+            </button>
+          </div>
+        </div>
+      )}
     </article>
   );
 }

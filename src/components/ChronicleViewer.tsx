@@ -31,6 +31,7 @@ import {
   Play,
   Plus,
   Radio,
+  Repeat2,
   Search,
   Send,
   Share2,
@@ -151,6 +152,9 @@ export function ChronicleViewer({
   const [sheetBusyId, setSheetBusyId] = useState<number | null>(null);
   const [sheetGroupBusyId, setSheetGroupBusyId] = useState<number | null>(null);
   const [sheetRoomBusyId, setSheetRoomBusyId] = useState<number | null>(null);
+  const [repostSheetOpen, setRepostSheetOpen] = useState(false);
+  const [repostCaption, setRepostCaption] = useState('');
+  const [repostChronicleBusy, setRepostChronicleBusy] = useState(false);
 
   const [comments, setComments] = useState<ChronicleCommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -953,6 +957,21 @@ export function ChronicleViewer({
                     @{currentGroup.user.username} · {formatRelativeTime(currentItem.createdAt)}
                   </div>
                 ) : null}
+                {currentItem.repostedFrom && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onClose();
+                      onNavigateProfile(currentItem.repostedFrom!.username);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-300 hover:underline truncate"
+                  >
+                    <Repeat2 className="w-3 h-3 shrink-0" />
+                    <span className="truncate">Reposted from @{currentItem.repostedFrom.username}</span>
+                    {currentItem.repostedFrom.hasBadge && <VerifiedBadge size="xs" />}
+                  </button>
+                )}
               </button>
             </div>
 
@@ -1648,6 +1667,21 @@ export function ChronicleViewer({
                 <span className="text-xs font-mono-num font-semibold">{commentsCount}</span>
               </button>
 
+              {!isOwner && !currentItem.isLocked && !currentItem.isSponsored && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRepostCaption('');
+                    setRepostSheetOpen(true);
+                  }}
+                  aria-label="Repost Chronicle"
+                  title="Repost Chronicle to your story"
+                  className="w-11 h-11 rounded-full bg-white/12 backdrop-blur-md border border-white/25 text-emerald-300 flex items-center justify-center hover:bg-emerald-500/25 shrink-0"
+                >
+                  <Repeat2 className="w-4 h-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -2079,6 +2113,85 @@ export function ChronicleViewer({
                 <Trash2 className="w-5 h-5" />
                 <span>Delete Chronicle</span>
               </button>
+            </div>
+          </div>
+        )}
+        {/* Independent Chronicle Repost Modal */}
+        {repostSheetOpen && (
+          <div
+            className="absolute inset-0 z-40 bg-black/65 backdrop-blur-xs flex flex-col justify-end"
+            onClick={() => setRepostSheetOpen(false)}
+          >
+            <div
+              className="bg-zinc-900 border-t border-white/15 rounded-t-3xl p-4 space-y-3 text-white"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Repeat2 className="w-4 h-4 text-emerald-400" />
+                  <h3 className="text-sm font-bold">Repost Chronicle</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRepostSheetOpen(false)}
+                  className="p-1.5 rounded-full hover:bg-white/10"
+                  aria-label="Close repost sheet"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-white/65 leading-relaxed">
+                Creates your own independent 24-hour Chronicle copy with{' '}
+                <span className="text-emerald-300 font-semibold">
+                  Reposted from @{currentItem.repostedFrom?.username || currentGroup.user.username}
+                </span>{' '}
+                attribution. You can delete it anytime without affecting the original.
+              </p>
+              <input
+                type="text"
+                maxLength={200}
+                value={repostCaption}
+                onChange={(e) => setRepostCaption(e.target.value)}
+                placeholder="Add your own caption (optional)..."
+                className="w-full h-10 px-3.5 rounded-xl bg-black/40 border border-white/15 text-xs text-white placeholder:text-white/45 outline-none focus:border-emerald-400"
+              />
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRepostSheetOpen(false)}
+                  className="px-4 h-9 rounded-xl text-xs font-medium text-white/75 hover:bg-white/10"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={repostChronicleBusy}
+                  onClick={() => {
+                    if (repostChronicleBusy) return;
+                    setRepostChronicleBusy(true);
+                    setFeedbackError('');
+                    void apiRequest<{ ok: boolean }>(`/api/chronicles/${currentItem.id}/repost`, {
+                      method: 'POST',
+                      body: { caption: repostCaption.trim() },
+                    })
+                      .then(() => {
+                        setRepostSheetOpen(false);
+                        setRepostCaption('');
+                        setQuickSentNotice('Reposted to your Chronicles!');
+                        window.setTimeout(() => setQuickSentNotice(''), 2800);
+                      })
+                      .catch((err) => {
+                        setFeedbackError((err as Error).message || 'Could not repost Chronicle.');
+                        setRepostSheetOpen(false);
+                      })
+                      .finally(() => setRepostChronicleBusy(false));
+                  }}
+                  className="px-4 h-9 rounded-xl bg-emerald-500 text-white text-xs font-bold hover:bg-emerald-400 disabled:opacity-50"
+                >
+                  {repostChronicleBusy ? 'Reposting...' : 'Repost to my Chronicle'}
+                </button>
+              </div>
             </div>
           </div>
         )}

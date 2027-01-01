@@ -46,6 +46,23 @@ export function emitRealtimeEvent(userIds: number[], eventName: string, payload:
   }
 }
 
+export function broadcastRealtimeEvent(eventName: string, payload: unknown): void {
+  if (clientsByUser.size === 0) return;
+  const serialized = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const [uid, sockets] of Array.from(clientsByUser.entries())) {
+    for (const res of Array.from(sockets)) {
+      try {
+        res.write(serialized);
+      } catch {
+        sockets.delete(res);
+      }
+    }
+    if (sockets.size === 0) {
+      clientsByUser.delete(uid);
+    }
+  }
+}
+
 export function isUserConnectedRealtime(userId: number): boolean {
   const sockets = clientsByUser.get(userId);
   return Boolean(sockets && sockets.size > 0);

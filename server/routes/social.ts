@@ -7,7 +7,7 @@ import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
 import { markPostgresDirty } from '../postgres.ts';
-import { emitRealtimeEvent } from '../realtime.ts';
+import { broadcastRealtimeEvent, emitRealtimeEvent } from '../realtime.ts';
 import { getClientIp } from '../security.ts';
 import { computeUserBadges, sanitizeProfileAccent } from '../badges.ts';
 import {
@@ -49,6 +49,7 @@ const postSettingsSchema = z.object({
   hideShares: z.boolean().optional(),
   commentsDisabled: z.boolean().optional(),
   allowReuse: z.boolean().optional(),
+  isViewsPublic: z.boolean().optional(),
   fitMode: z.enum(['cover', 'contain']).optional(),
 });
 
@@ -126,6 +127,7 @@ export function hydratePost(
     hide_shares?: number;
     comments_disabled?: number;
     allow_reuse?: number;
+    is_views_public?: number;
     fit_mode?: string;
     prompt_text?: string;
     poll_question?: string;
@@ -150,6 +152,12 @@ export function hydratePost(
   const repostCountRow = db
     .prepare('SELECT COUNT(*) AS cnt FROM reposts WHERE post_id = ?')
     .get(row.id) as { cnt: number };
+  const viewsCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_views WHERE post_id = ?')
+    .get(row.id) as { cnt: number };
+  const isViewsPublic = row.is_views_public === 1;
+  const isAuthor = Boolean(viewerId && viewerId === row.user_id);
+  const exposedViewsCount = isViewsPublic || isAuthor ? viewsCountRow.cnt : 0;
   const isReposted = viewerId
     ? Boolean(
         db
@@ -187,6 +195,39 @@ export function hydratePost(
   }
   const startSec = Number(row.audio_start_sec);
   const durSec = Number(row.audio_duration_sec);
+  let repostedFrom: {
+    postId: number | null;
+    authorId: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  } | null = null;
+  try {
+    const origMeta = db
+      .prepare('SELECT original_post_id, original_author_id FROM posts WHERE id = ?')
+      .get(row.id) as { original_post_id: number | null; original_author_id: number | null } | undefined;
+    if (origMeta?.original_author_id) {
+      const origUser = db
+        .prepare('SELECT id, username, display_name, avatar_url, has_badge FROM users WHERE id = ?')
+        .get(origMeta.original_author_id) as
+        | { id: number; username: string; display_name: string; avatar_url: string; has_badge: number }
+        | undefined;
+      if (origUser) {
+        repostedFrom = {
+          postId: origMeta.original_post_id ?? null,
+          authorId: origUser.id,
+          username: origUser.username,
+          displayName: origUser.display_name,
+          avatarUrl: origUser.avatar_url,
+          hasBadge: origUser.has_badge === 1,
+        };
+      }
+    }
+  } catch {
+    // ignore missing columns on legacy snapshot
+  }
+
   return {
     id: row.id,
     postType: row.post_type,
@@ -201,6 +242,8 @@ export function hydratePost(
     hideShares: row.hide_shares === 1,
     commentsDisabled: row.comments_disabled === 1,
     allowReuse: row.allow_reuse !== 0,
+    isViewsPublic,
+    viewsCount: exposedViewsCount,
     fitMode: (row.fit_mode === 'contain' ? 'contain' : 'cover') as 'cover' | 'contain',
     promptText: row.prompt_text || '',
     poll,
@@ -217,6 +260,7 @@ export function hydratePost(
     isLiked: row.is_liked === 1,
     isReposted,
     isSaved: row.is_saved === 1,
+    repostedFrom,
     createdAt: row.created_at,
     taggedUsers: getPostTags(db, row.id),
     author: {
@@ -1082,7 +1126,7 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
   const feedMode =
     rawFeed === 'close_circle' ? 'close_circle' : rawFeed === 'following' ? 'following' : 'for-you';
 
-  const rows = db.prepare(`
+  const directRows = db.prepare(`
     SELECT
       p.*, u.username, u.display_name, u.avatar_url, u.has_badge,
       (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
@@ -1122,7 +1166,109 @@ router.get('/posts', requireAuth, (req: AuthedRequest, res) => {
     viewerId, viewerId
   ) as Parameters<typeof hydratePost>[0][];
 
-  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
+  type RepostFeedRow = Parameters<typeof hydratePost>[0] & {
+    repost_user_id: number;
+    repost_username: string;
+    repost_display_name: string;
+    repost_avatar_url: string;
+    reposted_at: number;
+    repost_note: string;
+  };
+
+  // Merge reposts from self, followed users (or close circle) so reposts visibly appear in followers' main feeds
+  const repostRows = db.prepare(`
+    SELECT
+      p.*, u.username, u.display_name, u.avatar_url, u.has_badge,
+      ru.id AS repost_user_id, ru.username AS repost_username,
+      ru.display_name AS repost_display_name, ru.avatar_url AS repost_avatar_url,
+      r.created_at AS reposted_at,
+      COALESCE(r.note, '') AS repost_note,
+      (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
+      (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
+      (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id AND l.user_id = ?) AS is_liked,
+      (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = p.user_id) AS is_nantagged,
+      (SELECT COUNT(*) FROM saved_posts sp WHERE sp.post_id = p.id AND sp.user_id = ?) AS is_saved,
+      (SELECT COUNT(*) FROM follow_requests fr WHERE fr.requester_id = ? AND fr.target_id = p.user_id) AS is_follow_requested
+    FROM reposts r
+    JOIN posts p ON p.id = r.post_id
+    JOIN users u ON u.id = p.user_id
+    JOIN users ru ON ru.id = r.user_id
+    WHERE p.post_type = 'post'
+      AND r.copied_post_id IS NULL
+      AND u.is_banned = 0
+      AND ru.is_banned = 0
+      AND COALESCE(p.is_archived, 0) = 0
+      AND (u.id = ? OR u.is_private = 0 OR EXISTS (
+        SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id
+      ))
+      AND (
+        (? = 'for-you' AND (ru.id = ? OR EXISTS (
+          SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = ru.id
+        )))
+        OR (? = 'following' AND (ru.id = ? OR EXISTS (
+          SELECT 1 FROM nantags n WHERE n.follower_id = ? AND n.following_id = ru.id
+        )))
+        OR (? = 'close_circle' AND (ru.id = ? OR EXISTS (
+          SELECT 1 FROM user_lists ul WHERE ul.user_id = ? AND ul.target_id = ru.id AND ul.list_type = 'inner_circle'
+        )))
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM user_blocks b
+        WHERE (b.blocker_id = ? AND b.blocked_id = u.id)
+           OR (b.blocker_id = u.id AND b.blocked_id = ?)
+           OR (b.blocker_id = ? AND b.blocked_id = ru.id)
+           OR (b.blocker_id = ru.id AND b.blocked_id = ?)
+      )
+    ORDER BY r.created_at DESC
+    LIMIT 40
+  `).all(
+    viewerId, viewerId, viewerId, viewerId,
+    viewerId, viewerId,
+    feedMode, viewerId, viewerId,
+    feedMode, viewerId, viewerId,
+    feedMode, viewerId, viewerId,
+    viewerId, viewerId, viewerId, viewerId
+  ) as RepostFeedRow[];
+
+  const mergedByPostId = new Map<
+    number,
+    { sortTime: number; item: ReturnType<typeof hydratePost> & { repostedBy?: { id: number; username: string; displayName: string; avatarUrl: string; repostedAt: number; note?: string } | null } }
+  >();
+
+  for (const row of directRows) {
+    mergedByPostId.set(row.id, {
+      sortTime: row.created_at,
+      item: hydratePost(row, viewerId),
+    });
+  }
+
+  for (const rRow of repostRows) {
+    const existing = mergedByPostId.get(rRow.id);
+    // Keep repost badge if the post isn't already in the feed, OR if the repost is newer than the original post
+    if (!existing || rRow.reposted_at > existing.sortTime) {
+      mergedByPostId.set(rRow.id, {
+        sortTime: rRow.reposted_at,
+        item: {
+          ...hydratePost(rRow, viewerId),
+          repostedBy: {
+            id: rRow.repost_user_id,
+            username: rRow.repost_username,
+            displayName: rRow.repost_display_name,
+            avatarUrl: rRow.repost_avatar_url,
+            repostedAt: rRow.reposted_at,
+            note: rRow.repost_note || '',
+          },
+        },
+      });
+    }
+  }
+
+  const posts = Array.from(mergedByPostId.values())
+    .sort((a, b) => b.sortTime - a.sortTime)
+    .slice(0, 60)
+    .map((entry) => entry.item);
+
+  res.json({ posts });
 });
 
 // GET /api/insights (Vertical Insights/Reels feed)
@@ -1419,13 +1565,23 @@ router.delete('/posts/:id', requireAuth, (req: AuthedRequest, res) => {
     db.prepare('DELETE FROM post_tags WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM post_poll_votes WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM reposts WHERE post_id = ?').run(postId);
+    db.prepare('DELETE FROM reposts WHERE copied_post_id = ?').run(postId);
+    db.prepare('DELETE FROM post_views WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM notifications WHERE post_id = ?').run(postId);
     db.prepare('DELETE FROM posts WHERE id = ?').run(postId);
   });
   deleteTx();
 
   if (post.media_url) {
-    void deleteMegaFileByUrl(post.media_url);
+    const stillUsedPost = db
+      .prepare('SELECT 1 FROM posts WHERE media_url = ? LIMIT 1')
+      .get(post.media_url);
+    const stillUsedChronicle = db
+      .prepare('SELECT 1 FROM chronicles WHERE media_url = ? LIMIT 1')
+      .get(post.media_url);
+    if (!stillUsedPost && !stillUsedChronicle) {
+      void deleteMegaFileByUrl(post.media_url);
+    }
   }
 
   recordActivityLog({
@@ -1585,7 +1741,7 @@ router.patch('/posts/:id/settings', requireAuth, (req: AuthedRequest, res) => {
   const db = getDb();
   const post = db
     .prepare(
-      `SELECT id, user_id, is_archived, hide_likes, hide_shares, comments_disabled, allow_reuse, fit_mode
+      `SELECT id, user_id, is_archived, hide_likes, hide_shares, comments_disabled, allow_reuse, COALESCE(is_views_public, 0) AS is_views_public, fit_mode
        FROM posts WHERE id = ?`
     )
     .get(postId) as
@@ -1597,6 +1753,7 @@ router.patch('/posts/:id/settings', requireAuth, (req: AuthedRequest, res) => {
         hide_shares: number;
         comments_disabled: number;
         allow_reuse: number;
+        is_views_public: number;
         fit_mode: string;
       }
     | undefined;
@@ -1619,6 +1776,12 @@ router.patch('/posts/:id/settings', requireAuth, (req: AuthedRequest, res) => {
       : post.comments_disabled;
   const nextAllowReuse =
     parsed.data.allowReuse !== undefined ? (parsed.data.allowReuse ? 1 : 0) : post.allow_reuse;
+  const nextIsViewsPublic =
+    parsed.data.isViewsPublic !== undefined
+      ? parsed.data.isViewsPublic
+        ? 1
+        : 0
+      : post.is_views_public;
   const nextFitMode =
     parsed.data.fitMode !== undefined
       ? parsed.data.fitMode
@@ -1628,9 +1791,13 @@ router.patch('/posts/:id/settings', requireAuth, (req: AuthedRequest, res) => {
 
   db.prepare(
     `UPDATE posts
-     SET is_archived = ?, hide_likes = ?, hide_shares = ?, comments_disabled = ?, allow_reuse = ?, fit_mode = ?
+     SET is_archived = ?, hide_likes = ?, hide_shares = ?, comments_disabled = ?, allow_reuse = ?, is_views_public = ?, fit_mode = ?
      WHERE id = ?`
-  ).run(nextArchived, nextHideLikes, nextHideShares, nextCommentsDisabled, nextAllowReuse, nextFitMode, postId);
+  ).run(nextArchived, nextHideLikes, nextHideShares, nextCommentsDisabled, nextAllowReuse, nextIsViewsPublic, nextFitMode, postId);
+
+  const viewsCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_views WHERE post_id = ?')
+    .get(postId) as { cnt: number };
 
   res.json({
     id: postId,
@@ -1639,8 +1806,142 @@ router.patch('/posts/:id/settings', requireAuth, (req: AuthedRequest, res) => {
     hideShares: nextHideShares === 1,
     commentsDisabled: nextCommentsDisabled === 1,
     allowReuse: nextAllowReuse === 1,
+    isViewsPublic: nextIsViewsPublic === 1,
+    viewsCount: viewsCountRow.cnt,
     fitMode: nextFitMode,
   });
+});
+
+// POST /api/posts/:id/view — record a distinct viewer for a post or insight and broadcast live count
+router.post('/posts/:id/view', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid post ID.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare('SELECT id, user_id, COALESCE(is_views_public, 0) AS is_views_public, is_archived FROM posts WHERE id = ?')
+    .get(postId) as { id: number; user_id: number; is_views_public: number; is_archived: number } | undefined;
+  if (!post || (post.is_archived === 1 && post.user_id !== req.user!.id)) {
+    res.status(404).json({ error: 'Post not found.' });
+    return;
+  }
+
+  const viewerId = req.user!.id;
+  const now = Date.now();
+  const existing = db
+    .prepare('SELECT 1 FROM post_views WHERE post_id = ? AND viewer_id = ?')
+    .get(postId, viewerId);
+
+  db.prepare(
+    `INSERT INTO post_views (post_id, viewer_id, viewed_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(post_id, viewer_id) DO UPDATE SET viewed_at = excluded.viewed_at`
+  ).run(postId, viewerId, now);
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_views WHERE post_id = ?')
+    .get(postId) as { cnt: number };
+  const viewsCount = countRow.cnt;
+
+  if (!existing) {
+    const payload = { postId, viewsCount };
+    if (post.is_views_public === 1) {
+      broadcastRealtimeEvent('post:viewed', payload);
+    } else {
+      emitRealtimeEvent([post.user_id], 'post:viewed', payload);
+    }
+  }
+
+  const canSeeCount = post.is_views_public === 1 || post.user_id === viewerId;
+  res.json({
+    ok: true,
+    viewsCount: canSeeCount ? viewsCount : 0,
+    isViewsPublic: post.is_views_public === 1,
+  });
+});
+
+// GET /api/posts/:id/viewers — creator-only list of who viewed the post or insight
+router.get('/posts/:id/viewers', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid post ID.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare('SELECT id, user_id, COALESCE(is_views_public, 0) AS is_views_public FROM posts WHERE id = ?')
+    .get(postId) as { id: number; user_id: number; is_views_public: number } | undefined;
+  if (!post || post.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'Only the creator can see who viewed this post.' });
+    return;
+  }
+
+  const rows = db
+    .prepare(`
+      SELECT u.id, u.username, u.display_name, u.avatar_url, u.has_badge, pv.viewed_at
+      FROM post_views pv
+      JOIN users u ON u.id = pv.viewer_id
+      WHERE pv.post_id = ? AND u.is_banned = 0
+      ORDER BY pv.viewed_at DESC
+      LIMIT 50
+    `)
+    .all(postId) as Array<{
+    id: number;
+    username: string;
+    display_name: string;
+    avatar_url: string;
+    has_badge: number;
+    viewed_at: number;
+  }>;
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_views WHERE post_id = ?')
+    .get(postId) as { cnt: number };
+
+  res.json({
+    viewsCount: countRow.cnt,
+    isViewsPublic: post.is_views_public === 1,
+    viewers: rows.map((r) => ({
+      id: r.id,
+      username: r.username,
+      displayName: r.display_name,
+      avatarUrl: r.avatar_url,
+      hasBadge: r.has_badge === 1,
+      viewedAt: r.viewed_at,
+    })),
+  });
+});
+
+// PATCH /api/posts/:id/views-visibility — creator-only toggle for showing view count publicly
+router.patch('/posts/:id/views-visibility', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.id);
+  const parsed = z.object({ isViewsPublic: z.boolean() }).safeParse(req.body);
+  if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
+    res.status(400).json({ error: 'Provide isViewsPublic boolean.' });
+    return;
+  }
+  const db = getDb();
+  const post = db
+    .prepare('SELECT id, user_id FROM posts WHERE id = ?')
+    .get(postId) as { id: number; user_id: number } | undefined;
+  if (!post || post.user_id !== req.user!.id) {
+    res.status(403).json({ error: 'Only the creator can change view visibility.' });
+    return;
+  }
+
+  const nextVal = parsed.data.isViewsPublic ? 1 : 0;
+  db.prepare('UPDATE posts SET is_views_public = ? WHERE id = ?').run(nextVal, postId);
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM post_views WHERE post_id = ?')
+    .get(postId) as { cnt: number };
+
+  if (nextVal === 1) {
+    broadcastRealtimeEvent('post:viewed', { postId, viewsCount: countRow.cnt });
+  }
+
+  res.json({ isViewsPublic: nextVal === 1, viewsCount: countRow.cnt });
 });
 
 // POST /api/posts/:id/poll-vote — vote on a post's poll
@@ -1778,17 +2079,18 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
   const hideShares = req.body.hideShares === 'true' || req.body.hideShares === true ? 1 : 0;
   const commentsDisabled = req.body.commentsDisabled === 'true' || req.body.commentsDisabled === true ? 1 : 0;
   const allowReuse = req.body.allowReuse === 'false' || req.body.allowReuse === false ? 0 : 1;
+  const isViewsPublic = req.body.isViewsPublic === 'true' || req.body.isViewsPublic === true ? 1 : 0;
 
   const db = getDb();
   const info = db.prepare(`
     INSERT INTO posts (
       user_id, post_type, caption, media_url, media_kind, media_type, filter_used, media_gallery, location,
       audio_url, audio_title, audio_artist, audio_cover, audio_start_sec, audio_duration_sec,
-      hide_likes, hide_shares, comments_disabled, allow_reuse, fit_mode, prompt_text,
+      hide_likes, hide_shares, comments_disabled, allow_reuse, is_views_public, fit_mode, prompt_text,
       poll_question, poll_option_a, poll_option_b,
       shares_count, created_at
     )
-    VALUES (?, 'post', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+    VALUES (?, 'post', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
   `).run(
     req.user!.id,
     caption,
@@ -1808,6 +2110,7 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
     hideShares,
     commentsDisabled,
     allowReuse,
+    isViewsPublic,
     fitMode,
     promptText,
     hasPoll ? pollQuestion : '',
@@ -1860,6 +2163,8 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
       hideShares: hideShares === 1,
       commentsDisabled: commentsDisabled === 1,
       allowReuse: allowReuse === 1,
+      isViewsPublic: isViewsPublic === 1,
+      viewsCount: 0,
       fitMode,
       promptText,
       poll: hasPoll
@@ -1912,11 +2217,13 @@ router.post('/insights', requireAuth, uploadInsightMedia.single('media'), async 
   const audioTrack = String(req.body.audioTrack || req.body.audioTitle || '').trim().slice(0, 100);
   const filterUsed = String(req.body.filter || req.body.filterUsed || '').trim().slice(0, 50);
 
+  const isViewsPublic = req.body.isViewsPublic === 'true' || req.body.isViewsPublic === true ? 1 : 0;
+
   const db = getDb();
   const info = db.prepare(`
-    INSERT INTO posts (user_id, post_type, caption, media_url, media_kind, media_type, filter_used, shares_count, created_at)
-    VALUES (?, 'insight', ?, ?, ?, ?, ?, 0, ?)
-  `).run(req.user!.id, caption, mediaUrl, mediaKind, mediaKind, filterUsed, now);
+    INSERT INTO posts (user_id, post_type, caption, media_url, media_kind, media_type, filter_used, is_views_public, shares_count, created_at)
+    VALUES (?, 'insight', ?, ?, ?, ?, ?, ?, 0, ?)
+  `).run(req.user!.id, caption, mediaUrl, mediaKind, mediaKind, filterUsed, isViewsPublic, now);
 
   const postId = Number(info.lastInsertRowid);
   try {
@@ -1957,6 +2264,8 @@ router.post('/insights', requireAuth, uploadInsightMedia.single('media'), async 
       caption,
       mediaUrl,
       mediaKind,
+      isViewsPublic: isViewsPublic === 1,
+      viewsCount: 0,
       sharesCount: 0,
       likesCount: 0,
       commentsCount: 0,
@@ -2802,6 +3111,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
            c.audio_url, c.audio_title, c.audio_artist,
            c.editor_meta, c.audience, c.prompt_id, c.prompt_text, c.shared_thread_id,
            c.unlock_at, c.teaser_caption,
+           c.original_chronicle_id, c.original_author_id,
+           ocu.username AS orig_author_username, ocu.display_name AS orig_author_display_name,
+           ocu.avatar_url AS orig_author_avatar_url, ocu.has_badge AS orig_author_has_badge,
            c.expires_at, c.created_at,
            u.username, u.display_name, u.avatar_url, u.has_badge,
            (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count,
@@ -2817,6 +3129,7 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
            ) ELSE 0 END AS prompt_count
     FROM chronicles c
     JOIN users u ON u.id = c.user_id
+    LEFT JOIN users ocu ON ocu.id = c.original_author_id
     WHERE c.expires_at > ? AND u.is_banned = 0
       AND (
         (c.shared_thread_id IS NOT NULL AND EXISTS (
@@ -2850,6 +3163,12 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     shared_thread_id: number | null;
     unlock_at: number | null;
     teaser_caption: string;
+    original_chronicle_id: number | null;
+    original_author_id: number | null;
+    orig_author_username: string | null;
+    orig_author_display_name: string | null;
+    orig_author_avatar_url: string | null;
+    orig_author_has_badge: number | null;
     is_unlock_subscribed: number;
     expires_at: number; created_at: number;
     username: string; display_name: string; avatar_url: string; has_badge: number;
@@ -2937,6 +3256,14 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
         viewerAvatars: Array<{ id: number; avatarUrl: string; displayName: string }>;
         hasViewed: boolean;
         reactionBreakdown: Array<{ emoji: string; count: number }>;
+        repostedFrom?: {
+          chronicleId: number | null;
+          authorId: number;
+          username: string;
+          displayName: string;
+          avatarUrl: string;
+          hasBadge: boolean;
+        } | null;
       }>;
     }
   >();
@@ -3018,6 +3345,17 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       hasViewed: isOwner ? true : row.has_viewed === 1,
       myReaction: reactions.myReaction,
       reactionBreakdown: reactions.reactionBreakdown,
+      repostedFrom:
+        row.original_author_id && row.orig_author_username
+          ? {
+              chronicleId: row.original_chronicle_id ?? null,
+              authorId: row.original_author_id,
+              username: row.orig_author_username,
+              displayName: row.orig_author_display_name || row.orig_author_username,
+              avatarUrl: row.orig_author_avatar_url || '',
+              hasBadge: row.orig_author_has_badge === 1,
+            }
+          : null,
     });
   }
 

@@ -627,3 +627,39 @@ export function createAndPushNotification(params: {
 
   return notificationId;
 }
+
+export function retractUnreadRepostNotification(
+  recipientId: number,
+  actorId: number,
+  postId: number
+): number {
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT id FROM notifications
+       WHERE recipient_id = ?
+         AND actor_id = ?
+         AND type = 'share'
+         AND post_id = ?
+         AND read_at IS NULL
+         AND (LOWER(title) LIKE '%reposted your%' OR LOWER(body) LIKE 'reposted your%')`
+    )
+    .all(recipientId, actorId, postId) as Array<{ id: number }>;
+
+  if (rows.length === 0) return 0;
+  const ids = rows.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(',');
+  db.prepare(`DELETE FROM notifications WHERE id IN (${placeholders})`).run(...ids);
+
+  const unreadRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM notifications WHERE recipient_id = ? AND read_at IS NULL')
+    .get(recipientId) as { cnt: number };
+
+  emitRealtimeEvent([recipientId], 'notification:removed', {
+    ids,
+    unreadCount: unreadRow.cnt,
+  });
+
+  return ids.length;
+}
+

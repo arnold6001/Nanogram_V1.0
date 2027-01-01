@@ -10,6 +10,7 @@ import {
   Play,
   Scissors,
   Search,
+  Shuffle,
   Sparkles,
   Upload,
   X,
@@ -141,7 +142,7 @@ export function SongPickerSheet({
   // Currently staged track (shows floating mini-player bar at bottom)
   const [stagedTrack, setStagedTrack] = useState<MusicTrack | null>(initialSong);
   const [clipStartSec, setClipStartSec] = useState<number>(initialSong?.clipStartSec || 0);
-  const [clipLengthSec, setClipLengthSec] = useState<number>(initialSong?.clipLengthSec || 15);
+  const [clipLengthSec, setClipLengthSec] = useState<number>(initialSong?.clipLengthSec || 30);
   const [trimmerOpen, setTrimmerOpen] = useState(false);
   const [trimmerView, setTrimmerView] = useState<'trim' | 'lyrics'>('trim');
 
@@ -167,7 +168,7 @@ export function SongPickerSheet({
     if (!open) return;
     setStagedTrack(initialSong);
     setClipStartSec(initialSong?.clipStartSec || 0);
-    setClipLengthSec(initialSong?.clipLengthSec || 15);
+    setClipLengthSec(initialSong?.clipLengthSec || 30);
     setLyricsDraft(initialLyrics);
     setError('');
     setLyricsNotice('');
@@ -177,33 +178,45 @@ export function SongPickerSheet({
     setSavedSongs(loadSavedSongs());
   }, [open, initialSong, initialLyrics, initialOpenTrimmer]);
 
-  // Load For You / Trending feeds once per tab
+  const [refreshingFeed, setRefreshingFeed] = useState(false);
+
+  const loadFeedTracks = useCallback(
+    async (targetTab: 'for_you' | 'trending', forceRefresh = true) => {
+      setLoadingFeed(true);
+      if (forceRefresh) setRefreshingFeed(true);
+      setError('');
+      try {
+        const qs = forceRefresh
+          ? `tab=${targetTab}&refresh=1&seed=${Date.now()}`
+          : `tab=${targetTab}`;
+        const res = await apiRequest<{ tracks: MusicTrack[] }>(`/api/music/feed?${qs}`);
+        const fresh = Array.isArray(res.tracks) ? res.tracks : [];
+        if (targetTab === 'for_you') setForYouTracks(fresh);
+        else setTrendingTracks(fresh);
+      } catch {
+        setError('Could not load song suggestions right now.');
+      } finally {
+        setLoadingFeed(false);
+        setRefreshingFeed(false);
+      }
+    },
+    []
+  );
+
+  // Auto-fetch a fresh randomized set of tracks every time the picker opens or switches feed tab
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const justOpened = !wasOpenRef.current;
+    wasOpenRef.current = true;
     if (tab !== 'for_you' && tab !== 'trending') return;
-    const existing = tab === 'for_you' ? forYouTracks : trendingTracks;
-    if (existing.length > 0) return;
-
-    let cancelled = false;
-    setLoadingFeed(true);
-    setError('');
-    apiRequest<{ tracks: MusicTrack[] }>(`/api/music/feed?tab=${tab}`)
-      .then((res) => {
-        if (cancelled) return;
-        if (tab === 'for_you') setForYouTracks(res.tracks);
-        else setTrendingTracks(res.tracks);
-      })
-      .catch(() => {
-        if (!cancelled) setError('Could not load song suggestions right now.');
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingFeed(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [open, tab, forYouTracks.length, trendingTracks.length]);
+    if (justOpened || (tab === 'for_you' ? forYouTracks.length === 0 : trendingTracks.length === 0)) {
+      void loadFeedTracks(tab, true);
+    }
+  }, [open, tab, forYouTracks.length, trendingTracks.length, loadFeedTracks]);
 
   // Debounced live search
   useEffect(() => {
@@ -285,7 +298,7 @@ export function SongPickerSheet({
     const previewKey = `picker:${track.id}`;
     const isSame = stagedTrack?.id === track.id;
     const nextStart = isSame ? clipStartSec : 0;
-    const nextLen = isSame ? clipLengthSec : Math.min(15, Math.max(5, Math.round(track.durationSec || 30)));
+    const nextLen = isSame ? clipLengthSec : Math.min(30, Math.max(5, Math.round(track.durationSec || 30)));
     setStagedTrack(track);
     setTrimmerOpen(true);
     setTrimmerView('trim');
@@ -488,36 +501,54 @@ export function SongPickerSheet({
           </div>
         </div>
 
-        {/* Filter Pills: For you | Trending | Saved | Original audio */}
-        <div className="flex items-center gap-2 px-4 pb-3 overflow-x-auto no-scrollbar shrink-0">
-          {(
-            [
-              { id: 'for_you', label: 'For you' },
-              { id: 'trending', label: 'Trending' },
-              { id: 'saved', label: savedSongs.length > 0 ? `Saved (${savedSongs.length})` : 'Saved' },
-              { id: 'original', label: 'Original audio' },
-            ] as Array<{ id: PickerTab; label: string }>
-          ).map((pill) => {
-            const active = !isSearchingActive && tab === pill.id;
-            return (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => {
-                  setTab(pill.id);
-                  if (searchQuery) setSearchQuery('');
-                  setError('');
-                }}
-                className={`px-3.5 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors ${
-                  active
-                    ? 'bg-white text-[#111317]'
-                    : 'bg-[#262b33] text-white/90 hover:bg-[#2f353f]'
-                }`}
-              >
-                {pill.label}
-              </button>
-            );
-          })}
+        {/* Filter Pills: For you | Trending | Saved | Original audio + Shuffle/Refresh */}
+        <div className="flex items-center justify-between gap-2 px-4 pb-3 shrink-0">
+          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar min-w-0">
+            {(
+              [
+                { id: 'for_you', label: 'For you' },
+                { id: 'trending', label: 'Trending' },
+                { id: 'saved', label: savedSongs.length > 0 ? `Saved (${savedSongs.length})` : 'Saved' },
+                { id: 'original', label: 'Original audio' },
+              ] as Array<{ id: PickerTab; label: string }>
+            ).map((pill) => {
+              const active = !isSearchingActive && tab === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => {
+                    setTab(pill.id);
+                    if (searchQuery) setSearchQuery('');
+                    setError('');
+                  }}
+                  className={`px-3.5 py-1.5 rounded-lg text-[13px] font-semibold whitespace-nowrap transition-colors ${
+                    active
+                      ? 'bg-white text-[#111317]'
+                      : 'bg-[#262b33] text-white/90 hover:bg-[#2f353f]'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            disabled={refreshingFeed}
+            onClick={() => {
+              const target = tab === 'trending' ? 'trending' : 'for_you';
+              if (searchQuery) setSearchQuery('');
+              if (tab !== 'for_you' && tab !== 'trending') setTab('for_you');
+              void loadFeedTracks(target, true);
+            }}
+            aria-label="Shuffle and refresh tracks"
+            title="Shuffle / Refresh Tracks"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#262b33] hover:bg-[#313844] text-white/90 text-[12px] font-semibold whitespace-nowrap shrink-0 border border-white/10 disabled:opacity-50"
+          >
+            <Shuffle className={`w-3.5 h-3.5 text-[#60a5fa] ${refreshingFeed ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Shuffle</span>
+          </button>
         </div>
 
         {/* Scrollable Content */}

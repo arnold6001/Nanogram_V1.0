@@ -49,6 +49,9 @@ export function ShareModal({
   const [addingChronicle, setAddingChronicle] = useState(false);
   const [addedToChronicle, setAddedToChronicle] = useState(false);
   const [repostedLocal, setRepostedLocal] = useState(Boolean(post.isReposted));
+  const [repostComposerOpen, setRepostComposerOpen] = useState(false);
+  const [repostNote, setRepostNote] = useState('');
+  const [repostBusy, setRepostBusy] = useState(false);
   const [sendingId, setSendingId] = useState<number | null>(null);
   const [sendingGroupId, setSendingGroupId] = useState<number | null>(null);
   const [sendingRoomId, setSendingRoomId] = useState<number | null>(null);
@@ -205,17 +208,35 @@ export function ShareModal({
     );
   };
 
-  const handleRepost = async () => {
+  const handleRepost = async (overrideNote?: string, updateOnly = false) => {
+    if (repostBusy) return;
+    setRepostBusy(true);
+    setError('');
     try {
-      const res = await apiRequest<{ isReposted: boolean; repostsCount: number }>(
+      const body: Record<string, unknown> = {};
+      if (typeof overrideNote === 'string' && overrideNote.trim()) {
+        body.note = overrideNote.trim().slice(0, 200);
+      }
+      if (updateOnly) {
+        body.updateNote = true;
+      }
+      const res = await apiRequest<{ isReposted: boolean; repostsCount: number; note?: string }>(
         `/api/posts/${post.id}/repost`,
-        { method: 'POST' }
+        { method: 'POST', body }
       );
       setRepostedLocal(res.isReposted);
-      setStatusNotice(res.isReposted ? 'Reposted to your profile' : 'Repost removed');
+      setRepostComposerOpen(false);
+      if (res.isReposted) {
+        setStatusNotice(updateOnly ? 'Repost note updated' : 'Reposted to your profile');
+      } else {
+        setRepostNote('');
+        setStatusNotice('Repost removed');
+      }
       onReposted?.(res.isReposted, res.repostsCount);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setRepostBusy(false);
     }
   };
 
@@ -496,6 +517,57 @@ export function ShareModal({
           />
         </div>
 
+        {/* Optional Repost Note Composer */}
+        {repostComposerOpen && (
+          <div className="border-t border-white/10 px-4 py-3 space-y-2 shrink-0 bg-black/20">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-emerald-400 inline-flex items-center gap-1.5">
+                <Repeat2 className="w-3.5 h-3.5" />
+                {repostedLocal ? 'Edit your repost caption' : `Repost ${post.postType === 'insight' ? 'Insight' : 'post'} as your own copy`}
+              </span>
+              <span className="text-[11px] ng-muted">{repostNote.length}/300</span>
+            </div>
+            <p className="text-[11px] ng-muted leading-snug">
+              Creates an independent copy on your profile with &ldquo;Reposted from @{post.repostedFrom?.username || post.author.username}&rdquo; credit.
+            </p>
+            <input
+              type="text"
+              value={repostNote}
+              maxLength={300}
+              onChange={(e) => setRepostNote(e.target.value)}
+              placeholder="Add your own caption (optional)"
+              className="w-full h-9 px-3 rounded-xl ng-surface-alt border ng-border text-xs outline-none focus:border-emerald-400"
+            />
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRepostComposerOpen(false)}
+                className="px-3 h-8 rounded-lg text-xs font-medium ng-muted hover:opacity-80"
+              >
+                Cancel
+              </button>
+              {repostedLocal && (
+                <button
+                  type="button"
+                  disabled={repostBusy}
+                  onClick={() => void handleRepost(undefined, false)}
+                  className="px-3 h-8 rounded-lg text-xs font-semibold border ng-border text-rose-400 hover:bg-rose-500/10 disabled:opacity-50"
+                >
+                  Undo repost
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={repostBusy}
+                onClick={() => void handleRepost(repostNote, repostedLocal)}
+                className="px-3.5 h-8 rounded-lg text-xs font-semibold bg-emerald-500 text-white hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {repostBusy ? 'Saving...' : repostedLocal ? 'Save note' : 'Repost now'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Bottom horizontal quick actions bar (100% Nanogram original actions) */}
         <div className="border-t border-white/10 pt-3 px-3 overflow-x-auto no-scrollbar shrink-0">
           <div className="flex items-start gap-3 min-w-max">
@@ -520,7 +592,7 @@ export function ShareModal({
               icon={Repeat2}
               label={repostedLocal ? 'Reposted' : 'Repost'}
               active={repostedLocal}
-              onClick={() => void handleRepost()}
+              onClick={() => setRepostComposerOpen((open) => !open)}
             />
             <ShareActionIcon
               icon={AtSign}

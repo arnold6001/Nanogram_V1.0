@@ -3247,22 +3247,33 @@ async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDir
       params.userText
     );
 
-    // Instant sub-10ms fast-path for deterministic facts, owner info, live Nanogram stats,
-    // memory commands, math, conversions, timezones, greetings, Swahili, and app help!
+    // Instant fast-path ONLY for Nanogram-specific commands/stats/app help/owner info/math/memory commands.
+    // All general knowledge, current events, Kenya news, coding, homework, and conversational queries go to Gemini with Google Search grounding.
+    const isDeterministicLocalCommand =
+      Boolean(learned) ||
+      forgotCount > 0 ||
+      isNanogramQuery ||
+      /^\s*(hi|hello|hey|sasa|mambo|habari|niaje|yo|good\s+(morning|afternoon|evening))\b[!?. ]*$/i.test(
+        params.userText.trim()
+      ) ||
+      /\b(what\s+is|calculate|solve|convert)\b[\s\d+\-*/().%]+/i.test(params.userText) &&
+        /^[\s\w+\-*/().%=$,?]+$/.test(params.userText);
+
     if (
       !localResult.isGenericCatchAll &&
       params.mediaKind !== 'image' &&
       !hasUrl &&
       !wantsExplicitWebSearch &&
-      (responseMode === 'fast' || isNanogramQuery)
+      isDeterministicLocalCommand
     ) {
       return insertBotMessage(bot.id, params.viewerId, localResult.text, params.viewerMessageId);
     }
 
     const ai = getGeminiClient();
+    let geminiErrorMessage = '';
     if (ai) {
       try {
-        const historyLimit = responseMode === 'fast' ? 6 : 12;
+        const historyLimit = 12;
         const recentRows = db
           .prepare(`
             SELECT sender_id, body, media_kind
@@ -3281,7 +3292,7 @@ async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDir
         const history = recentRows.reverse();
         const speedDirective =
           responseMode === 'fast'
-            ? '\nFAST CHAT MODE: Give a direct, accurate, concise answer right away (1 short paragraph or crisp bullets).'
+            ? '\nFAST CHAT MODE: Give a direct, accurate, well-formatted conversational answer.'
             : '';
         const systemInstruction = `${buildSelfAwareSystemPrompt(params.viewerId, turnNotes)}${speedDirective}`;
         const latestImage =
@@ -3292,7 +3303,7 @@ async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDir
           params.userText,
           latestImage
         );
-        const attachSearch = shouldAttachGoogleSearch(params.userText, responseMode);
+        const attachSearch = shouldAttachGoogleSearch(params.userText, responseMode) || !isNanogramQuery;
         const tools: Array<{ type: 'google_search' | 'url_context' }> = hasUrl
           ? [{ type: 'google_search' }, { type: 'url_context' }]
           : [{ type: 'google_search' }];
@@ -3329,13 +3340,13 @@ async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDir
                   model: NANO_AI_MODEL,
                   withTools: attachSearch,
                   thinking: 'minimal',
-                  timeoutMs: 7500,
+                  timeoutMs: 18000,
                 },
                 {
                   model: NANO_AI_FALLBACK_MODEL,
-                  withTools: hasUrl,
+                  withTools: attachSearch || hasUrl,
                   thinking: 'low',
-                  timeoutMs: 6500,
+                  timeoutMs: 16000,
                 },
               ]
             : [
@@ -3343,13 +3354,13 @@ async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDir
                   model: NANO_AI_MODEL,
                   withTools: attachSearch,
                   thinking: 'low',
-                  timeoutMs: 14000,
+                  timeoutMs: 22000,
                 },
                 {
                   model: NANO_AI_FALLBACK_MODEL,
                   withTools: attachSearch || hasUrl,
                   thinking: 'low',
-                  timeoutMs: 12000,
+                  timeoutMs: 18000,
                 },
               ];
 
@@ -3400,52 +3411,33 @@ async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDir
           lastFailedApiKey = getConfiguredApiKey();
           lastInvalidKeyAt = Date.now();
           lastKeyInvalidReason = 'API key needs updating in Settings > Secrets';
+          geminiErrorMessage =
+            'Nano AI could not connect because the Gemini API key is invalid or expired. An admin can update GEMINI_API_KEY in Settings > Secrets.';
+        } else {
+          geminiErrorMessage =
+            'Nano AI is temporarily unavailable right now. Please try asking again in a moment.';
         }
         console.warn(
-          `[Nano AI] Gemini fallback (${details.status || 'error'}${details.reason ? ` ${details.reason}` : ''}): ${details.message}`
+          `[Nano AI] Gemini error (${details.status || 'error'}${details.reason ? ` ${details.reason}` : ''}): ${details.message}`
         );
       }
+    } else {
+      geminiErrorMessage =
+        'Nano AI needs a valid GEMINI_API_KEY configured by the admin in Settings > Secrets to answer live questions.';
     }
 
-    // If local matched (e.g. deep mode non-Nanogram fallback or URL), return it right away unless generic catch-all
-    if (!localResult.isGenericCatchAll) {
+    // For Nanogram-specific or deterministic local matches, still serve the accurate local reply.
+    if (!localResult.isGenericCatchAll && isNanogramQuery) {
       return insertBotMessage(bot.id, params.viewerId, localResult.text, params.viewerMessageId);
     }
 
-    const fellIntoGenericCatchAll =
-      !isNanogramQuery &&
-      params.userText.trim().length >= 3 &&
-      localResult.isGenericCatchAll;
-
-    if (fellIntoGenericCatchAll) {
-      const liveWebAnswer = await withTimeout(
-        fetchLiveGoogleAndWebAnswer(params.userText),
-        4500,
-        'Live web search'
-      ).catch(() => null);
-      if (liveWebAnswer) {
-        return insertBotMessage(bot.id, params.viewerId, liveWebAnswer, params.viewerMessageId);
-      }
-      // Retry with static encyclopedia / coding guides if live web search didn't match
-      const offlineKnowledgeReply = generateSelfAwareLocalReply({
-        viewerId: params.viewerId,
-        userText: params.userText,
-        lastBotText: prevBotRow?.body || '',
-        mediaKind: params.mediaKind,
-        hasSharedPost: params.hasSharedPost,
-        learned,
-        forgotCount,
-        skipStaticEncyclopedia: false,
-      });
-      return insertBotMessage(
-        bot.id,
-        params.viewerId,
-        offlineKnowledgeReply.text,
-        params.viewerMessageId
-      );
-    }
-
-    return insertBotMessage(bot.id, params.viewerId, localResult.text, params.viewerMessageId);
+    // Clean conversational error fallback — no raw Wikipedia dumps!
+    return insertBotMessage(
+      bot.id,
+      params.viewerId,
+      geminiErrorMessage || 'I ran into a hiccup answering that. Please try again in a moment.',
+      params.viewerMessageId
+    );
   } finally {
     setBotTyping(bot.id, params.viewerId, false);
   }

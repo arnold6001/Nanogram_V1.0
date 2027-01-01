@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDb } from '../db.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
-import { createAndPushNotification } from '../notifications.ts';
+import { createAndPushNotification, retractUnreadRepostNotification } from '../notifications.ts';
 import { hydratePost } from './social.ts';
 
 const router = Router();
@@ -85,7 +85,19 @@ function readUserPreferences(userId: number) {
   }
 }
 
-// POST /api/posts/:id/repost — toggle repost on any visible post or insight
+function areRepostsGloballyEnabled(db: ReturnType<typeof getDb>): boolean {
+  try {
+    const row = db
+      .prepare("SELECT value FROM app_config WHERE key = 'reposts_enabled'")
+      .get() as { value: string } | undefined;
+    if (!row) return true;
+    return row.value !== 'false' && row.value !== '0';
+  } catch {
+    return true;
+  }
+}
+
+// POST /api/posts/:id/repost — creates an independent repost copy (Post or Insight) owned by the reposter
 router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
   const postId = Number(req.params.id);
   if (!Number.isInteger(postId) || postId <= 0) {
@@ -94,10 +106,38 @@ router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
   }
   const db = getDb();
   const post = db
-    .prepare('SELECT id, user_id, caption, allow_reuse, is_archived FROM posts WHERE id = ?')
-    .get(postId) as
-    | { id: number; user_id: number; caption: string; allow_reuse: number; is_archived: number }
-    | undefined;
+    .prepare(
+      `SELECT p.*, COALESCE(u.is_private, 0) AS author_is_private
+       FROM posts p
+       JOIN users u ON u.id = p.user_id
+       WHERE p.id = ?`
+    )
+    .get(postId) as (Record<string, unknown> & {
+    id: number;
+    user_id: number;
+    post_type: 'post' | 'insight';
+    caption: string;
+    media_url: string;
+    media_kind: 'image' | 'video';
+    media_type?: string;
+    media_gallery?: string;
+    location?: string;
+    fit_mode?: string;
+    prompt_text?: string;
+    audio_url?: string;
+    audio_title?: string;
+    audio_artist?: string;
+    audio_cover?: string;
+    audio_start_sec?: number;
+    audio_duration_sec?: number;
+    filter_used?: string;
+    allow_reuse: number;
+    is_archived: number;
+    author_is_private: number;
+    original_post_id?: number | null;
+    original_author_id?: number | null;
+  }) | undefined;
+
   if (!post || (post.is_archived === 1 && post.user_id !== req.user!.id)) {
     res.status(404).json({ error: 'Post not found.' });
     return;
@@ -105,34 +145,144 @@ router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
 
   const viewerId = req.user!.id;
   const existing = db
-    .prepare('SELECT 1 FROM reposts WHERE user_id = ? AND post_id = ?')
-    .get(viewerId, postId);
+    .prepare('SELECT user_id, post_id, copied_post_id FROM reposts WHERE user_id = ? AND post_id = ?')
+    .get(viewerId, postId) as { user_id: number; post_id: number; copied_post_id: number | null } | undefined;
+
+  const rawNote = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 2200) : '';
+  const updateOnlyNote = Boolean(req.body?.updateNote && existing);
 
   let isReposted = false;
-  if (existing) {
-    db.prepare('DELETE FROM reposts WHERE user_id = ? AND post_id = ?').run(viewerId, postId);
+  let repostNote = '';
+  let copiedPostId: number | null = existing?.copied_post_id ?? null;
+
+  if (existing && !updateOnlyNote) {
+    // Undo repost: always allowed even if global toggle is OFF or user is restricted.
+    // Deletes ONLY the reposter's independent copy and ledger entry; original post stays untouched.
+    const tx = db.transaction(() => {
+      db.prepare('DELETE FROM reposts WHERE user_id = ? AND post_id = ?').run(viewerId, postId);
+      if (existing.copied_post_id && existing.copied_post_id !== postId) {
+        const ownCopy = db
+          .prepare('SELECT id FROM posts WHERE id = ? AND user_id = ?')
+          .get(existing.copied_post_id, viewerId) as { id: number } | undefined;
+        if (ownCopy) {
+          db.prepare('DELETE FROM likes WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM comments WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM saved_posts WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM post_hashtags WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM post_tags WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM post_poll_votes WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM post_views WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM notifications WHERE post_id = ?').run(ownCopy.id);
+          db.prepare('DELETE FROM posts WHERE id = ? AND user_id = ?').run(ownCopy.id, viewerId);
+        }
+      }
+    });
+    tx();
+    retractUnreadRepostNotification(post.user_id, viewerId, postId);
     isReposted = false;
+    copiedPostId = null;
   } else {
+    if (!areRepostsGloballyEnabled(db)) {
+      res.status(403).json({ error: 'Reposting is temporarily disabled by administrators.' });
+      return;
+    }
+    const actorRow = db
+      .prepare('SELECT COALESCE(repost_restricted, 0) AS repost_restricted FROM users WHERE id = ?')
+      .get(viewerId) as { repost_restricted: number } | undefined;
+    if (actorRow?.repost_restricted === 1) {
+      res.status(403).json({ error: 'Your account is currently restricted from reposting.' });
+      return;
+    }
     if (post.allow_reuse === 0 && post.user_id !== viewerId) {
       res.status(403).json({ error: 'Reuse is turned off for this post.' });
       return;
     }
-    db.prepare('INSERT INTO reposts (user_id, post_id, created_at) VALUES (?, ?, ?)').run(
-      viewerId,
-      postId,
-      Date.now()
-    );
-    isReposted = true;
-    if (post.user_id !== viewerId) {
-      createAndPushNotification({
-        recipientId: post.user_id,
-        actorId: viewerId,
-        type: 'share',
-        title: `${req.user!.display_name} reposted your post`,
-        body: post.caption ? post.caption.slice(0, 90) : 'Tap to view your post.',
-        targetUrl: `/post/${postId}`,
-        postId,
+
+    const now = Date.now();
+    const rootPostId = post.original_post_id || post.id;
+    const rootAuthorId = post.original_author_id || post.user_id;
+
+    if (updateOnlyNote && existing) {
+      db.prepare('UPDATE reposts SET note = ? WHERE user_id = ? AND post_id = ?').run(
+        rawNote,
+        viewerId,
+        postId
+      );
+      if (existing.copied_post_id) {
+        db.prepare('UPDATE posts SET caption = ? WHERE id = ? AND user_id = ?').run(
+          rawNote || post.caption || '',
+          existing.copied_post_id,
+          viewerId
+        );
+      }
+      repostNote = rawNote;
+      isReposted = true;
+      copiedPostId = existing.copied_post_id;
+    } else {
+      const nextCaption = rawNote || post.caption || '';
+      const createTx = db.transaction(() => {
+        // Insert an independent copy in posts owned by the reposter
+        const copyRes = db
+          .prepare(
+            `INSERT INTO posts (
+               user_id, post_type, caption, media_url, media_kind, media_type,
+               media_gallery, location, fit_mode, prompt_text,
+               audio_url, audio_title, audio_artist, audio_cover, audio_start_sec, audio_duration_sec,
+               filter_used, shares_count, is_pinned, is_archived, is_views_public,
+               original_post_id, original_author_id, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?)`
+          )
+          .run(
+            viewerId,
+            post.post_type || 'post',
+            nextCaption,
+            post.media_url || '',
+            post.media_kind || 'image',
+            post.media_type || post.media_kind || 'image',
+            post.media_gallery || '',
+            post.location || '',
+            post.fit_mode || 'cover',
+            post.prompt_text || '',
+            post.audio_url || '',
+            post.audio_title || '',
+            post.audio_artist || '',
+            post.audio_cover || '',
+            Number.isFinite(Number(post.audio_start_sec)) ? Number(post.audio_start_sec) : 0,
+            Number.isFinite(Number(post.audio_duration_sec)) ? Number(post.audio_duration_sec) : 15,
+            post.filter_used || '',
+            rootPostId,
+            rootAuthorId,
+            now
+          );
+        const newPostId = Number(copyRes.lastInsertRowid);
+
+        db.prepare(
+          'INSERT INTO reposts (user_id, post_id, note, copied_post_id, created_at) VALUES (?, ?, ?, ?, ?)'
+        ).run(viewerId, postId, rawNote, newPostId, now);
+
+        return newPostId;
       });
+      copiedPostId = createTx();
+      repostNote = rawNote;
+      isReposted = true;
+
+      // Notify original creator ONLY if reposting someone else's public post or Insight
+      const notifyTargetId = rootAuthorId !== viewerId ? rootAuthorId : post.user_id;
+      if (notifyTargetId !== viewerId && post.author_is_private === 0 && post.is_archived === 0) {
+        const label = post.post_type === 'insight' ? 'Insight' : 'post';
+        const notifBody = rawNote
+          ? `reposted your ${label}: '${rawNote.slice(0, 140)}'`
+          : `reposted your ${label}`;
+        createAndPushNotification({
+          recipientId: notifyTargetId,
+          actorId: viewerId,
+          type: 'share',
+          title: `@${req.user!.username} reposted your ${label}`,
+          body: notifBody,
+          targetUrl: `/post/${postId}`,
+          postId,
+        });
+      }
     }
   }
 
@@ -140,27 +290,146 @@ router.post('/posts/:id/repost', requireAuth, (req: AuthedRequest, res) => {
     .prepare('SELECT COUNT(*) AS cnt FROM reposts WHERE post_id = ?')
     .get(postId) as { cnt: number };
 
-  res.json({ isReposted, repostsCount: countRow.cnt });
+  res.json({ isReposted, repostsCount: countRow.cnt, note: repostNote, copiedPostId });
+});
+
+// POST /api/chronicles/:id/repost — creates an independent 24h Chronicle copy owned by the reposter
+router.post('/chronicles/:id/repost', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid Chronicle ID.' });
+    return;
+  }
+  const db = getDb();
+  if (!areRepostsGloballyEnabled(db)) {
+    res.status(403).json({ error: 'Reposting is temporarily disabled by administrators.' });
+    return;
+  }
+  const viewerId = req.user!.id;
+  const actorRow = db
+    .prepare('SELECT COALESCE(repost_restricted, 0) AS repost_restricted FROM users WHERE id = ?')
+    .get(viewerId) as { repost_restricted: number } | undefined;
+  if (actorRow?.repost_restricted === 1) {
+    res.status(403).json({ error: 'Your account is currently restricted from reposting.' });
+    return;
+  }
+
+  const now = Date.now();
+  const source = db
+    .prepare(
+      `SELECT c.*, COALESCE(u.is_private, 0) AS author_is_private
+       FROM chronicles c
+       JOIN users u ON u.id = c.user_id
+       WHERE c.id = ? AND c.expires_at > ?`
+    )
+    .get(chronicleId, now) as
+    | {
+        id: number;
+        user_id: number;
+        caption: string;
+        media_url: string;
+        media_kind: 'image' | 'video';
+        audio_url: string;
+        audio_title: string;
+        audio_artist: string;
+        editor_meta: string;
+        prompt_id: string;
+        prompt_text: string;
+        unlock_at: number | null;
+        author_is_private: number;
+        original_chronicle_id: number | null;
+        original_author_id: number | null;
+      }
+    | undefined;
+
+  if (!source) {
+    res.status(404).json({ error: 'Chronicle not found or expired.' });
+    return;
+  }
+  if (source.unlock_at && source.unlock_at > now && source.user_id !== viewerId) {
+    res.status(403).json({ error: 'Cannot repost a locked Time-Capsule Chronicle.' });
+    return;
+  }
+
+  const rawCaption = typeof req.body?.caption === 'string' ? req.body.caption.trim().slice(0, 200) : '';
+  const rootChronicleId = source.original_chronicle_id || source.id;
+  const rootAuthorId = source.original_author_id || source.user_id;
+  const expiresAt = now + 24 * 60 * 60 * 1000;
+
+  const insertRes = db
+    .prepare(
+      `INSERT INTO chronicles (
+         user_id, caption, media_url, media_kind,
+         audio_url, audio_title, audio_artist,
+         editor_meta, audience, prompt_id, prompt_text,
+         original_chronicle_id, original_author_id,
+         expires_at, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'public', ?, ?, ?, ?, ?, ?)`
+    )
+    .run(
+      viewerId,
+      rawCaption || source.caption || '',
+      source.media_url || '',
+      source.media_kind || 'image',
+      source.audio_url || '',
+      source.audio_title || '',
+      source.audio_artist || '',
+      source.editor_meta || '',
+      source.prompt_id || '',
+      source.prompt_text || '',
+      rootChronicleId,
+      rootAuthorId,
+      expiresAt,
+      now
+    );
+
+  const newChronicleId = Number(insertRes.lastInsertRowid);
+
+  // Notify original creator via in-app + OneSignal push
+  const notifyTargetId = rootAuthorId !== viewerId ? rootAuthorId : source.user_id;
+  if (notifyTargetId !== viewerId && source.author_is_private === 0) {
+    createAndPushNotification({
+      recipientId: notifyTargetId,
+      actorId: viewerId,
+      type: 'share',
+      title: `@${req.user!.username} reposted your Chronicle`,
+      body: rawCaption
+        ? `reposted your Chronicle: '${rawCaption.slice(0, 120)}'`
+        : 'reposted your Chronicle',
+      targetUrl: '/',
+    });
+  }
+
+  res.status(201).json({ ok: true, chronicleId: newChronicleId, expiresAt });
 });
 
 // GET /api/users/:username/reposts — list reposted posts on a member's profile
 router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) => {
   const username = String(req.params.username || '').trim().toLowerCase();
   const db = getDb();
-  const target = db
-    .prepare('SELECT id, is_banned, is_private FROM users WHERE LOWER(username) = ?')
-    .get(username) as { id: number; is_banned: number; is_private: number } | undefined;
-  if (!target || target.is_banned === 1) {
+  const targetUser = db
+    .prepare('SELECT id, username, display_name, avatar_url, is_banned, is_private FROM users WHERE LOWER(username) = ?')
+    .get(username) as
+    | {
+        id: number;
+        username: string;
+        display_name: string;
+        avatar_url: string;
+        is_banned: number;
+        is_private: number;
+      }
+    | undefined;
+  if (!targetUser || targetUser.is_banned === 1) {
     res.status(404).json({ error: 'Profile not found.' });
     return;
   }
 
   const viewerId = req.user!.id;
   const canView =
-    viewerId === target.id ||
-    target.is_private !== 1 ||
+    viewerId === targetUser.id ||
+    targetUser.is_private !== 1 ||
     Boolean(
-      db.prepare('SELECT 1 FROM nantags WHERE follower_id = ? AND following_id = ?').get(viewerId, target.id)
+      db.prepare('SELECT 1 FROM nantags WHERE follower_id = ? AND following_id = ?').get(viewerId, targetUser.id)
     );
   if (!canView) {
     res.json({ posts: [] });
@@ -173,8 +442,10 @@ router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) =>
       SELECT p.id, p.user_id, p.post_type, p.caption, p.media_url, p.media_kind, p.media_gallery, p.location, p.is_pinned,
              p.audio_url, p.audio_title, p.audio_artist, p.audio_cover, p.audio_start_sec, p.audio_duration_sec,
              p.is_archived, p.hide_likes, p.hide_shares, p.comments_disabled, p.allow_reuse, p.fit_mode,
-             p.prompt_text, p.poll_question, p.poll_option_a, p.poll_option_b,
+             p.is_views_public, p.prompt_text, p.poll_question, p.poll_option_a, p.poll_option_b,
              p.shares_count, p.created_at,
+             r.created_at AS reposted_at,
+             COALESCE(r.note, '') AS repost_note,
              u.username, u.display_name, u.avatar_url, u.has_badge,
              (SELECT COUNT(*) FROM likes l WHERE l.post_id = p.id) AS likes_count,
              (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comments_count,
@@ -197,11 +468,23 @@ router.get('/users/:username/reposts', requireAuth, (req: AuthedRequest, res) =>
       LIMIT 60
       `
     )
-    .all(viewerId, viewerId, viewerId, viewerId, target.id, viewerId, viewerId) as Parameters<
-    typeof hydratePost
-  >[0][];
+    .all(viewerId, viewerId, viewerId, viewerId, targetUser.id, viewerId, viewerId) as Array<
+    Parameters<typeof hydratePost>[0] & { reposted_at: number; repost_note: string }
+  >;
 
-  res.json({ posts: rows.map((row) => hydratePost(row, viewerId)) });
+  res.json({
+    posts: rows.map((row) => ({
+      ...hydratePost(row, viewerId),
+      repostedBy: {
+        id: targetUser.id,
+        username: targetUser.username,
+        displayName: targetUser.display_name,
+        avatarUrl: targetUser.avatar_url,
+        repostedAt: row.reposted_at,
+        note: row.repost_note || '',
+      },
+    })),
+  });
 });
 
 // GET /api/users/:username/highlights — Chronicle highlights for a profile

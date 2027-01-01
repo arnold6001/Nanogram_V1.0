@@ -230,6 +230,47 @@ function firstLyricSnippet(raw: string): string {
   return parsed.lines[0]?.text || '';
 }
 
+/**
+ * Computes the active lyric index smoothly synced to the audio playback currentTime.
+ * - If LRC timestamps fall inside the playable clip window, matches timestamps with beat lookahead.
+ * - If LRC timestamps belong to a full track (>30s) or lyrics are plain text, smoothly distributes
+ *   lines proportionally across the active clip duration (e.g. 30s preview) so progression never lags.
+ */
+function computeActiveLyricIndex(
+  parsed: { isSynced: boolean; lines: SyncedLyricLine[] },
+  currentTimeSec: number,
+  clipStartSec = 0,
+  clipLengthSec = 30
+): number {
+  const lines = parsed.lines;
+  if (lines.length === 0) return 0;
+
+  const safeLen = Math.max(5, clipLengthSec || 30);
+  const clipEndSec = clipStartSec + safeLen;
+
+  if (parsed.isSynced) {
+    const hasTimestampsInClip = lines.some(
+      (l) => l.timeSec >= Math.max(0, clipStartSec - 2) && l.timeSec <= clipEndSec + 2
+    );
+    if (hasTimestampsInClip && lines[0].timeSec <= clipEndSec) {
+      let idx = 0;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].timeSec <= currentTimeSec + 0.18) {
+          idx = i;
+        } else {
+          break;
+        }
+      }
+      return idx;
+    }
+  }
+
+  // Fallback proportional progression smoothly synced to the clip playback clock
+  const elapsed = Math.max(0, currentTimeSec - clipStartSec);
+  const progress = Math.min(0.9999, elapsed / safeLen);
+  return Math.min(lines.length - 1, Math.floor(progress * lines.length));
+}
+
 function formatAudioTime(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
   const total = Math.floor(seconds);
@@ -334,6 +375,7 @@ export function NotesBar({
   const [muted, setMuted] = useState(false);
   const [audioError, setAudioError] = useState('');
   const activeLyricRef = useRef<HTMLParagraphElement | null>(null);
+  const lyricsScrollRef = useRef<HTMLDivElement | null>(null);
 
   const isCloudReady = Boolean(user);
   const isInbox = variant === 'inbox';
@@ -483,6 +525,32 @@ export function NotesBar({
   }, [muted]);
 
   useEffect(() => () => stopAudio(), []);
+
+  // Smooth ~60fps audio clock while playing so live lyrics never lag behind 250ms timeupdate ticks
+  useEffect(() => {
+    if (!playingId) return;
+    let rafId = 0;
+    const tick = () => {
+      const el = audioRef.current;
+      if (el && !el.paused) {
+        const now = el.currentTime || 0;
+        const clip = activeClipRef.current;
+        if (clip && now >= clip.endSec - 0.08) {
+          try {
+            el.currentTime = clip.startSec;
+            setAudioCurrentTime(clip.startSec);
+          } catch {
+            setAudioCurrentTime(now);
+          }
+        } else {
+          setAudioCurrentTime(now);
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playingId]);
 
   useEffect(() => {
     if (!composerOpen) return;
@@ -750,23 +818,26 @@ export function NotesBar({
   );
 
   const activeLyricIndex = useMemo(() => {
-    if (!parsedViewerLyrics.isSynced || parsedViewerLyrics.lines.length === 0) return -1;
-    let idx = -1;
-    for (let i = 0; i < parsedViewerLyrics.lines.length; i++) {
-      if (parsedViewerLyrics.lines[i].timeSec <= audioCurrentTime + 0.25) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    return idx;
-  }, [parsedViewerLyrics, audioCurrentTime]);
+    if (parsedViewerLyrics.lines.length === 0) return -1;
+    return computeActiveLyricIndex(
+      parsedViewerLyrics,
+      audioCurrentTime,
+      selectedNote?.clipStartSec || 0,
+      selectedNote?.clipLengthSec || Math.min(30, audioDuration || 30)
+    );
+  }, [parsedViewerLyrics, audioCurrentTime, selectedNote?.clipStartSec, selectedNote?.clipLengthSec, audioDuration]);
 
+  // Container-scoped centered scrolling (prevents clipping or pushing the modal avatar/header)
   useEffect(() => {
-    if (activeLyricRef.current) {
-      activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [activeLyricIndex]);
+    const container = lyricsScrollRef.current;
+    const activeEl = activeLyricRef.current;
+    if (!container || !activeEl || activeLyricIndex < 0) return;
+    const targetTop = activeEl.offsetTop - container.clientHeight / 2 + activeEl.clientHeight / 2;
+    container.scrollTo({
+      top: Math.max(0, targetTop),
+      behavior: 'smooth',
+    });
+  }, [activeLyricIndex, selectedNote?.id]);
 
   const handleCopyLyrics = () => {
     if (!selectedNote?.songLyrics) return;
@@ -836,38 +907,124 @@ export function NotesBar({
   const renderBubbleContent = (note: CloudStatusNote, isPlaying: boolean) => {
     const sticker = findSticker(note.stickerId);
     const noteGifUrl = isGifUrl(note.stickerId) ? note.stickerId : '';
-    if (note.songTitle) {
-      const lyricSnippet = firstLyricSnippet(note.songLyrics);
+    const hasSong = Boolean(note.songTitle);
+    const parsedNoteLyrics = hasSong ? parseSyncedLyrics(note.songLyrics || '') : { isSynced: false, lines: [] };
+    const liveLyric = hasSong && parsedNoteLyrics.lines.length > 0
+      ? parsedNoteLyrics.lines[
+          isPlaying
+            ? computeActiveLyricIndex(
+                parsedNoteLyrics,
+                audioCurrentTime,
+                note.clipStartSec || 0,
+                note.clipLengthSec || 30
+              )
+            : 0
+        ]?.text || ''
+      : '';
+    const customNoteText = note.text && note.text !== 'GIF' && note.text !== note.songTitle ? note.text : '';
+    const middleLine = liveLyric || customNoteText;
+
+    // Clean Song + GIF (or Song + Sticker/Text) dual-media stacked card
+    if (hasSong && (noteGifUrl || sticker)) {
       return (
-        <span className="flex flex-col items-center gap-0.5 leading-tight">
-          <span className="inline-flex items-center gap-1 max-w-full">
-            <EqualizerBars playing={isPlaying} />
-            <span className="truncate font-semibold text-[10.5px]">{note.songTitle}</span>
-          </span>
-          <span className="text-[9.5px] opacity-80 truncate max-w-full">
-            {note.songArtist || note.text}
-          </span>
-          {lyricSnippet ? (
-            <span className="text-[9px] opacity-90 italic line-clamp-1 max-w-full">
-              “{lyricSnippet}”
+        <span className="flex flex-col items-stretch gap-1.5 w-full leading-tight">
+          {/* 1. Compact spinning album art + song title & artist ticker */}
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`w-5 h-5 rounded-full overflow-hidden shrink-0 border border-white/25 bg-white/10 flex items-center justify-center ${
+                isPlaying ? 'animate-spin' : ''
+              }`}
+              style={isPlaying ? { animationDuration: '5s' } : undefined}
+            >
+              {note.songCoverUrl ? (
+                <img src={note.songCoverUrl} alt="" className="w-full h-full object-cover" />
+              ) : (
+                <Music className="w-2.5 h-2.5 text-[#7db3ff]" />
+              )}
             </span>
-          ) : noteGifUrl ? (
-            <img src={noteGifUrl} alt="GIF" className="w-8 h-6 object-cover rounded mt-0.5" />
+            <span className="min-w-0 flex-1 text-left">
+              <span className="flex items-center gap-1 min-w-0">
+                {isPlaying && <EqualizerBars playing color="#7db3ff" />}
+                <span className="truncate font-bold text-[10px] text-white block">
+                  {note.songTitle}
+                </span>
+              </span>
+              <span className="text-[8.5px] text-white/65 truncate block">
+                {note.songArtist || 'Playing clip'}
+              </span>
+            </span>
+          </span>
+
+          {/* 2. Centered live lyric line or note text */}
+          {middleLine && (
+            <span className="text-[9.5px] text-center italic text-white/95 line-clamp-1 px-0.5 transition-all">
+              {liveLyric ? `“${liveLyric}”` : `${note.mood ? `${note.mood} ` : ''}${customNoteText}`}
+            </span>
+          )}
+
+          {/* 3. Crisp, properly scaled GIF thumbnail or sticker framed cleanly underneath */}
+          {noteGifUrl ? (
+            <span className="w-full h-[46px] rounded-lg overflow-hidden bg-black/40 border border-white/10 block shrink-0">
+              <img
+                src={noteGifUrl}
+                alt="GIF"
+                className="w-full h-full object-cover block"
+                loading="lazy"
+              />
+            </span>
           ) : sticker ? (
-            <span className="text-[11px] leading-none ng-sticker-anim">{sticker.emoji}</span>
+            <span className="flex justify-center pt-0.5">
+              <span className="text-sm leading-none ng-sticker-anim">{sticker.emoji}</span>
+            </span>
           ) : null}
         </span>
       );
     }
+
+    // Song-only card
+    if (hasSong) {
+      return (
+        <span className="flex flex-col items-center gap-0.5 w-full leading-tight">
+          <span className="inline-flex items-center gap-1 max-w-full">
+            <span
+              className={`w-4 h-4 rounded-full overflow-hidden shrink-0 border border-white/25 bg-white/10 flex items-center justify-center ${
+                isPlaying ? 'animate-spin' : ''
+              }`}
+              style={isPlaying ? { animationDuration: '5s' } : undefined}
+            >
+              {note.songCoverUrl ? (
+                <img src={note.songCoverUrl} alt="" className="w-full h-full object-cover" />
+              ) : (
+                <Music className="w-2.5 h-2.5 text-[#7db3ff]" />
+              )}
+            </span>
+            <EqualizerBars playing={isPlaying} color="#7db3ff" />
+            <span className="truncate font-semibold text-[10px]">{note.songTitle}</span>
+          </span>
+          <span className="text-[9px] opacity-75 truncate max-w-full">
+            {note.songArtist || customNoteText}
+          </span>
+          {middleLine && (
+            <span className="text-[9px] opacity-95 italic line-clamp-1 max-w-full">
+              {liveLyric ? `“${liveLyric}”` : customNoteText}
+            </span>
+          )}
+        </span>
+      );
+    }
+
+    // GIF-only or Text-only note
     return (
-      <span className="flex flex-col items-center gap-0.5">
+      <span className="flex flex-col items-center gap-1 w-full">
         {noteGifUrl ? (
-          <img src={noteGifUrl} alt="GIF" className="w-14 h-10 object-cover rounded-lg shadow-sm" />
+          <span className="w-full h-[46px] rounded-lg overflow-hidden bg-black/35 border border-white/10 block shrink-0">
+            <img src={noteGifUrl} alt="GIF" className="w-full h-full object-cover block" loading="lazy" />
+          </span>
         ) : (
           sticker && <span className="text-base leading-none ng-sticker-anim">{sticker.emoji}</span>
         )}
-        {(!noteGifUrl || (note.text && note.text !== 'GIF')) && (
-          <span className="line-clamp-3 break-words">
+        {(!noteGifUrl || customNoteText) && (
+          <span className="line-clamp-2 break-words text-[10.5px] leading-tight">
             {note.mood ? `${note.mood} ` : ''}
             {note.text}
           </span>
@@ -893,19 +1050,32 @@ export function NotesBar({
             : 'ng-surface border ng-border rounded-2xl px-3.5 py-3 overflow-x-auto no-scrollbar'
         }
       >
-        <div className="flex items-end gap-4 min-w-max">
+        <div className="flex items-end gap-3.5 min-w-max">
           {/* Your Note bubble */}
-          <div className="flex flex-col items-center gap-1.5 w-[86px] shrink-0 group">
-            <div className="relative pt-11 flex flex-col items-center">
+          {(() => {
+            const myHasDualMedia = Boolean(myNote?.songTitle && isGifUrl(myNote?.stickerId));
+            const myColWidth = myHasDualMedia || (myNote && isGifUrl(myNote.stickerId)) ? 'w-[130px]' : myNote?.songTitle ? 'w-[114px]' : 'w-[90px]';
+            const myDotBg =
+              myNote && findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))
+                ? findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))!.dotColor
+                : myNote
+                  ? resolveNoteTheme(myNote).dotColor
+                  : '#252b32';
+            return (
+          <div className={`flex flex-col items-center gap-1.5 ${myColWidth} shrink-0 group`}>
+            <div className="flex flex-col items-center w-full">
               <button
                 type="button"
                 onClick={openComposer}
-                className={`absolute top-0 left-1/2 -translate-x-1/2 w-[86px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 ${
-                  myNote
-                    ? `${resolveNoteTheme(myNote).className} ${resolveNoteStyleClass(myNote.noteStyle)}`
-                    : 'ng-note-bubble'
+                className={`relative w-full max-w-[130px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 overflow-hidden ${
+                  myHasDualMedia
+                    ? 'backdrop-blur-md bg-[#121722]/90 border border-white/15 shadow-lg text-white'
+                    : myNote
+                      ? `${resolveNoteTheme(myNote).className} ${resolveNoteStyleClass(myNote.noteStyle)}`
+                      : 'ng-note-bubble'
                 }`}
                 style={(() => {
+                  if (myHasDualMedia) return undefined;
                   const sw = findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id));
                   return myNote && sw ? { background: sw.bg, color: sw.textColor } : undefined;
                 })()}
@@ -925,31 +1095,19 @@ export function NotesBar({
                     <span>Note...</span>
                   </span>
                 )}
-                <span
-                  aria-hidden="true"
-                  className="absolute -bottom-1 left-4 w-2.5 h-2.5 rounded-full"
-                  style={{
-                    backgroundColor:
-                      myNote && findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))
-                        ? findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))!.dotColor
-                        : myNote
-                          ? resolveNoteTheme(myNote).dotColor
-                          : '#252b32',
-                  }}
-                />
-                <span
-                  aria-hidden="true"
-                  className="absolute -bottom-2.5 left-5 w-1.5 h-1.5 rounded-full"
-                  style={{
-                    backgroundColor:
-                      myNote && findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))
-                        ? findBubbleSwatch(customBubbleColor || loadSavedBubbleColor(user?.id))!.dotColor
-                        : myNote
-                          ? resolveNoteTheme(myNote).dotColor
-                          : '#252b32',
-                  }}
-                />
               </button>
+
+              {/* Thought-bubble tail dots cleanly stacked BETWEEN card and avatar (zero overlap) */}
+              <div className="relative h-3 w-full flex flex-col items-center pointer-events-none" aria-hidden="true">
+                <span
+                  className="w-2.5 h-2.5 rounded-full -mt-1 mr-6"
+                  style={{ backgroundColor: myHasDualMedia ? 'rgba(30,41,59,0.9)' : myDotBg }}
+                />
+                <span
+                  className="w-1.5 h-1.5 rounded-full mt-0.5 mr-4"
+                  style={{ backgroundColor: myHasDualMedia ? 'rgba(30,41,59,0.85)' : myDotBg }}
+                />
+              </div>
 
               <div className="relative">
                 {(() => {
@@ -1057,21 +1215,29 @@ export function NotesBar({
               </span>
             </div>
           </div>
+            );
+          })()}
 
           {/* Other live notes */}
           {otherNotes.map((note) => {
             const theme = resolveNoteTheme(note);
             const isPlaying = playingId === `note:${note.id}`;
+            const hasDualMedia = Boolean(note.songTitle && isGifUrl(note.stickerId));
+            const colWidth = hasDualMedia || isGifUrl(note.stickerId) ? 'w-[130px]' : note.songTitle ? 'w-[114px]' : 'w-[90px]';
             return (
               <div
                 key={note.id}
-                className="flex flex-col items-center gap-1.5 w-[86px] shrink-0 group"
+                className={`flex flex-col items-center gap-1.5 ${colWidth} shrink-0 group`}
               >
-                <div className="relative pt-11 flex flex-col items-center">
+                <div className="flex flex-col items-center w-full">
                   <button
                     type="button"
                     onClick={() => openNoteViewer(note)}
-                    className={`absolute top-0 left-1/2 -translate-x-1/2 w-[86px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 ${theme.className} ${resolveNoteStyleClass(note.noteStyle)}`}
+                    className={`relative w-full max-w-[130px] px-2 py-2 rounded-[18px] text-[11px] leading-[1.2] font-medium text-center transition-transform group-hover:-translate-y-0.5 z-10 overflow-hidden ${
+                      hasDualMedia
+                        ? 'backdrop-blur-md bg-[#121722]/90 border border-white/15 shadow-lg text-white'
+                        : `${theme.className} ${resolveNoteStyleClass(note.noteStyle)}`
+                    }`}
                     title={
                       note.songTitle
                         ? `${note.songTitle} · ${note.songArtist}`
@@ -1079,17 +1245,19 @@ export function NotesBar({
                     }
                   >
                     {renderBubbleContent(note, isPlaying)}
-                    <span
-                      aria-hidden="true"
-                      className="absolute -bottom-1 left-4 w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: theme.dotColor }}
-                    />
-                    <span
-                      aria-hidden="true"
-                      className="absolute -bottom-2.5 left-5 w-1.5 h-1.5 rounded-full"
-                      style={{ backgroundColor: theme.dotColor }}
-                    />
                   </button>
+
+                  {/* Thought-bubble tail dots cleanly stacked BETWEEN card and avatar (zero overlap) */}
+                  <div className="relative h-3 w-full flex flex-col items-center pointer-events-none" aria-hidden="true">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full -mt-1 mr-6"
+                      style={{ backgroundColor: hasDualMedia ? 'rgba(30,41,59,0.9)' : theme.dotColor }}
+                    />
+                    <span
+                      className="w-1.5 h-1.5 rounded-full mt-0.5 mr-4"
+                      style={{ backgroundColor: hasDualMedia ? 'rgba(30,41,59,0.85)' : theme.dotColor }}
+                    />
+                  </div>
 
                   <div className="relative">
                     {(() => {
@@ -2005,12 +2173,13 @@ export function NotesBar({
               </div>
             )}
 
-            {/* Synced or Plain Lyrics Panel */}
+            {/* Synced Live Lyrics Slideshow (centered viewport, never clips or overlaps avatar/header) */}
             {parsedViewerLyrics.lines.length > 0 && (
-              <div className="rounded-2xl ng-surface-alt border ng-border p-3.5 max-h-44 overflow-y-auto space-y-1.5 text-center">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider ng-muted">
-                    {parsedViewerLyrics.isSynced ? 'Synced Lyrics' : 'Lyrics'}
+              <div className="rounded-2xl ng-surface-alt border ng-border p-3 space-y-2 overflow-hidden">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider ng-muted inline-flex items-center gap-1.5">
+                    <EqualizerBars playing={activeViewerPlaying} color="var(--ng-brand-blue)" />
+                    {parsedViewerLyrics.isSynced ? 'Synced Live Lyrics' : 'Lyrics Slideshow'}
                   </span>
                   <button
                     type="button"
@@ -2021,27 +2190,57 @@ export function NotesBar({
                     <span>{copiedLyrics ? 'Copied' : 'Copy'}</span>
                   </button>
                 </div>
-                {parsedViewerLyrics.lines.map((line, index) => {
-                  const isActive = parsedViewerLyrics.isSynced && index === activeLyricIndex;
-                  return (
-                    <p
-                      key={`${index}-${line.text.slice(0, 12)}`}
-                      ref={isActive ? activeLyricRef : undefined}
-                      onClick={() => {
-                        if (parsedViewerLyrics.isSynced && audioRef.current && line.timeSec >= 0) {
-                          audioRef.current.currentTime = line.timeSec;
-                          setAudioCurrentTime(line.timeSec);
-                        }
-                      }}
-                      className={`transition-all leading-relaxed ${
-                        parsedViewerLyrics.isSynced ? 'cursor-pointer' : ''
-                      } ${isActive ? 'text-sm font-bold scale-[1.03]' : 'text-xs ng-muted'}`}
-                      style={isActive ? { color: 'var(--ng-text)' } : undefined}
-                    >
-                      {line.text}
-                    </p>
-                  );
-                })}
+
+                <div className="relative">
+                  <div
+                    ref={lyricsScrollRef}
+                    className="relative h-36 overflow-y-auto no-scrollbar px-2 py-12 space-y-2.5 text-center scroll-smooth"
+                  >
+                    {parsedViewerLyrics.lines.map((line, index) => {
+                      const isActive = index === activeLyricIndex;
+                      const isNear = Math.abs(index - activeLyricIndex) === 1;
+                      return (
+                        <p
+                          key={`${index}-${line.text.slice(0, 12)}`}
+                          ref={isActive ? activeLyricRef : undefined}
+                          onClick={() => {
+                            const clipStart = selectedNote.clipStartSec || 0;
+                            const clipLen = selectedNote.clipLengthSec || Math.min(30, audioDuration || 30);
+                            const clipEnd = clipStart + Math.max(5, clipLen);
+                            const hasTimestampsInClip =
+                              parsedViewerLyrics.isSynced &&
+                              parsedViewerLyrics.lines.some(
+                                (l) => l.timeSec >= Math.max(0, clipStart - 2) && l.timeSec <= clipEnd + 2
+                              );
+                            const targetSec = hasTimestampsInClip && line.timeSec >= 0
+                              ? line.timeSec
+                              : clipStart + (index / Math.max(1, parsedViewerLyrics.lines.length)) * clipLen;
+                            seekPreview(targetSec);
+                          }}
+                          className={`transition-all duration-300 leading-snug cursor-pointer px-2 rounded-lg ${
+                            isActive
+                              ? 'text-[14.5px] font-bold scale-[1.03] opacity-100'
+                              : isNear
+                                ? 'text-[12px] font-medium opacity-55'
+                                : 'text-[11px] opacity-30'
+                          }`}
+                          style={isActive ? { color: '#7db3ff' } : undefined}
+                        >
+                          {line.text}
+                        </p>
+                      );
+                    })}
+                  </div>
+                  {/* Soft fade masks so lines enter/exit smoothly without clipping behind header */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-[var(--ng-surface-alt)] to-transparent"
+                  />
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-[var(--ng-surface-alt)] to-transparent"
+                  />
+                </div>
               </div>
             )}
 
