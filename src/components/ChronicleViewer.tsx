@@ -30,6 +30,7 @@ import {
   Pause,
   Play,
   Plus,
+  Radio,
   Search,
   Send,
   Share2,
@@ -53,6 +54,8 @@ import type {
   ChronicleItem,
   ChroniclePoll,
   ChronicleTextOverlay,
+  GroupChatSummary,
+  PulseRoom,
   UserSummary,
 } from '../types';
 import { Avatar } from './Avatar';
@@ -139,9 +142,15 @@ export function ChronicleViewer({
   // Friend search state shared by Send & Mention sheets
   const [peopleQuery, setPeopleQuery] = useState('');
   const [peopleResults, setPeopleResults] = useState<UserSummary[]>([]);
+  const [shareGroups, setShareGroups] = useState<GroupChatSummary[]>([]);
+  const [sharePulseRooms, setSharePulseRooms] = useState<PulseRoom[]>([]);
   const [sentToIds, setSentToIds] = useState<number[]>([]);
+  const [sentGroupIds, setSentGroupIds] = useState<number[]>([]);
+  const [sentRoomIds, setSentRoomIds] = useState<number[]>([]);
   const [mentionedIds, setMentionedIds] = useState<number[]>([]);
   const [sheetBusyId, setSheetBusyId] = useState<number | null>(null);
+  const [sheetGroupBusyId, setSheetGroupBusyId] = useState<number | null>(null);
+  const [sheetRoomBusyId, setSheetRoomBusyId] = useState<number | null>(null);
 
   const [comments, setComments] = useState<ChronicleCommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -313,6 +322,20 @@ export function ChronicleViewer({
   // Load people list when Send or Mention sheet is open
   useEffect(() => {
     if (!sendOpen && !mentionOpen) return;
+    if (sendOpen) {
+      apiRequest<{ groups: GroupChatSummary[] }>('/api/groups')
+        .then((res) =>
+          setShareGroups(
+            (res.groups || []).filter(
+              (g) => !g.onlyAdminsSend || g.myRole === 'owner' || g.myRole === 'admin'
+            )
+          )
+        )
+        .catch(() => {});
+      apiRequest<{ rooms: PulseRoom[] }>('/api/pulse-rooms')
+        .then((res) => setSharePulseRooms((res.rooms || []).filter((r) => r.isCreator)))
+        .catch(() => {});
+    }
     const timer = window.setTimeout(() => {
       apiRequest<{ users: UserSummary[] }>(
         `/api/users/search?q=${encodeURIComponent(peopleQuery.trim())}`
@@ -617,6 +640,63 @@ export function ChronicleViewer({
       setFeedbackError('Could not send Chronicle.');
     } finally {
       setSheetBusyId(null);
+    }
+  };
+
+  const handleSendChronicleToGroup = async (group: GroupChatSummary) => {
+    if (!currentItem || !currentGroup || sheetGroupBusyId || sentGroupIds.includes(group.id)) return;
+    setSheetGroupBusyId(group.id);
+    try {
+      const shareUrl = buildPublicUrl(`/?chronicle=${currentItem.id}`);
+      const text = currentItem.caption
+        ? `Shared @${currentGroup.user.username}'s Chronicle: "${currentItem.caption.slice(0, 140)}"\n${shareUrl}`
+        : `Shared @${currentGroup.user.username}'s Chronicle!\n${shareUrl}`;
+      const canAttach =
+        currentItem.mediaUrl &&
+        (currentItem.mediaUrl.startsWith('/uploads/') ||
+          currentItem.mediaUrl.startsWith('/api/media/mega/') ||
+          /^https?:\/\//i.test(currentItem.mediaUrl));
+      await apiRequest(`/api/groups/${group.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: text,
+          ...(canAttach && (currentItem.mediaKind === 'image' || currentItem.mediaKind === 'video')
+            ? { mediaUrl: currentItem.mediaUrl, mediaKind: currentItem.mediaKind }
+            : {}),
+        },
+      });
+      setSentGroupIds((prev) => [...prev, group.id]);
+    } catch {
+      setFeedbackError('Could not send Chronicle to group.');
+    } finally {
+      setSheetGroupBusyId(null);
+    }
+  };
+
+  const handleSendChronicleToPulse = async (room: PulseRoom) => {
+    if (!currentItem || !currentGroup || sheetRoomBusyId || sentRoomIds.includes(room.id)) return;
+    setSheetRoomBusyId(room.id);
+    try {
+      const shareUrl = buildPublicUrl(`/?chronicle=${currentItem.id}`);
+      const text = currentItem.caption
+        ? `Shared @${currentGroup.user.username}'s Chronicle: "${currentItem.caption.slice(0, 140)}"\n${shareUrl}`
+        : `Shared @${currentGroup.user.username}'s Chronicle!\n${shareUrl}`;
+      await apiRequest(`/api/pulse-rooms/${room.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: text.slice(0, 580),
+          mediaUrl: currentItem.mediaUrl || '',
+          mediaKind:
+            currentItem.mediaKind === 'image' || currentItem.mediaKind === 'video'
+              ? currentItem.mediaKind
+              : '',
+        },
+      });
+      setSentRoomIds((prev) => [...prev, room.id]);
+    } catch {
+      setFeedbackError('Could not broadcast Chronicle to Pulse Room.');
+    } finally {
+      setSheetRoomBusyId(null);
     }
   };
 
@@ -1797,6 +1877,86 @@ export function ChronicleViewer({
                 />
               </div>
               <div className="flex-1 overflow-y-auto space-y-2 min-h-[140px]">
+                {sendOpen && !mentionOpen && (shareGroups.length > 0 || sharePulseRooms.length > 0) && (
+                  <div className="space-y-1.5 pb-2 border-b border-white/10">
+                    <div className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+                      Groups & Pulse Rooms
+                    </div>
+                    {shareGroups
+                      .filter(
+                        (g) => !peopleQuery.trim() || g.name.toLowerCase().includes(peopleQuery.trim().toLowerCase())
+                      )
+                      .slice(0, 8)
+                      .map((group) => {
+                        const done = sentGroupIds.includes(group.id);
+                        return (
+                          <div key={`cv-grp-${group.id}`} className="flex items-center justify-between gap-3 py-1">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {group.avatarUrl ? (
+                                <img src={group.avatarUrl} alt={group.name} className="w-8 h-8 rounded-xl object-cover shrink-0" />
+                              ) : (
+                                <span className="w-8 h-8 rounded-xl bg-indigo-500/30 text-indigo-200 flex items-center justify-center shrink-0">
+                                  <Users className="w-4 h-4" />
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold truncate">{group.name}</div>
+                                <div className="text-[11px] text-white/55 truncate">Group · {group.membersCount} members</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={done || sheetGroupBusyId === group.id}
+                              onClick={() => void handleSendChronicleToGroup(group)}
+                              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${
+                                done ? 'bg-white/10 text-white/70' : 'bg-[#4f6ef7] hover:bg-[#5f7cff] text-white'
+                              }`}
+                            >
+                              {done ? 'Sent' : sheetGroupBusyId === group.id ? '...' : 'Send'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    {sharePulseRooms
+                      .filter(
+                        (r) => !peopleQuery.trim() || r.title.toLowerCase().includes(peopleQuery.trim().toLowerCase())
+                      )
+                      .slice(0, 6)
+                      .map((room) => {
+                        const done = sentRoomIds.includes(room.id);
+                        return (
+                          <div key={`cv-room-${room.id}`} className="flex items-center justify-between gap-3 py-1">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {room.avatarUrl ? (
+                                <img src={room.avatarUrl} alt={room.title} className="w-8 h-8 rounded-xl object-cover shrink-0" />
+                              ) : (
+                                <span
+                                  className="w-8 h-8 rounded-xl text-white flex items-center justify-center shrink-0"
+                                  style={{ backgroundColor: room.themeColor || '#2563eb' }}
+                                >
+                                  <Radio className="w-4 h-4" />
+                                </span>
+                              )}
+                              <div className="min-w-0">
+                                <div className="text-sm font-semibold truncate">{room.title}</div>
+                                <div className="text-[11px] text-sky-300/80 truncate">Pulse Room · {room.membersCount} members</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={done || sheetRoomBusyId === room.id}
+                              onClick={() => void handleSendChronicleToPulse(room)}
+                              className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${
+                                done ? 'bg-white/10 text-white/70' : 'bg-sky-500 hover:bg-sky-400 text-white'
+                              }`}
+                            >
+                              {done ? 'Posted' : sheetRoomBusyId === room.id ? '...' : 'Post'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
                 {peopleResults.length === 0 ? (
                   <p className="text-xs text-white/50 text-center py-6">No matching members.</p>
                 ) : (

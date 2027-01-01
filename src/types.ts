@@ -616,6 +616,8 @@ export interface PulseRoom {
   title: string;
   description: string;
   themeColor: string;
+  avatarUrl?: string;
+  pinnedMessageId?: number | null;
   membersCount: number;
   messagesCount?: number;
   isMember: boolean;

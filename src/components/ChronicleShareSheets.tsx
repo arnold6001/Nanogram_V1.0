@@ -4,15 +4,18 @@ import {
   ChevronDown,
   Heart,
   Plus,
+  Radio,
   Search,
   Send,
   Star,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { buildPublicUrl } from '../lib/appUrl';
 import { useAuth } from '../context/AuthContext';
-import type { ChronicleHighlight, UserSummary } from '../types';
+import type { ChronicleHighlight, GroupChatSummary, PulseRoom, UserSummary } from '../types';
 import { Avatar } from './Avatar';
 
 interface ChronicleShareSheetProps {
@@ -185,13 +188,34 @@ export function ChronicleAlsoShareSheet({
   const { user } = useAuth();
   const [query, setQuery] = useState('');
   const [users, setUsers] = useState<UserSummary[]>([]);
+  const [groups, setGroups] = useState<GroupChatSummary[]>([]);
+  const [myPulseRooms, setMyPulseRooms] = useState<PulseRoom[]>([]);
   const [sentIds, setSentIds] = useState<number[]>([]);
+  const [sentGroupIds, setSentGroupIds] = useState<number[]>([]);
+  const [sentRoomIds, setSentRoomIds] = useState<number[]>([]);
   const [sendingId, setSendingId] = useState<number | null>(null);
+  const [sendingGroupId, setSendingGroupId] = useState<number | null>(null);
+  const [sendingRoomId, setSendingRoomId] = useState<number | null>(null);
   const [highlightsOpen, setHighlightsOpen] = useState(false);
   const [highlights, setHighlights] = useState<ChronicleHighlight[]>([]);
   const [highlightTitle, setHighlightTitle] = useState('');
   const [highlightSaved, setHighlightSaved] = useState('');
   const [savingHighlight, setSavingHighlight] = useState(false);
+
+  useEffect(() => {
+    apiRequest<{ groups: GroupChatSummary[] }>('/api/groups')
+      .then((res) =>
+        setGroups(
+          (res.groups || []).filter(
+            (g) => !g.onlyAdminsSend || g.myRole === 'owner' || g.myRole === 'admin'
+          )
+        )
+      )
+      .catch(() => {});
+    apiRequest<{ rooms: PulseRoom[] }>('/api/pulse-rooms')
+      .then((res) => setMyPulseRooms((res.rooms || []).filter((r) => r.isCreator)))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -230,6 +254,57 @@ export function ChronicleAlsoShareSheet({
       // ignore transient error
     } finally {
       setSendingId(null);
+    }
+  };
+
+  const buildChronicleText = () => {
+    const url = buildPublicUrl(`/?chronicle=${chronicleId}`);
+    return caption
+      ? `Shared a new Chronicle: "${caption.slice(0, 140)}"\n${url}`
+      : `Shared a new 24h Chronicle!\n${url}`;
+  };
+
+  const sendToGroup = async (group: GroupChatSummary) => {
+    if (sendingGroupId || sentGroupIds.includes(group.id)) return;
+    setSendingGroupId(group.id);
+    try {
+      const canAttach =
+        mediaUrl &&
+        (mediaUrl.startsWith('/uploads/') ||
+          mediaUrl.startsWith('/api/media/mega/') ||
+          /^https?:\/\//i.test(mediaUrl));
+      await apiRequest(`/api/groups/${group.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: buildChronicleText(),
+          ...(canAttach ? { mediaUrl, mediaKind } : {}),
+        },
+      });
+      setSentGroupIds((prev) => [...prev, group.id]);
+    } catch {
+      // ignore transient error
+    } finally {
+      setSendingGroupId(null);
+    }
+  };
+
+  const sendToPulseRoom = async (room: PulseRoom) => {
+    if (sendingRoomId || sentRoomIds.includes(room.id)) return;
+    setSendingRoomId(room.id);
+    try {
+      await apiRequest(`/api/pulse-rooms/${room.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: buildChronicleText().slice(0, 580),
+          mediaUrl: mediaUrl || '',
+          mediaKind: mediaKind || '',
+        },
+      });
+      setSentRoomIds((prev) => [...prev, room.id]);
+    } catch {
+      // ignore transient error
+    } finally {
+      setSendingRoomId(null);
     }
   };
 
@@ -339,6 +414,81 @@ export function ChronicleAlsoShareSheet({
               </div>
             )}
           </div>
+
+          {(groups.length > 0 || myPulseRooms.length > 0) && (
+            <div className="space-y-2 pt-1">
+              <div className="text-xs font-semibold text-white/60 px-1">Groups & Pulse Rooms</div>
+              {groups
+                .filter((g) => !query.trim() || g.name.toLowerCase().includes(query.trim().toLowerCase()))
+                .slice(0, 8)
+                .map((group) => {
+                  const sent = sentGroupIds.includes(group.id);
+                  return (
+                    <div key={`grp-${group.id}`} className="flex items-center justify-between gap-3 py-1">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {group.avatarUrl ? (
+                          <img src={group.avatarUrl} alt={group.name} className="w-10 h-10 rounded-2xl object-cover border border-white/15 shrink-0" />
+                        ) : (
+                          <span className="w-10 h-10 rounded-2xl bg-indigo-500/30 text-indigo-200 flex items-center justify-center shrink-0">
+                            <Users className="w-4 h-4" />
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold truncate">{group.name}</div>
+                          <div className="text-xs text-white/55 truncate">Group · {group.membersCount} members</div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={sent || sendingGroupId === group.id}
+                        onClick={() => void sendToGroup(group)}
+                        className={`px-4 py-2 rounded-xl text-xs font-semibold shrink-0 min-h-[36px] ${
+                          sent ? 'bg-white/10 text-white/75' : 'bg-[#4f6df5] hover:bg-[#607bf7] text-white'
+                        }`}
+                      >
+                        {sent ? 'Sent' : sendingGroupId === group.id ? '...' : 'Send'}
+                      </button>
+                    </div>
+                  );
+                })}
+              {myPulseRooms
+                .filter((r) => !query.trim() || r.title.toLowerCase().includes(query.trim().toLowerCase()))
+                .slice(0, 6)
+                .map((room) => {
+                  const sent = sentRoomIds.includes(room.id);
+                  return (
+                    <div key={`room-${room.id}`} className="flex items-center justify-between gap-3 py-1">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {room.avatarUrl ? (
+                          <img src={room.avatarUrl} alt={room.title} className="w-10 h-10 rounded-2xl object-cover border border-sky-400/40 shrink-0" />
+                        ) : (
+                          <span
+                            className="w-10 h-10 rounded-2xl text-white flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: room.themeColor || '#2563eb' }}
+                          >
+                            <Radio className="w-4 h-4" />
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-semibold truncate">{room.title}</div>
+                          <div className="text-xs text-sky-300/80 truncate">Pulse Room · {room.membersCount} members</div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={sent || sendingRoomId === room.id}
+                        onClick={() => void sendToPulseRoom(room)}
+                        className={`px-4 py-2 rounded-xl text-xs font-semibold shrink-0 min-h-[36px] ${
+                          sent ? 'bg-white/10 text-white/75' : 'bg-sky-500 hover:bg-sky-400 text-white'
+                        }`}
+                      >
+                        {sent ? 'Posted' : sendingRoomId === room.id ? '...' : 'Post'}
+                      </button>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
 
           <div className="text-xs font-semibold text-white/60 px-1 pt-1">Messages</div>
           {users.length === 0 ? (

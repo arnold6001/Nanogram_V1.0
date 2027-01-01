@@ -888,16 +888,31 @@ router.delete('/echoes/:id', requireAuth, (req: AuthedRequest, res) => {
 // Pulse Rooms — Creator Broadcast Channels (Nanogram original)
 // =========================================================================
 
+function sanitizePulseAvatarUrl(raw?: string): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (
+    trimmed.startsWith('/uploads/') ||
+    trimmed.startsWith('/api/media/') ||
+    /^https?:\/\//i.test(trimmed)
+  ) {
+    return trimmed.slice(0, 500);
+  }
+  return '';
+}
+
 const pulseRoomCreateSchema = z.object({
   title: z.string().trim().min(2, 'Enter a Pulse Room name.').max(60),
   description: z.string().trim().max(200).optional().default(''),
   themeColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional().default('#2563eb'),
+  avatarUrl: z.string().trim().max(500).optional().default(''),
 });
 
 const pulseRoomPatchSchema = z.object({
   title: z.string().trim().min(2, 'Enter a Pulse Room name.').max(60).optional(),
   description: z.string().trim().max(200).optional(),
   themeColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  avatarUrl: z.string().trim().max(500).optional(),
 });
 
 const pulseRoomMessageSchema = z
@@ -920,7 +935,7 @@ router.get('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
   const viewerId = req.user!.id;
   const rows = db.prepare(`
     SELECT
-      r.id, r.creator_id, r.title, r.description, r.theme_color, r.created_at,
+      r.id, r.creator_id, r.title, r.description, r.theme_color, r.avatar_url AS room_avatar_url, r.pinned_message_id, r.created_at,
       u.username, u.display_name, u.avatar_url, u.has_badge,
       (SELECT COUNT(*) FROM pulse_room_members m WHERE m.room_id = r.id) AS members_count,
       (SELECT COUNT(*) FROM pulse_room_messages pm WHERE pm.room_id = r.id) AS messages_count,
@@ -944,6 +959,8 @@ router.get('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
     title: string;
     description: string;
     theme_color: string;
+    room_avatar_url: string;
+    pinned_message_id: number | null;
     created_at: number;
     username: string;
     display_name: string;
@@ -964,6 +981,8 @@ router.get('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
       title: r.title,
       description: r.description,
       themeColor: r.theme_color,
+      avatarUrl: r.room_avatar_url || '',
+      pinnedMessageId: r.pinned_message_id ?? null,
       membersCount: r.members_count,
       messagesCount: r.messages_count,
       isMember: r.is_member === 1 || r.creator_id === viewerId,
@@ -997,9 +1016,12 @@ router.post('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
   }
   const db = getDb();
   const now = Date.now();
+  const avatarUrl = sanitizePulseAvatarUrl(parsed.data.avatarUrl);
   const info = db
-    .prepare('INSERT INTO pulse_rooms (creator_id, title, description, theme_color, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(req.user!.id, parsed.data.title, parsed.data.description, parsed.data.themeColor, now);
+    .prepare(
+      'INSERT INTO pulse_rooms (creator_id, title, description, theme_color, avatar_url, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(req.user!.id, parsed.data.title, parsed.data.description, parsed.data.themeColor, avatarUrl, now);
   const roomId = Number(info.lastInsertRowid);
   db.prepare('INSERT OR IGNORE INTO pulse_room_members (room_id, user_id, joined_at) VALUES (?, ?, ?)').run(
     roomId,
@@ -1014,6 +1036,8 @@ router.post('/pulse-rooms', requireAuth, (req: AuthedRequest, res) => {
       title: parsed.data.title,
       description: parsed.data.description,
       themeColor: parsed.data.themeColor,
+      avatarUrl,
+      pinnedMessageId: null,
       membersCount: 1,
       isMember: true,
       isCreator: true,
@@ -1084,7 +1108,7 @@ router.get('/pulse-rooms/:id/messages', requireAuth, (req: AuthedRequest, res) =
   const db = getDb();
   const viewerId = req.user!.id;
   const room = db.prepare(`
-    SELECT r.id, r.creator_id, r.title, r.description, r.theme_color, r.created_at,
+    SELECT r.id, r.creator_id, r.title, r.description, r.theme_color, r.avatar_url AS room_avatar_url, r.pinned_message_id, r.created_at,
            u.username, u.display_name, u.avatar_url, u.has_badge,
            (SELECT COUNT(*) FROM pulse_room_members m WHERE m.room_id = r.id) AS members_count,
            EXISTS(SELECT 1 FROM pulse_room_members m WHERE m.room_id = r.id AND m.user_id = ?) AS is_member
@@ -1098,6 +1122,8 @@ router.get('/pulse-rooms/:id/messages', requireAuth, (req: AuthedRequest, res) =
         title: string;
         description: string;
         theme_color: string;
+        room_avatar_url: string;
+        pinned_message_id: number | null;
         created_at: number;
         username: string;
         display_name: string;
@@ -1155,6 +1181,8 @@ router.get('/pulse-rooms/:id/messages', requireAuth, (req: AuthedRequest, res) =
       title: room.title,
       description: room.description,
       themeColor: room.theme_color,
+      avatarUrl: room.room_avatar_url || '',
+      pinnedMessageId: room.pinned_message_id ?? null,
       membersCount: room.members_count,
       isMember: room.is_member === 1 || room.creator_id === viewerId,
       isCreator: room.creator_id === viewerId,
@@ -1205,8 +1233,8 @@ router.patch('/pulse-rooms/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
   const db = getDb();
-  const room = db.prepare('SELECT id, creator_id, title, description, theme_color, created_at FROM pulse_rooms WHERE id = ?').get(roomId) as
-    | { id: number; creator_id: number; title: string; description: string; theme_color: string; created_at: number }
+  const room = db.prepare('SELECT id, creator_id, title, description, theme_color, avatar_url, created_at FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number; title: string; description: string; theme_color: string; avatar_url: string; created_at: number }
     | undefined;
   if (!room) {
     res.status(404).json({ error: 'Pulse Room not found.' });
@@ -1219,10 +1247,15 @@ router.patch('/pulse-rooms/:id', requireAuth, (req: AuthedRequest, res) => {
   const nextTitle = parsed.data.title ?? room.title;
   const nextDesc = parsed.data.description ?? room.description;
   const nextColor = parsed.data.themeColor ?? room.theme_color;
-  db.prepare('UPDATE pulse_rooms SET title = ?, description = ?, theme_color = ? WHERE id = ?').run(
+  const nextAvatar =
+    parsed.data.avatarUrl !== undefined
+      ? sanitizePulseAvatarUrl(parsed.data.avatarUrl)
+      : room.avatar_url || '';
+  db.prepare('UPDATE pulse_rooms SET title = ?, description = ?, theme_color = ?, avatar_url = ? WHERE id = ?').run(
     nextTitle,
     nextDesc,
     nextColor,
+    nextAvatar,
     roomId
   );
   res.json({
@@ -1230,8 +1263,41 @@ router.patch('/pulse-rooms/:id', requireAuth, (req: AuthedRequest, res) => {
       title: nextTitle,
       description: nextDesc,
       themeColor: nextColor,
+      avatarUrl: nextAvatar,
     },
   });
+});
+
+// POST /api/pulse-rooms/:id/pin — creator pins or unpins a broadcast message
+router.post('/pulse-rooms/:id/pin', requireAuth, (req: AuthedRequest, res) => {
+  const roomId = Number(req.params.id);
+  const rawMsgId = req.body?.messageId;
+  const messageId = rawMsgId === null || rawMsgId === 0 || rawMsgId === '' ? null : Number(rawMsgId);
+  if (!Number.isInteger(roomId) || roomId <= 0 || (messageId !== null && (!Number.isInteger(messageId) || messageId <= 0))) {
+    res.status(400).json({ error: 'Invalid pin request.' });
+    return;
+  }
+  const db = getDb();
+  const room = db.prepare('SELECT id, creator_id FROM pulse_rooms WHERE id = ?').get(roomId) as
+    | { id: number; creator_id: number }
+    | undefined;
+  if (!room) {
+    res.status(404).json({ error: 'Pulse Room not found.' });
+    return;
+  }
+  if (room.creator_id !== req.user!.id && req.user!.role !== 'admin') {
+    res.status(403).json({ error: 'Only the creator can pin broadcasts.' });
+    return;
+  }
+  if (messageId !== null) {
+    const exists = db.prepare('SELECT id FROM pulse_room_messages WHERE id = ? AND room_id = ?').get(messageId, roomId);
+    if (!exists) {
+      res.status(404).json({ error: 'Broadcast not found in this room.' });
+      return;
+    }
+  }
+  db.prepare('UPDATE pulse_rooms SET pinned_message_id = ? WHERE id = ?').run(messageId, roomId);
+  res.json({ ok: true, pinnedMessageId: messageId });
 });
 
 // GET /api/pulse-rooms/:id/members — list subscribers in a Pulse Room
@@ -1376,6 +1442,7 @@ router.delete('/pulse-rooms/:id/messages/:msgId', requireAuth, (req: AuthedReque
     return;
   }
   db.prepare('DELETE FROM pulse_room_messages WHERE id = ? AND room_id = ?').run(msgId, roomId);
+  db.prepare('UPDATE pulse_rooms SET pinned_message_id = NULL WHERE id = ? AND pinned_message_id = ?').run(roomId, msgId);
   res.json({ ok: true });
 });
 

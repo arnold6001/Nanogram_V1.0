@@ -246,16 +246,22 @@ export function MessagesPage({
   const [editRoomTitle, setEditRoomTitle] = useState('');
   const [editRoomDesc, setEditRoomDesc] = useState('');
   const [editRoomColor, setEditRoomColor] = useState('#2563eb');
+  const [editRoomAvatarUrl, setEditRoomAvatarUrl] = useState('');
+  const [uploadingRoomAvatar, setUploadingRoomAvatar] = useState(false);
   const [savingRoom, setSavingRoom] = useState(false);
   const [copiedRoomLink, setCopiedRoomLink] = useState(false);
   const [confirmDeletePulseMsgId, setConfirmDeletePulseMsgId] = useState<number | null>(null);
   const [copiedBroadcastId, setCopiedBroadcastId] = useState<number | null>(null);
   const pulseFileInputRef = useRef<HTMLInputElement>(null);
+  const pulseNewAvatarInputRef = useRef<HTMLInputElement>(null);
+  const pulseEditAvatarInputRef = useRef<HTMLInputElement>(null);
+  const pulseMsgRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const [sendingPulse, setSendingPulse] = useState(false);
   const [createRoomOpen, setCreateRoomOpen] = useState(false);
   const [newRoomTitle, setNewRoomTitle] = useState('');
   const [newRoomDesc, setNewRoomDesc] = useState('');
   const [newRoomColor, setNewRoomColor] = useState('#2563eb');
+  const [newRoomAvatarUrl, setNewRoomAvatarUrl] = useState('');
   const [creatingRoom, setCreatingRoom] = useState(false);
   const [confirmDeleteRoom, setConfirmDeleteRoom] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -1266,6 +1272,32 @@ export function MessagesPage({
     }
   };
 
+  const uploadPulseRoomAvatar = async (file: File, target: 'new' | 'edit') => {
+    if (!file.type.startsWith('image/')) {
+      setMessageError('Please choose an image file for the Pulse Room picture.');
+      return;
+    }
+    setUploadingRoomAvatar(true);
+    setMessageError('');
+    try {
+      const fd = new FormData();
+      fd.append('file', file);
+      const uploaded = await apiRequest<{ mediaUrl: string }>('/api/messages/upload', {
+        method: 'POST',
+        body: fd,
+      });
+      if (target === 'new') {
+        setNewRoomAvatarUrl(uploaded.mediaUrl);
+      } else {
+        setEditRoomAvatarUrl(uploaded.mediaUrl);
+      }
+    } catch (err) {
+      setMessageError((err as Error).message || 'Could not upload room picture.');
+    } finally {
+      setUploadingRoomAvatar(false);
+    }
+  };
+
   const createPulseRoom = async (e: FormEvent) => {
     e.preventDefault();
     if (!newRoomTitle.trim() || creatingRoom) return;
@@ -1278,6 +1310,7 @@ export function MessagesPage({
           title: newRoomTitle.trim(),
           description: newRoomDesc.trim(),
           themeColor: newRoomColor,
+          avatarUrl: newRoomAvatarUrl,
         },
       });
       setPulseRooms((prev) => [res.room, ...prev]);
@@ -1285,6 +1318,7 @@ export function MessagesPage({
       setNewRoomTitle('');
       setNewRoomDesc('');
       setNewRoomColor('#2563eb');
+      setNewRoomAvatarUrl('');
       setInboxTab('rooms');
       await openPulseRoom(res.room);
     } catch (err) {
@@ -1380,17 +1414,17 @@ export function MessagesPage({
     setSavingRoom(true);
     setMessageError('');
     try {
-      const res = await apiRequest<{ room: { title: string; description: string; themeColor: string } }>(
-        `/api/pulse-rooms/${activePulseRoom.id}`,
-        {
-          method: 'PATCH',
-          body: {
-            title: editRoomTitle.trim(),
-            description: editRoomDesc.trim(),
-            themeColor: editRoomColor,
-          },
-        }
-      );
+      const res = await apiRequest<{
+        room: { title: string; description: string; themeColor: string; avatarUrl?: string };
+      }>(`/api/pulse-rooms/${activePulseRoom.id}`, {
+        method: 'PATCH',
+        body: {
+          title: editRoomTitle.trim(),
+          description: editRoomDesc.trim(),
+          themeColor: editRoomColor,
+          avatarUrl: editRoomAvatarUrl,
+        },
+      });
       setActivePulseRoom((prev) => (prev ? { ...prev, ...res.room } : prev));
       setPulseRooms((prev) =>
         prev.map((r) => (r.id === activePulseRoom.id ? { ...r, ...res.room } : r))
@@ -1400,6 +1434,29 @@ export function MessagesPage({
       setMessageError((err as Error).message);
     } finally {
       setSavingRoom(false);
+    }
+  };
+
+  const togglePinPulseBroadcast = async (messageId: number | null) => {
+    if (!activePulseRoom || !activePulseRoom.isCreator) return;
+    try {
+      const res = await apiRequest<{ pinnedMessageId: number | null }>(
+        `/api/pulse-rooms/${activePulseRoom.id}/pin`,
+        {
+          method: 'POST',
+          body: { messageId },
+        }
+      );
+      setActivePulseRoom((prev) =>
+        prev ? { ...prev, pinnedMessageId: res.pinnedMessageId } : prev
+      );
+      setPulseRooms((prev) =>
+        prev.map((r) =>
+          r.id === activePulseRoom.id ? { ...r, pinnedMessageId: res.pinnedMessageId } : r
+        )
+      );
+    } catch (err) {
+      setMessageError((err as Error).message || 'Could not update pinned broadcast.');
     }
   };
 
@@ -2458,12 +2515,20 @@ export function MessagesPage({
                                 backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
                               }}
                             >
-                              <div
-                                className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm"
-                                style={{ backgroundColor: room.themeColor || '#2563eb' }}
-                              >
-                                <Radio className="w-5 h-5" />
-                              </div>
+                              {room.avatarUrl ? (
+                                <img
+                                  src={room.avatarUrl}
+                                  alt={room.title}
+                                  className="w-11 h-11 rounded-2xl object-cover border ng-border shrink-0 shadow-sm"
+                                />
+                              ) : (
+                                <div
+                                  className="w-11 h-11 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm"
+                                  style={{ backgroundColor: room.themeColor || '#2563eb' }}
+                                >
+                                  <Radio className="w-5 h-5" />
+                                </div>
+                              )}
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 text-sm font-semibold">
                                   <span className="truncate">{room.title}</span>
@@ -4396,12 +4461,20 @@ export function MessagesPage({
                     onClick={() => void openPulseMembers()}
                     className="flex items-center gap-2.5 min-w-0 flex-1 text-left hover:opacity-90 transition-opacity"
                   >
-                    <div
-                      className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm"
-                      style={{ backgroundColor: activePulseRoom.themeColor || '#2563eb' }}
-                    >
-                      <Radio className="w-4 h-4 sm:w-5 sm:h-5" />
-                    </div>
+                    {activePulseRoom.avatarUrl ? (
+                      <img
+                        src={activePulseRoom.avatarUrl}
+                        alt={activePulseRoom.title}
+                        className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl object-cover border ng-border shrink-0 shadow-sm"
+                      />
+                    ) : (
+                      <div
+                        className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm"
+                        style={{ backgroundColor: activePulseRoom.themeColor || '#2563eb' }}
+                      >
+                        <Radio className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </div>
+                    )}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 text-sm font-semibold min-w-0">
                         <span className="truncate">{activePulseRoom.title}</span>
@@ -4509,6 +4582,7 @@ export function MessagesPage({
                                 setEditRoomTitle(activePulseRoom.title);
                                 setEditRoomDesc(activePulseRoom.description);
                                 setEditRoomColor(activePulseRoom.themeColor || '#2563eb');
+                                setEditRoomAvatarUrl(activePulseRoom.avatarUrl || '');
                                 setEditRoomOpen(true);
                               }}
                               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left"
@@ -4580,6 +4654,44 @@ export function MessagesPage({
                 </div>
               )}
 
+              {(() => {
+                const pinned = activePulseRoom.pinnedMessageId
+                  ? pulseMessages.find((m) => m.id === activePulseRoom.pinnedMessageId)
+                  : undefined;
+                if (!pinned) return null;
+                return (
+                  <div className="px-4 py-2 border-b ng-border ng-surface-alt flex items-center justify-between gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        pulseMsgRefs.current[pinned.id]?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'center',
+                        })
+                      }
+                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
+                    >
+                      <Pin className="w-3.5 h-3.5 shrink-0 text-[#5b9bff]" />
+                      <div className="min-w-0 truncate">
+                        <span className="font-semibold">Pinned · </span>
+                        <span className="ng-muted truncate">
+                          {pinned.body || (pinned.mediaKind === 'video' ? 'Pinned video' : 'Pinned media')}
+                        </span>
+                      </div>
+                    </button>
+                    {activePulseRoom.isCreator && (
+                      <button
+                        type="button"
+                        onClick={() => void togglePinPulseBroadcast(null)}
+                        className="text-[11px] font-semibold ng-muted hover:opacity-80 shrink-0 px-2 py-0.5"
+                      >
+                        Unpin
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {pulseMessagesLoading ? (
                   <p className="text-xs ng-muted text-center py-10">Loading broadcasts…</p>
@@ -4606,10 +4718,19 @@ export function MessagesPage({
                         </div>
                       );
                     }
-                    return visibleBroadcasts.map((pm) => (
+                    return visibleBroadcasts.map((pm) => {
+                      const isPinned = activePulseRoom.pinnedMessageId === pm.id;
+                      return (
                       <div
                         key={pm.id}
-                        className="rounded-2xl border ng-border ng-surface-alt p-3.5 space-y-2.5 max-w-xl"
+                        ref={(el) => {
+                          pulseMsgRefs.current[pm.id] = el;
+                        }}
+                        className={`rounded-2xl border p-3.5 space-y-2.5 max-w-xl ${
+                          isPinned
+                            ? 'border-[#5b9bff]/55 bg-[#5b9bff]/[0.07]'
+                            : 'ng-border ng-surface-alt'
+                        }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-2.5 min-w-0">
@@ -4618,6 +4739,7 @@ export function MessagesPage({
                               <div className="flex items-center gap-1 text-xs font-semibold">
                                 <span className="truncate">{pm.author.displayName}</span>
                                 {pm.author.hasBadge && <VerifiedBadge size="xs" />}
+                                {isPinned && <Pin className="w-3 h-3 text-[#5b9bff] shrink-0" />}
                               </div>
                               <p className="text-[10px] ng-muted">{formatRelativeTime(pm.createdAt)}</p>
                             </div>
@@ -4640,6 +4762,19 @@ export function MessagesPage({
                                 ) : (
                                   <Copy className="w-3.5 h-3.5" />
                                 )}
+                              </button>
+                            )}
+                            {activePulseRoom.isCreator && (
+                              <button
+                                type="button"
+                                onClick={() => void togglePinPulseBroadcast(isPinned ? null : pm.id)}
+                                aria-label={isPinned ? 'Unpin broadcast' : 'Pin broadcast'}
+                                title={isPinned ? 'Unpin broadcast' : 'Pin broadcast to top'}
+                                className={`p-1.5 rounded-lg hover:bg-white/10 ${
+                                  isPinned ? 'text-[#5b9bff]' : 'ng-muted'
+                                }`}
+                              >
+                                <Pin className="w-3.5 h-3.5" />
                               </button>
                             )}
                             {activePulseRoom.isCreator && (
@@ -4688,7 +4823,36 @@ export function MessagesPage({
                           />
                         )}
                         {pm.body && (
-                          <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">{pm.body}</p>
+                          <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">
+                            {pm.body.split(/(https?:\/\/[^\s]+|\/(?:post|profile|insights|messages)\/[^\s]*)/g).map((part, idx) => {
+                              if (/^https?:\/\//i.test(part)) {
+                                return (
+                                  <a
+                                    key={idx}
+                                    href={part}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-sky-400 underline break-all hover:text-sky-300"
+                                  >
+                                    {part}
+                                  </a>
+                                );
+                              }
+                              if (/^\/(?:post|profile|insights|messages)\//.test(part)) {
+                                return (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    onClick={() => onNavigate(part)}
+                                    className="text-sky-400 underline break-all hover:text-sky-300"
+                                  >
+                                    {part}
+                                  </button>
+                                );
+                              }
+                              return part;
+                            })}
+                          </p>
                         )}
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
                           {['❤️', '🔥', '😂', '👏', '🙌', '🎉', '😮'].map((emoji) => {
@@ -4714,7 +4878,8 @@ export function MessagesPage({
                           })}
                         </div>
                       </div>
-                    ));
+                      );
+                    });
                   })()
                 )}
               </div>
@@ -5365,6 +5530,59 @@ export function MessagesPage({
               </button>
             </div>
 
+            <div className="flex items-center gap-3.5 pt-1">
+              <input
+                ref={pulseNewAvatarInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  if (file) void uploadPulseRoomAvatar(file, 'new');
+                  e.currentTarget.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => pulseNewAvatarInputRef.current?.click()}
+                disabled={uploadingRoomAvatar}
+                aria-label="Upload Pulse Room picture"
+                className="relative w-16 h-16 rounded-2xl overflow-hidden border border-white/15 shrink-0 flex items-center justify-center text-white shadow-md hover:opacity-90"
+                style={{ backgroundColor: newRoomColor }}
+              >
+                {newRoomAvatarUrl ? (
+                  <img src={newRoomAvatarUrl} alt="Room preview" className="w-full h-full object-cover" />
+                ) : (
+                  <Radio className="w-6 h-6" />
+                )}
+                <span className="absolute bottom-0 inset-x-0 py-0.5 bg-black/55 flex items-center justify-center">
+                  <Camera className="w-3 h-3 text-white" />
+                </span>
+              </button>
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs font-semibold">Room profile picture</div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={uploadingRoomAvatar}
+                    onClick={() => pulseNewAvatarInputRef.current?.click()}
+                    className="px-3 py-1 rounded-lg border ng-border ng-surface-alt text-[11px] font-semibold hover:bg-white/10 disabled:opacity-50"
+                  >
+                    {uploadingRoomAvatar ? 'Uploading…' : newRoomAvatarUrl ? 'Change photo' : 'Upload photo'}
+                  </button>
+                  {newRoomAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setNewRoomAvatarUrl('')}
+                      className="text-[11px] font-semibold text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
             <div className="space-y-1">
               <label className="text-xs font-semibold ng-muted">Room name</label>
               <input
@@ -5503,6 +5721,58 @@ export function MessagesPage({
               >
                 <X className="w-4 h-4" />
               </button>
+            </div>
+            <div className="flex items-center gap-3.5 pt-1">
+              <input
+                ref={pulseEditAvatarInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.currentTarget.files?.[0];
+                  if (file) void uploadPulseRoomAvatar(file, 'edit');
+                  e.currentTarget.value = '';
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => pulseEditAvatarInputRef.current?.click()}
+                disabled={uploadingRoomAvatar}
+                aria-label="Change Pulse Room picture"
+                className="relative w-16 h-16 rounded-2xl overflow-hidden border border-white/15 shrink-0 flex items-center justify-center text-white shadow-md hover:opacity-90"
+                style={{ backgroundColor: editRoomColor }}
+              >
+                {editRoomAvatarUrl ? (
+                  <img src={editRoomAvatarUrl} alt="Room preview" className="w-full h-full object-cover" />
+                ) : (
+                  <Radio className="w-6 h-6" />
+                )}
+                <span className="absolute bottom-0 inset-x-0 py-0.5 bg-black/55 flex items-center justify-center">
+                  <Camera className="w-3 h-3 text-white" />
+                </span>
+              </button>
+              <div className="space-y-1 min-w-0">
+                <div className="text-xs font-semibold">Room profile picture</div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={uploadingRoomAvatar}
+                    onClick={() => pulseEditAvatarInputRef.current?.click()}
+                    className="px-3 py-1 rounded-lg border ng-border ng-surface-alt text-[11px] font-semibold hover:bg-white/10 disabled:opacity-50"
+                  >
+                    {uploadingRoomAvatar ? 'Uploading…' : editRoomAvatarUrl ? 'Change photo' : 'Upload photo'}
+                  </button>
+                  {editRoomAvatarUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setEditRoomAvatarUrl('')}
+                      className="text-[11px] font-semibold text-rose-400 hover:underline"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
             <div className="space-y-1">
               <label className="text-xs font-semibold ng-muted">Room name</label>

@@ -665,6 +665,8 @@ function initializeSchema(db: Database.Database): void {
       title TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       theme_color TEXT NOT NULL DEFAULT '#2563eb',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      pinned_message_id INTEGER,
       created_at INTEGER NOT NULL,
       FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE CASCADE
     );
@@ -1422,6 +1424,15 @@ function initializeSchema(db: Database.Database): void {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
   `);
+
+  // --- Pulse Rooms avatar & pinned broadcast support ---
+  const pulseRoomCols = db.prepare('PRAGMA table_info(pulse_rooms)').all() as Array<{ name: string }>;
+  if (!pulseRoomCols.some((c) => c.name === 'avatar_url')) {
+    db.exec("ALTER TABLE pulse_rooms ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''");
+  }
+  if (!pulseRoomCols.some((c) => c.name === 'pinned_message_id')) {
+    db.exec('ALTER TABLE pulse_rooms ADD COLUMN pinned_message_id INTEGER');
+  }
 }
 
 

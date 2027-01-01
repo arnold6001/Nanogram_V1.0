@@ -61,7 +61,7 @@ const sendGroupMessageSchema = z.object({
   replyToId: z.number().int().positive().optional(),
   mediaUrl: z
     .union([
-      z.string().regex(/^\/uploads\/messages\/[\w.-]+$/),
+      z.string().regex(/^\/uploads\/(?:messages|posts|chronicles)\/[\w.-]+$/),
       z.string().regex(/^\/api\/media\/mega\/[a-zA-Z0-9_-]{4,32}$/),
       z.string().url(),
     ])

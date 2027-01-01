@@ -7,16 +7,18 @@ import {
   Link2,
   Loader2,
   PlusCircle,
+  Radio,
   Repeat2,
   Search,
   Share2,
   Sparkles,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { downloadWatermarkedMedia } from '../lib/watermark';
-import type { PostItem, UserSummary } from '../types';
+import type { GroupChatSummary, PostItem, PulseRoom, UserSummary } from '../types';
 import { Avatar } from './Avatar';
 import { SocialShareRow } from './SocialShareRow';
 
@@ -37,15 +39,36 @@ export function ShareModal({
 }: ShareModalProps) {
   const [query, setQuery] = useState('');
   const [users, setUsers] = useState<UserSummary[]>([]);
+  const [groups, setGroups] = useState<GroupChatSummary[]>([]);
+  const [myPulseRooms, setMyPulseRooms] = useState<PulseRoom[]>([]);
   const [sentIds, setSentIds] = useState<number[]>([]);
+  const [sentGroupIds, setSentGroupIds] = useState<number[]>([]);
+  const [sentRoomIds, setSentRoomIds] = useState<number[]>([]);
   const [copied, setCopied] = useState(false);
   const [echoed, setEchoed] = useState(false);
   const [addingChronicle, setAddingChronicle] = useState(false);
   const [addedToChronicle, setAddedToChronicle] = useState(false);
   const [repostedLocal, setRepostedLocal] = useState(Boolean(post.isReposted));
   const [sendingId, setSendingId] = useState<number | null>(null);
+  const [sendingGroupId, setSendingGroupId] = useState<number | null>(null);
+  const [sendingRoomId, setSendingRoomId] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
+
+  useEffect(() => {
+    apiRequest<{ groups: GroupChatSummary[] }>('/api/groups')
+      .then((res) =>
+        setGroups(
+          (res.groups || []).filter(
+            (g) => !g.onlyAdminsSend || g.myRole === 'owner' || g.myRole === 'admin'
+          )
+        )
+      )
+      .catch(() => {});
+    apiRequest<{ rooms: PulseRoom[] }>('/api/pulse-rooms')
+      .then((res) => setMyPulseRooms((res.rooms || []).filter((r) => r.isCreator)))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -100,6 +123,74 @@ export function ShareModal({
       setError((err as Error).message);
     } finally {
       setSendingId(null);
+    }
+  };
+
+  const buildSharePayloadText = () => {
+    const label = post.postType === 'insight' ? 'Nanogram Insight' : 'post';
+    const url = buildPublicUrl(`/post/${post.id}`);
+    const captionSnippet = post.caption ? `: "${post.caption.slice(0, 140)}"` : '';
+    return `Shared a ${label} by @${post.author.username}${captionSnippet}\n${url}`;
+  };
+
+  const getShareableMedia = () => {
+    const url = post.mediaUrl || '';
+    const kind = post.mediaKind === 'video' ? 'video' : post.mediaKind === 'image' ? 'image' : '';
+    if (!url || !kind) return null;
+    if (
+      url.startsWith('/uploads/') ||
+      url.startsWith('/api/media/mega/') ||
+      /^https?:\/\//i.test(url)
+    ) {
+      return { mediaUrl: url, mediaKind: kind as 'image' | 'video' };
+    }
+    return null;
+  };
+
+  const handleSendToGroup = async (group: GroupChatSummary) => {
+    if (sendingGroupId || sentGroupIds.includes(group.id)) return;
+    setSendingGroupId(group.id);
+    setError('');
+    try {
+      const media = getShareableMedia();
+      await apiRequest(`/api/groups/${group.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: buildSharePayloadText(),
+          ...(media ? { mediaUrl: media.mediaUrl, mediaKind: media.mediaKind } : {}),
+        },
+      });
+      setSentGroupIds((prev) => [...prev, group.id]);
+      setStatusNotice(`Shared to group "${group.name}"`);
+      void recordShare();
+    } catch (err) {
+      setError((err as Error).message || 'Could not share to group.');
+    } finally {
+      setSendingGroupId(null);
+    }
+  };
+
+  const handleSendToPulseRoom = async (room: PulseRoom) => {
+    if (sendingRoomId || sentRoomIds.includes(room.id)) return;
+    setSendingRoomId(room.id);
+    setError('');
+    try {
+      const media = getShareableMedia();
+      await apiRequest(`/api/pulse-rooms/${room.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: buildSharePayloadText().slice(0, 580),
+          mediaUrl: media?.mediaUrl || '',
+          mediaKind: media?.mediaKind || '',
+        },
+      });
+      setSentRoomIds((prev) => [...prev, room.id]);
+      setStatusNotice(`Broadcasted to Pulse Room "${room.title}"`);
+      void recordShare();
+    } catch (err) {
+      setError((err as Error).message || 'Could not broadcast to Pulse Room.');
+    } finally {
+      setSendingRoomId(null);
     }
   };
 
@@ -249,8 +340,106 @@ export function ShareModal({
           </div>
         )}
 
+        {/* Groups & Hosted Pulse Rooms quick-share strip */}
+        {(groups.length > 0 || myPulseRooms.length > 0) && (
+          <div className="px-4 shrink-0 space-y-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-white/50">
+              Groups & Pulse Rooms
+            </div>
+            <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pb-1">
+              {groups
+                .filter((g) => !query.trim() || g.name.toLowerCase().includes(query.trim().toLowerCase()))
+                .slice(0, 10)
+                .map((group) => {
+                  const sent = sentGroupIds.includes(group.id);
+                  const busy = sendingGroupId === group.id;
+                  return (
+                    <button
+                      key={`grp-${group.id}`}
+                      type="button"
+                      disabled={sent || busy}
+                      onClick={() => void handleSendToGroup(group)}
+                      className="flex flex-col items-center gap-1 w-16 shrink-0 disabled:opacity-90"
+                    >
+                      <div className="relative">
+                        {group.avatarUrl ? (
+                          <img
+                            src={group.avatarUrl}
+                            alt={group.name}
+                            className="w-12 h-12 rounded-2xl object-cover border border-white/15"
+                          />
+                        ) : (
+                          <span className="w-12 h-12 rounded-2xl bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 flex items-center justify-center">
+                            <Users className="w-5 h-5" />
+                          </span>
+                        )}
+                        {sent ? (
+                          <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-emerald-500 border-2 border-zinc-900 flex items-center justify-center">
+                            <Check className="w-3 h-3 text-white" strokeWidth={3} />
+                          </span>
+                        ) : busy ? (
+                          <span className="absolute inset-0 rounded-2xl bg-black/50 flex items-center justify-center">
+                            <Loader2 className="w-4 h-4 animate-spin text-white" />
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="text-[11px] text-white/85 truncate w-full text-center">
+                        {sent ? 'Sent' : group.name}
+                      </span>
+                    </button>
+                  );
+                })}
+              {myPulseRooms
+                .filter((r) => !query.trim() || r.title.toLowerCase().includes(query.trim().toLowerCase()))
+                .slice(0, 8)
+                .map((room) => {
+                  const sent = sentRoomIds.includes(room.id);
+                  const busy = sendingRoomId === room.id;
+                  return (
+                    <button
+                      key={`room-${room.id}`}
+                      type="button"
+                      disabled={sent || busy}
+                      onClick={() => void handleSendToPulseRoom(room)}
+                      className="flex flex-col items-center gap-1 w-16 shrink-0 disabled:opacity-90"
+                    >
+                      <div className="relative">
+                        {room.avatarUrl ? (
+                          <img
+                            src={room.avatarUrl}
+                            alt={room.title}
+                            className="w-12 h-12 rounded-2xl object-cover border border-sky-400/40"
+                          />
+                        ) : (
+                          <span
+                            className="w-12 h-12 rounded-2xl text-white flex items-center justify-center border border-white/15"
+                            style={{ backgroundColor: room.themeColor || '#2563eb' }}
+                          >
+                            <Radio className="w-5 h-5" />
+                          </span>
+                        )}
+                        {sent ? (
+                          <span className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-sky-500 border-2 border-zinc-900 flex items-center justify-center">
+                            <Check className="w-3 h-3 text-white" strokeWidth={3} />
+                          </span>
+                        ) : busy ? (
+                          <span className="absolute inset-0 rounded-2xl bg-black/50 flex items-center justify-center">
+                            <Loader2 className="w-4 h-4 animate-spin text-white" />
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="text-[11px] text-sky-300 truncate w-full text-center">
+                        {sent ? 'Posted' : room.title}
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          </div>
+        )}
+
         {/* 3-column circular member avatar grid */}
-        <div className="flex-1 overflow-y-auto px-4 min-h-[180px]">
+        <div className="flex-1 overflow-y-auto px-4 min-h-[160px]">
           {users.length === 0 ? (
             <p className="text-xs text-white/55 text-center py-8">No matching members found.</p>
           ) : (
