@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Video,
   VideoOff,
+  Volume1,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -69,6 +70,7 @@ export function ChatCallModal({
   const [camOff, setCamOff] = useState(kind === 'audio');
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [speakerMuted, setSpeakerMuted] = useState(false);
+  const [speakerLoud, setSpeakerLoud] = useState(false);
   const [callState, setCallState] = useState<'connecting' | 'ringing' | 'active' | 'declined' | 'ended'>(
     isGroup ? 'active' : mode === 'incoming' ? 'connecting' : 'ringing'
   );
@@ -107,15 +109,34 @@ export function ChatCallModal({
     return () => window.clearInterval(t);
   }, [callState]);
 
-  // Apply speaker mute toggle to remote elements
+  // Apply speaker mute & Loud/Normal output mode to remote audio/video elements
   useEffect(() => {
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.muted = speakerMuted;
-    }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.muted = speakerMuted;
-    }
-  }, [speakerMuted]);
+    const targetVolume = speakerMuted ? 0 : speakerLoud ? 1 : 0.55;
+    const apply = async (el: HTMLMediaElement | null) => {
+      if (!el) return;
+      el.muted = speakerMuted;
+      el.volume = targetVolume;
+      const sinkEl = el as HTMLMediaElement & { setSinkId?: (id: string) => Promise<void> };
+      if (typeof sinkEl.setSinkId === 'function' && navigator.mediaDevices?.enumerateDevices) {
+        try {
+          const devices = await navigator.mediaDevices.enumerateDevices();
+          const outputs = devices.filter((d) => d.kind === 'audiooutput');
+          if (outputs.length > 1) {
+            const preferred = speakerLoud
+              ? outputs.find((d) => /speaker|loud/i.test(d.label)) || outputs[0]
+              : outputs.find((d) => /earpiece|headset|handset|phone/i.test(d.label)) || outputs[0];
+            if (preferred?.deviceId) {
+              await sinkEl.setSinkId(preferred.deviceId);
+            }
+          }
+        } catch {
+          // ignore sink switching restrictions in mobile browsers
+        }
+      }
+    };
+    void apply(remoteAudioRef.current);
+    void apply(remoteVideoRef.current);
+  }, [speakerLoud, speakerMuted]);
 
   const cleanupMediaAndRtc = useCallback(() => {
     localStreamRef.current?.getTracks().forEach((t) => t.stop());
@@ -748,9 +769,33 @@ export function ChatCallModal({
 
           <button
             type="button"
+            onClick={() => {
+              if (speakerMuted) {
+                setSpeakerMuted(false);
+                setSpeakerLoud(false);
+              } else if (!speakerLoud) {
+                setSpeakerLoud(true);
+              } else {
+                setSpeakerLoud(false);
+              }
+            }}
+            aria-label={speakerLoud ? 'Switch to normal sound' : 'Switch to loud speaker'}
+            title={speakerLoud ? 'Loud speaker' : 'Normal sound'}
+            className={`w-14 h-14 rounded-full flex flex-col items-center justify-center transition-colors ${
+              speakerLoud && !speakerMuted ? 'bg-emerald-500 text-zinc-950' : 'bg-white/15 hover:bg-white/25 text-white'
+            }`}
+          >
+            {speakerLoud ? <Volume2 className="w-5 h-5" /> : <Volume1 className="w-5 h-5" />}
+            <span className="text-[9px] font-bold leading-none mt-0.5">
+              {speakerLoud ? 'Loud' : 'Normal'}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setSpeakerMuted((s) => !s)}
-            aria-label={speakerMuted ? 'Turn speaker on' : 'Mute speaker'}
-            title={speakerMuted ? 'Speaker off' : 'Speaker on'}
+            aria-label={speakerMuted ? 'Unmute call sound' : 'Mute call sound'}
+            title={speakerMuted ? 'Sound muted' : 'Mute sound'}
             className={`w-14 h-14 rounded-full flex items-center justify-center transition-colors ${
               speakerMuted ? 'bg-white text-zinc-950' : 'bg-white/15 hover:bg-white/25 text-white'
             }`}

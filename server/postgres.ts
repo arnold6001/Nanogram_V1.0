@@ -12,27 +12,38 @@ const PERSISTED_TABLES = [
   'sessions',
   'nantags',
   'follow_requests',
+  'follows',
   'user_blocks',
   'account_reports',
   'posts',
+  'insights',
   'saved_posts',
   'hashtags',
   'post_hashtags',
   'post_tags',
+  'likes',
+  'comments',
+  'comment_likes',
+  'post_poll_votes',
+  'post_feedback',
   'chronicles',
   'chronicle_polls',
   'chronicle_poll_votes',
   'chronicle_reactions',
   'chronicle_comments',
-  'likes',
-  'comments',
+  'chronicle_views',
+  'chronicle_hidden_users',
+  'shared_chronicle_threads',
+  'shared_chronicle_members',
   'messages',
   'message_reactions',
+  'dm_thread_prefs',
   'notifications',
   'push_subscriptions',
   'password_reset_requests',
   'activity_logs',
   'app_config',
+  'app_updates',
   'notification_mutes',
   'notification_prefs',
   'reposts',
@@ -61,11 +72,13 @@ const PERSISTED_TABLES = [
   'group_messages',
   'group_message_reactions',
   'group_view_once_opens',
-  'shared_chronicle_threads',
-  'shared_chronicle_members',
-  'dm_thread_prefs',
-  'insights',
-  'follows',
+  'live_streams',
+  'live_stream_viewers',
+  'live_stream_comments',
+  'dismissed_suggestions',
+  'ads',
+  'badge_purchase_requests',
+  'monetization_redemptions',
 ] as const;
 
 type PersistedTable = (typeof PERSISTED_TABLES)[number];
@@ -563,6 +576,16 @@ function schedulePostgresSync(): void {
     }
   }, SYNC_DEBOUNCE_MS);
   syncTimer.unref?.();
+}
+
+export async function flushPostgresSync(): Promise<boolean> {
+  if (!getDatabaseUrl()) return false;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  dirtyFlag = true;
+  return syncSqliteToPostgres();
 }
 
 export async function initPostgresPersistence(): Promise<void> {

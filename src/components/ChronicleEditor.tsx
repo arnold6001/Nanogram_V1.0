@@ -20,6 +20,8 @@ import {
   MessageSquarePlus,
   Music,
   Paintbrush,
+  Pause,
+  Play,
   RotateCcw,
   RotateCw,
   Scissors,
@@ -35,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ChronicleDrawStroke,
   ChronicleEditorMeta,
   ChroniclePoll,
   ChronicleStickerOverlay,
@@ -129,6 +132,18 @@ function uid(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function isChronicleVideoFile(f: File): boolean {
+  if (f.type.startsWith('video/')) return true;
+  return /\.(mp4|mov|webm|mkv|m4v|3gp|3g2|avi|ogv|mpeg|mpg|ts)$/i.test(f.name || '');
+}
+
+function formatSecLabel(sec: number): string {
+  const clean = Math.max(0, Math.floor(sec));
+  const m = Math.floor(clean / 60);
+  const s = clean % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
 export function ChronicleEditor({
   file,
   previewUrl,
@@ -139,10 +154,11 @@ export function ChronicleEditor({
   onTrimVideo,
   onPublish,
 }: ChronicleEditorProps) {
-  const isVideo = file.type.startsWith('video/');
+  const isVideo = isChronicleVideoFile(file);
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const activeStrokeRef = useRef<DrawStroke | null>(null);
+  const activeStrokeRef = useRef<ChronicleDrawStroke | null>(null);
 
   const [tool, setTool] = useState<EditorTool>('filters');
   const [caption, setCaption] = useState(initialCaption);
@@ -150,6 +166,11 @@ export function ChronicleEditor({
   const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [crosspostEcho, setCrosspostEcho] = useState(false);
   const [previewMuted, setPreviewMuted] = useState(false);
+  const [videoPlaying, setVideoPlaying] = useState(true);
+  const [videoTimeSec, setVideoTimeSec] = useState(0);
+  const [videoDurationSec, setVideoDurationSec] = useState(0);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const [muteVideoAudio, setMuteVideoAudio] = useState(false);
 
   // Filter & adjustments
   const [presetIndex, setPresetIndex] = useState(0);
@@ -218,6 +239,12 @@ export function ChronicleEditor({
     origX: number;
     origY: number;
   } | null>(null);
+
+  useEffect(() => {
+    if (videoRef.current) {
+      videoRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, previewUrl]);
 
   const filterCss = useMemo(() => {
     const preset = FILTER_PRESETS[presetIndex].css;
@@ -384,6 +411,32 @@ export function ChronicleEditor({
     setSelectedLayerId(id);
   };
 
+  const adjustSelectedLayer = (sizeDelta: number, rotateDelta: number) => {
+    if (!selectedLayerId || selectedLayerId === 'poll') return;
+    setTexts((prev) =>
+      prev.map((t) =>
+        t.id === selectedLayerId
+          ? {
+              ...t,
+              size: Math.min(60, Math.max(12, t.size + sizeDelta * 4)),
+              rotation: (t.rotation + rotateDelta + 360) % 360,
+            }
+          : t
+      )
+    );
+    setStickers((prev) =>
+      prev.map((s) =>
+        s.id === selectedLayerId
+          ? {
+              ...s,
+              scale: Math.min(2.4, Math.max(0.55, Number((s.scale + sizeDelta * 0.14).toFixed(2)))),
+              rotation: (s.rotation + rotateDelta + 360) % 360,
+            }
+          : s
+      )
+    );
+  };
+
   const deleteSelectedLayer = () => {
     if (!selectedLayerId) return;
     if (selectedLayerId === 'poll') {
@@ -530,6 +583,9 @@ export function ChronicleEditor({
       userPickedFit,
       durationSec: isVideo ? undefined : durationSec,
       vignette: isVideo ? vignette : 0,
+      drawings: isVideo && strokes.length > 0 ? strokes : undefined,
+      playbackRate: isVideo && playbackRate !== 1 ? playbackRate : undefined,
+      muteVideoAudio: isVideo && (muteVideoAudio || previewMuted) ? true : undefined,
       texts,
       stickers,
       bakedImage: needsBake,
@@ -573,11 +629,36 @@ export function ChronicleEditor({
           <div className="absolute inset-0 overflow-hidden flex items-center justify-center">
             {isVideo ? (
               <video
+                ref={videoRef}
                 src={previewUrl}
                 autoPlay
                 loop
-                muted={previewMuted}
+                muted={previewMuted || muteVideoAudio}
                 playsInline
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  vid.playbackRate = playbackRate;
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    setVideoDurationSec(vid.duration);
+                  }
+                }}
+                onTimeUpdate={(e) => {
+                  setVideoTimeSec(e.currentTarget.currentTime);
+                }}
+                onClick={(e) => {
+                  if (tool === 'draw') return;
+                  e.stopPropagation();
+                  setSelectedLayerId(null);
+                  const vid = videoRef.current;
+                  if (!vid) return;
+                  if (vid.paused) {
+                    void vid.play().catch(() => {});
+                    setVideoPlaying(true);
+                  } else {
+                    vid.pause();
+                    setVideoPlaying(false);
+                  }
+                }}
                 className={`w-full h-full ${fitMode === 'contain' ? 'object-contain' : 'object-cover'}`}
                 style={{
                   filter: filterCss,
@@ -597,6 +678,24 @@ export function ChronicleEditor({
               />
             )}
           </div>
+          {isVideo && !videoPlaying && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (videoRef.current) {
+                  void videoRef.current.play().catch(() => {});
+                  setVideoPlaying(true);
+                }
+              }}
+              aria-label="Play video preview"
+              className="absolute inset-0 z-15 flex items-center justify-center pointer-events-auto"
+            >
+              <span className="w-14 h-14 rounded-full bg-black/55 backdrop-blur border border-white/25 text-white flex items-center justify-center shadow-xl">
+                <Play className="w-6 h-6 fill-white ml-0.5" />
+              </span>
+            </button>
+          )}
 
           {/* Vignette overlay */}
           {vignette > 0 && (
@@ -670,26 +769,69 @@ export function ChronicleEditor({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    setPreviewMuted((m) => !m);
+                    setPreviewMuted((m) => {
+                      const next = !m;
+                      setMuteVideoAudio(next);
+                      return next;
+                    });
                   }}
-                  aria-label={previewMuted ? 'Unmute video' : 'Mute video'}
+                  aria-label={previewMuted || muteVideoAudio ? 'Unmute video' : 'Mute video'}
                   className="w-9 h-9 rounded-full bg-black/55 backdrop-blur border border-white/25 text-white flex items-center justify-center hover:bg-black/75"
                 >
-                  {previewMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {previewMuted || muteVideoAudio ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                 </button>
               )}
               {selectedLayerId && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    deleteSelectedLayer();
-                  }}
-                  aria-label="Remove selected item"
-                  className="w-9 h-9 rounded-full bg-rose-600/85 text-white flex items-center justify-center hover:bg-rose-500"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1">
+                  {selectedLayerId !== 'poll' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          adjustSelectedLayer(-1, 0);
+                        }}
+                        aria-label="Shrink selected item"
+                        className="w-8 h-9 rounded-full bg-black/60 border border-white/25 text-white text-sm font-bold flex items-center justify-center hover:bg-black/80"
+                      >
+                        −
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          adjustSelectedLayer(1, 0);
+                        }}
+                        aria-label="Enlarge selected item"
+                        className="w-8 h-9 rounded-full bg-black/60 border border-white/25 text-white text-sm font-bold flex items-center justify-center hover:bg-black/80"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          adjustSelectedLayer(0, 15);
+                        }}
+                        aria-label="Rotate selected item"
+                        className="w-8 h-9 rounded-full bg-black/60 border border-white/25 text-white flex items-center justify-center hover:bg-black/80"
+                      >
+                        <RotateCw className="w-3.5 h-3.5" />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteSelectedLayer();
+                    }}
+                    aria-label="Remove selected item"
+                    className="w-9 h-9 rounded-full bg-rose-600/85 text-white flex items-center justify-center hover:bg-rose-500"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               )}
             </div>
           </div>
@@ -833,12 +975,39 @@ export function ChronicleEditor({
             </div>
           )}
 
-          {/* Subtle filter label */}
-          {FILTER_PRESETS[presetIndex].name !== 'Original' && (
-            <div className="pointer-events-none absolute bottom-3 left-3 z-20 px-2.5 py-1 rounded-full bg-black/55 text-white/90 text-[10px] font-semibold">
-              {FILTER_PRESETS[presetIndex].name}
-            </div>
-          )}
+          {/* Subtle filter & live video time pill */}
+          <div className="pointer-events-none absolute bottom-3 left-3 right-3 z-20 flex items-center justify-between gap-2">
+            {FILTER_PRESETS[presetIndex].name !== 'Original' ? (
+              <div className="px-2.5 py-1 rounded-full bg-black/55 text-white/90 text-[10px] font-semibold">
+                {FILTER_PRESETS[presetIndex].name}
+              </div>
+            ) : <span />}
+            {isVideo && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  const vid = videoRef.current;
+                  if (!vid) return;
+                  if (vid.paused) {
+                    void vid.play().catch(() => {});
+                    setVideoPlaying(true);
+                  } else {
+                    vid.pause();
+                    setVideoPlaying(false);
+                  }
+                }}
+                className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur border border-white/20 text-white text-[10.5px] font-mono-num font-semibold"
+              >
+                {videoPlaying ? <Pause className="w-3 h-3 fill-white" /> : <Play className="w-3 h-3 fill-white" />}
+                <span>
+                  {formatSecLabel(videoTimeSec)}
+                  {videoDurationSec > 0 ? ` / ${formatSecLabel(videoDurationSec)}` : ''}
+                </span>
+                {playbackRate !== 1 && <span className="text-sky-300">{playbackRate}x</span>}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1371,7 +1540,49 @@ export function ChronicleEditor({
                 max={200}
                 onChange={(v) => setZoom(v / 100)}
               />
-              {!isVideo && (
+              {isVideo ? (
+                <div className="space-y-2.5 pt-1">
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-semibold text-white/70">Video playback speed</div>
+                    <div className="grid grid-cols-5 gap-1.5 text-xs">
+                      {[0.5, 1, 1.25, 1.5, 2].map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => setPlaybackRate(rate)}
+                          className={`py-1.5 rounded-lg border font-semibold font-mono-num ${
+                            playbackRate === rate
+                              ? 'bg-white text-zinc-900 border-white'
+                              : 'border-white/20 text-white/75'
+                          }`}
+                        >
+                          {rate}x
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl border border-white/15 px-3 py-2 text-xs">
+                    <span className="text-white/80 font-medium">Keep original video audio</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMuteVideoAudio((m) => {
+                          const next = !m;
+                          setPreviewMuted(next);
+                          return next;
+                        });
+                      }}
+                      className={`px-2.5 py-1 rounded-lg font-semibold ${
+                        !muteVideoAudio && !previewMuted
+                          ? 'bg-emerald-500/85 text-white'
+                          : 'bg-white/10 text-white/75'
+                      }`}
+                    >
+                      {!muteVideoAudio && !previewMuted ? 'On' : 'Muted'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
                 <div className="space-y-1.5 pt-1">
                   <div className="text-[11px] font-semibold text-white/70">Display duration (up to 60s)</div>
                   <div className="grid grid-cols-4 gap-1.5 text-xs">

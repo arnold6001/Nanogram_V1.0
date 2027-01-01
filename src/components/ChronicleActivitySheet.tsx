@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
+import { subscribeRealtime } from '../lib/realtime';
 import type { ChronicleItem, ChronicleViewerEntry } from '../types';
 import { Avatar } from './Avatar';
 import { MediaFrame } from './MediaFrame';
@@ -122,6 +123,13 @@ export function ChronicleActivitySheet({
     setHighlightNotice('');
     setViewsCount(activeItem.viewsCount ?? 0);
     void loadViewers(activeItem.id);
+    const targetId = activeItem.id;
+    const unsub = subscribeRealtime<{ chronicleId: number }>('chronicle:viewed', (payload) => {
+      if (payload?.chronicleId === targetId) {
+        void loadViewers(targetId);
+      }
+    });
+    return unsub;
   }, [activeItem?.id, loadViewers]);
 
   const loadHiddenUsers = useCallback(async () => {

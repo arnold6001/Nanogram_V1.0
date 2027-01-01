@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
-import { Camera, Check, ChevronDown, Clapperboard, Clock, FileText, Globe, Grid, GripVertical, ImagePlus, MapPin, Music, Pause, Play, Plus, RefreshCw, Scissors, Sparkles, Tag, Trash2, UploadCloud, Users, X, Zap, ZapOff } from 'lucide-react';
+import { Camera, Check, ChevronDown, Clapperboard, Clock, FileText, Globe, Grid, GripVertical, ImagePlus, Lock, MapPin, Music, Pause, Play, Plus, RefreshCw, Scissors, Sparkles, Tag, Trash2, Users, X, Zap, ZapOff } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import {
@@ -10,8 +10,11 @@ import {
   type OfflineDraftItem,
 } from '../lib/offlineCache';
 import { registerManagedAudio, registerMediaStopCallback } from '../lib/mediaControl';
+import { rememberPickedFiles } from '../lib/deviceGallery';
+import { requestCurrentLocationLabel } from '../lib/permissions';
 import { ChronicleEditor, type ChronicleEditorResult } from './ChronicleEditor';
 import { ChronicleAlsoShareSheet } from './ChronicleShareSheets';
+import { DeviceGalleryPicker } from './DeviceGalleryPicker';
 import { PhotoPostStudio } from './PhotoPostStudio';
 import { SongPickerSheet, type MusicTrack } from './SongPickerSheet';
 import { VideoTrimmerModal } from './VideoTrimmerModal';
@@ -43,7 +46,15 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
   const [mode, setMode] = useState<CreateMode>(initialMode);
   const [mediaSlides, setMediaSlides] = useState<Array<{ file: File; previewUrl: string; kind: 'image' | 'video' }>>([]);
   const [activeSlideIdx, setActiveSlideIdx] = useState(0);
+  const [postBgColor, setPostBgColor] = useState('linear-gradient(135deg, #06b6d4 0%, #2563eb 60%, #4f46e5 100%)');
   const [location, setLocation] = useState('');
+  const [locatingGps, setLocatingGps] = useState(false);
+  const [timeCapsuleEnabled, setTimeCapsuleEnabled] = useState(false);
+  const [timeCapsuleUnlockAt, setTimeCapsuleUnlockAt] = useState<string>(() => {
+    const d = new Date(Date.now() + 60 * 60 * 1000);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
+  const [timeCapsuleTeaser, setTimeCapsuleTeaser] = useState('');
   const [caption, setCaption] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -465,16 +476,20 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     setError('');
   };
 
-  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const selectedFiles = Array.from(e.target.files || []);
+  const isVideoFile = (f: File) =>
+    f.type.startsWith('video/') ||
+    /\.(mp4|mov|webm|mkv|m4v|3gp|3g2|avi|ogv|mpeg|mpg|ts)$/i.test(f.name || '');
+
+  const applySelectedFiles = (selectedFiles: File[]) => {
     if (selectedFiles.length === 0) return;
+    void rememberPickedFiles(selectedFiles);
     setError('');
     setTags([]);
     setPendingPin(null);
     setTrimRange(null);
 
     const selected = selectedFiles[0];
-    if (selected.type.startsWith('video/') && mode === 'chronicle') {
+    if (isVideoFile(selected) && mode === 'chronicle') {
       const probeUrl = URL.createObjectURL(selected);
       const probe = document.createElement('video');
       probe.preload = 'metadata';
@@ -502,7 +517,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       const added = selectedFiles.map((f) => ({
         file: f,
         previewUrl: URL.createObjectURL(f),
-        kind: f.type.startsWith('video/') ? ('video' as const) : ('image' as const),
+        kind: isVideoFile(f) ? ('video' as const) : ('image' as const),
       }));
       setMediaSlides((prev) => {
         const merged = [...prev, ...added].slice(0, 6);
@@ -516,10 +531,16 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       {
         file: selected,
         previewUrl: URL.createObjectURL(selected),
-        kind: selected.type.startsWith('video/') ? 'video' : 'image',
+        kind: isVideoFile(selected) ? 'video' : 'image',
       },
     ]);
     setActiveSlideIdx(0);
+  };
+
+  const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const selectedFiles = Array.from(e.target.files || []);
+    e.target.value = '';
+    applySelectedFiles(selectedFiles);
   };
 
   const handlePreviewTap = (e: MouseEvent<HTMLDivElement>) => {
@@ -575,6 +596,16 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       formData.append('audioArtist', result.music.artist);
     }
 
+    if (timeCapsuleEnabled && timeCapsuleUnlockAt) {
+      const ts = new Date(timeCapsuleUnlockAt).getTime();
+      if (Number.isFinite(ts) && ts > Date.now() + 60_000) {
+        formData.append('unlockAt', String(ts));
+        if (timeCapsuleTeaser.trim()) {
+          formData.append('teaserCaption', timeCapsuleTeaser.trim().slice(0, 120));
+        }
+      }
+    }
+
     try {
       const res = await apiRequest<{
         chronicle?: { id: number; mediaUrl: string; mediaKind: 'image' | 'video'; caption: string };
@@ -620,8 +651,8 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         ? opts.bakedFiles
         : mediaSlides.map((s) => s.file);
 
-    if (filesToSend.length === 0) {
-      setError('Select a photo or video file first.');
+    if (filesToSend.length === 0 && !caption.trim()) {
+      setError('Write text or attach a photo/video first.');
       return;
     }
 
@@ -629,32 +660,56 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
     setError('');
 
     const formData = new FormData();
-    if (mode === 'post') {
-      filesToSend.slice(0, 6).forEach((f) => formData.append('media', f));
-      if (location.trim()) {
-        formData.append('location', location.trim());
-      }
-      if (opts?.fitMode) {
-        formData.append('fitMode', opts.fitMode);
-      }
-      if (opts?.promptText) {
-        formData.append('promptText', opts.promptText);
-      }
-      if (opts?.poll) {
-        formData.append('poll', JSON.stringify(opts.poll));
-      }
-      if (selectedSong?.previewUrl && mediaSlides.some((s) => s.kind === 'image')) {
-        formData.append('audioUrl', selectedSong.previewUrl);
-        formData.append('audioTitle', selectedSong.title);
-        formData.append('audioArtist', selectedSong.artist);
-        if (selectedSong.coverUrl) {
-          formData.append('audioCoverUrl', selectedSong.coverUrl);
+    if (filesToSend.length > 0) {
+      if (mode === 'post') {
+        filesToSend.slice(0, 6).forEach((f) => formData.append('media', f));
+        if (location.trim()) {
+          formData.append('location', location.trim());
         }
-        formData.append('audioStartSec', String(selectedSong.clipStartSec ?? 0));
-        formData.append('audioDurationSec', String(selectedSong.clipLengthSec ?? 15));
+        if (opts?.fitMode) {
+          formData.append('fitMode', opts.fitMode);
+        }
+        if (opts?.promptText) {
+          formData.append('promptText', opts.promptText);
+        }
+        if (opts?.poll) {
+          formData.append('poll', JSON.stringify(opts.poll));
+        }
+        if (selectedSong?.previewUrl && mediaSlides.some((s) => s.kind === 'image')) {
+          formData.append('audioUrl', selectedSong.previewUrl);
+          formData.append('audioTitle', selectedSong.title);
+          formData.append('audioArtist', selectedSong.artist);
+          if (selectedSong.coverUrl) {
+            formData.append('audioCoverUrl', selectedSong.coverUrl);
+          }
+          formData.append('audioStartSec', String(selectedSong.clipStartSec ?? 0));
+          formData.append('audioDurationSec', String(selectedSong.clipLengthSec ?? 15));
+        }
+      } else {
+        formData.append('media', filesToSend[0]);
       }
-    } else {
-      formData.append('media', filesToSend[0]);
+    }
+    if (filesToSend.length === 0) {
+      if (mode === 'insight') {
+        setError('Please attach a vertical video or photo for your Insight.');
+        return;
+      }
+      formData.append('bgColor', postBgColor);
+      if (mode === 'chronicle') {
+        formData.append(
+          'editorMeta',
+          JSON.stringify({ bgColor: postBgColor, isTextOnly: true, text: caption.trim() })
+        );
+      }
+    }
+    if (mode === 'chronicle' && timeCapsuleEnabled && timeCapsuleUnlockAt) {
+      const ts = new Date(timeCapsuleUnlockAt).getTime();
+      if (Number.isFinite(ts) && ts > Date.now() + 60_000) {
+        formData.append('unlockAt', String(ts));
+        if (timeCapsuleTeaser.trim()) {
+          formData.append('teaserCaption', timeCapsuleTeaser.trim().slice(0, 120));
+        }
+      }
     }
     formData.append('caption', caption.trim());
     if (tags.length > 0) {
@@ -670,7 +725,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
       );
     }
 
-    const endpoint = mode === 'post' ? '/api/posts' : '/api/insights';
+    const endpoint = mode === 'post' ? '/api/posts' : mode === 'chronicle' ? '/api/chronicles' : '/api/insights';
 
     try {
       await apiRequest(endpoint, { method: 'POST', body: formData });
@@ -850,6 +905,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         }
       }
 
+      void rememberPickedFiles([finalFile]);
       setMediaSlides([{ file: finalFile, previewUrl: finalPreviewUrl, kind: 'image' }]);
       setCapturedPreview(null);
       setMode('post');
@@ -1186,13 +1242,13 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
         submitting={submitting}
         error={error}
         onCancel={resetMedia}
-        onTrimVideo={file.type.startsWith('video/') ? () => setTrimSourceFile(file) : undefined}
+        onTrimVideo={isVideoFile(file) ? () => setTrimSourceFile(file) : undefined}
         onPublish={handlePublishChronicle}
       />
     );
   }
 
-  const isVideo = file?.type.startsWith('video/');
+  const isVideo = file ? isVideoFile(file) : false;
   const isPhotoStudioActive =
     mode === 'post' &&
     mediaSlides.length > 0 &&
@@ -1679,7 +1735,7 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                       <input
                         type="file"
                         multiple
-                        accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
+                        accept="image/*,video/*"
                         onChange={handleFileChange}
                         className="sr-only"
                       />
@@ -1857,30 +1913,66 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
                 </div>
               )}
             </div>
-          ) : (
-            <label
-              className="block rounded-2xl border border-dashed ng-border overflow-hidden cursor-pointer relative"
-              style={{ backgroundColor: 'var(--ng-surface-alt)' }}
-            >
-              <input
-                type="file"
-                multiple={mode === 'post'}
-                accept="image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime"
-                onChange={handleFileChange}
-                className="sr-only"
-              />
-              <div className="py-12 px-6 flex flex-col items-center justify-center gap-2 text-center">
-                <UploadCloud className="w-8 h-8 ng-muted" />
-                <span className="text-sm font-semibold">
-                  {mode === 'chronicle'
-                    ? 'Choose photo or video to edit'
-                    : mode === 'post'
-                      ? 'Choose photo, video, or FrameStack (up to 6)'
-                      : 'Choose photo or video'}
-                </span>
-                <span className="text-xs ng-muted">JPG, PNG, WEBP, GIF, MP4, WEBM, or MOV</span>
+          ) : mediaSlides.length === 0 ? (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <div className="text-xs font-semibold ng-muted">Choose post background style</div>
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
+                  {[
+                    { label: 'Ocean', value: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 60%, #4f46e5 100%)' },
+                    { label: 'Berry', value: 'linear-gradient(135deg, #ec4899 0%, #9333ea 55%, #4f46e5 100%)' },
+                    { label: 'Emerald', value: 'linear-gradient(135deg, #10b981 0%, #0d9488 60%, #0284c7 100%)' },
+                    { label: 'Sunset', value: 'linear-gradient(135deg, #f97316 0%, #ec4899 55%, #db2777 100%)' },
+                    { label: 'Purple', value: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' },
+                    { label: 'Crimson', value: 'linear-gradient(135deg, #ef4444 0%, #b91c1c 100%)' },
+                    { label: 'Sunshine', value: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)' },
+                    { label: 'Noir', value: 'linear-gradient(135deg, #27272a 0%, #09090b 100%)' },
+                  ].map((bg) => (
+                    <button
+                      key={bg.label}
+                      type="button"
+                      onClick={() => setPostBgColor(bg.value)}
+                      className={`w-9 h-9 rounded-full shrink-0 border-2 transition-all shadow-sm ${
+                        postBgColor === bg.value ? 'border-white scale-110 ring-2 ring-[#0095f6]' : 'border-transparent opacity-80 hover:opacity-100'
+                      }`}
+                      style={{ background: bg.value }}
+                      title={bg.label}
+                    />
+                  ))}
+                </div>
               </div>
-            </label>
+
+              <div
+                className="w-full aspect-[4/3] max-h-[220px] rounded-2xl p-6 flex items-center justify-center text-center shadow-inner relative overflow-hidden"
+                style={{ background: postBgColor }}
+              >
+                <p className="text-white text-lg sm:text-xl font-bold tracking-tight leading-snug drop-shadow">
+                  {caption.trim() || 'Type your text below to post with this background...'}
+                </p>
+              </div>
+
+              <DeviceGalleryPicker
+                multiple={mode === 'post'}
+                maxSelection={6}
+                modeLabel={mode === 'chronicle' ? 'Chronicle' : mode === 'insight' ? 'Insight' : 'post'}
+                onSelectFiles={applySelectedFiles}
+                onOpenCamera={() => {
+                  stopAudio();
+                  setMode('sneakPeek');
+                }}
+              />
+            </div>
+          ) : (
+            <DeviceGalleryPicker
+              multiple={mode === 'post'}
+              maxSelection={6}
+              modeLabel={mode === 'chronicle' ? 'Chronicle' : mode === 'insight' ? 'Insight' : 'post'}
+              onSelectFiles={applySelectedFiles}
+              onOpenCamera={() => {
+                stopAudio();
+                setMode('sneakPeek');
+              }}
+            />
           )}
 
           {/* Quick caption templates + Nano AI writer */}
@@ -1936,17 +2028,114 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
           </div>
 
           {mode === 'post' && (
-            <div className="relative">
-              <MapPin className="w-4 h-4 ng-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
-                maxLength={80}
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="Add location (optional)"
-                className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs outline-none min-h-[40px]"
-                style={{ color: 'var(--ng-text)' }}
-              />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <MapPin className="w-4 h-4 ng-muted absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="Add location (optional)"
+                  className="w-full pl-10 pr-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs outline-none min-h-[40px]"
+                  style={{ color: 'var(--ng-text)' }}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={locatingGps}
+                onClick={() => {
+                  setLocatingGps(true);
+                  setError('');
+                  void requestCurrentLocationLabel()
+                    .then((res) => {
+                      if (res.ok) setLocation(res.label);
+                      else setError(res.error);
+                    })
+                    .finally(() => setLocatingGps(false));
+                }}
+                className="px-3 py-2.5 rounded-xl border ng-border ng-surface-alt text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 min-h-[40px] hover:opacity-90 disabled:opacity-50"
+                style={{ color: '#00D4FF' }}
+              >
+                <MapPin className={`w-3.5 h-3.5 ${locatingGps ? 'animate-pulse' : ''}`} />
+                <span>{locatingGps ? 'Locating…' : 'Use GPS'}</span>
+              </button>
+            </div>
+          )}
+
+          {mode === 'chronicle' && (
+            <div
+              className="rounded-2xl border p-3.5 space-y-3"
+              style={{
+                backgroundColor: timeCapsuleEnabled ? 'rgba(0,212,255,0.08)' : 'var(--ng-surface-alt)',
+                borderColor: timeCapsuleEnabled ? 'rgba(0,212,255,0.38)' : 'var(--ng-border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Lock className="w-4 h-4" style={{ color: '#00D4FF' }} />
+                  <div>
+                    <div className="text-xs font-bold">Time-Capsule Lock</div>
+                    <div className="text-[10.5px] ng-muted">Lock this Chronicle until a future reveal time</div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={timeCapsuleEnabled}
+                  onClick={() => setTimeCapsuleEnabled((v) => !v)}
+                  className={`w-11 h-6 rounded-full transition-colors relative shrink-0 ${
+                    timeCapsuleEnabled ? 'bg-[#00D4FF]' : 'bg-white/15'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white shadow transform transition-transform ${
+                      timeCapsuleEnabled ? 'translate-x-5' : 'translate-x-0.5'
+                    }`}
+                  />
+                </button>
+              </div>
+              {timeCapsuleEnabled && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {[
+                      { label: '+1 Hour', ms: 3600_000 },
+                      { label: '+6 Hours', ms: 6 * 3600_000 },
+                      { label: 'Tomorrow', ms: 24 * 3600_000 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          const d = new Date(Date.now() + preset.ms);
+                          setTimeCapsuleUnlockAt(
+                            new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+                          );
+                        }}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold border border-[#00D4FF]/35 bg-[#00D4FF]/10 text-[#00D4FF] hover:bg-[#00D4FF]/20"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    type="datetime-local"
+                    value={timeCapsuleUnlockAt}
+                    onChange={(e) => setTimeCapsuleUnlockAt(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border ng-border bg-black/20 text-xs outline-none"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                  <input
+                    type="text"
+                    maxLength={120}
+                    value={timeCapsuleTeaser}
+                    onChange={(e) => setTimeCapsuleTeaser(e.target.value)}
+                    placeholder="Teaser hint shown while locked (optional)"
+                    className="w-full px-3 py-2 rounded-xl border ng-border bg-black/20 text-xs outline-none"
+                    style={{ color: 'var(--ng-text)' }}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -1986,10 +2175,10 @@ export function CreateModal({ initialMode = 'post', onClose, onCreated }: Create
               </button>
               <button
                 type="submit"
-                disabled={submitting || !file}
+                disabled={submitting || (!file && !caption.trim())}
                 className="px-5 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-45 min-h-[44px]"
               >
-                {submitting ? 'Publishing...' : `Publish ${mode === 'post' ? 'Post' : 'Insight'}`}
+                {submitting ? 'Publishing...' : `Publish ${mode === 'post' ? 'Post' : mode === 'chronicle' ? 'Chronicle' : 'Insight'}`}
               </button>
             </div>
           </div>

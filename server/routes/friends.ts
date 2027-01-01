@@ -33,7 +33,7 @@ router.get('/hub', requireAuth, (req: AuthedRequest, res) => {
   const myFollowingSet = new Set(myFollowingRows.map((r) => r.id));
 
   const friends = myFollowingRows.map((u) => {
-    const isBot = ['nano_ai', 'nanobot'].includes(u.username.toLowerCase());
+    const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(u.username.toLowerCase());
     const canSee = u.show_activity !== 0;
     const isOnline = isBot || (canSee && u.last_active_at > onlineCutoff);
     return {
@@ -159,7 +159,7 @@ router.get('/hub', requireAuth, (req: AuthedRequest, res) => {
   const allUsers = allRows
     .filter((u) => !blockedSet.has(u.id))
     .map((u) => {
-      const isBot = ['nano_ai', 'nanobot'].includes(u.username.toLowerCase());
+      const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(u.username.toLowerCase());
       const canSee = u.show_activity !== 0;
       const isOnline = isBot || (canSee && u.last_active_at > onlineCutoff);
       const mutual = mutualAvatarsStmt.all(userId, u.id) as Array<{ avatar_url: string; display_name: string }>;

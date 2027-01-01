@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type SyntheticEvent } from 'react';
+import { buildPublicUrl } from '../lib/appUrl';
 import {
   Archive,
   AtSign,
@@ -47,6 +48,7 @@ import { useGlobalSound } from '../lib/mediaSound';
 import type { CommentItem, PostItem } from '../types';
 import { Avatar } from './Avatar';
 import { CommentThreadList } from './CommentThread';
+import { GiphyPickerSheet } from './GiphyPickerSheet';
 import { MediaFrame } from './MediaFrame';
 import { PostQrModal } from './PostQrModal';
 import { downloadWatermarkedMedia } from '../lib/watermark';
@@ -86,7 +88,9 @@ export function PostCard({
   const [commentPhoto, setCommentPhoto] = useState<File | null>(null);
   const [commentPhotoPreview, setCommentPhotoPreview] = useState<string>('');
   const [commentSticker, setCommentSticker] = useState<string>('');
+  const [commentGifUrl, setCommentGifUrl] = useState<string>('');
   const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
   const commentFileRef = useRef<HTMLInputElement | null>(null);
   const [replyingTo, setReplyingTo] = useState<{ id: number; username: string } | null>(null);
   const [forceExpandParentId, setForceExpandParentId] = useState<number | null>(null);
@@ -374,7 +378,7 @@ export function PostCard({
   };
 
   const shareExternally = async () => {
-    const shareUrl = `${window.location.origin}/post/${post.id}`;
+    const shareUrl = buildPublicUrl(`/post/${post.id}`);
     setMenuOpen(false);
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
@@ -483,11 +487,16 @@ export function PostCard({
     setStickerPickerOpen(false);
   };
 
-  const submitComment = async (e: FormEvent, stickerOverride?: string) => {
+  const submitComment = async (
+    e: FormEvent,
+    stickerOverride?: string,
+    mediaUrlOverride?: string
+  ) => {
     e.preventDefault();
     const trimmed = commentText.trim();
     const stickerToSend = (stickerOverride ?? commentSticker).trim();
-    if ((!trimmed && !commentPhoto && !stickerToSend) || submittingComment) return;
+    const gifUrlToSend = (mediaUrlOverride ?? commentGifUrl).trim();
+    if ((!trimmed && !commentPhoto && !stickerToSend && !gifUrlToSend) || submittingComment) return;
     setSubmittingComment(true);
     const parentId = replyingTo?.id ?? null;
     try {
@@ -503,11 +512,17 @@ export function PostCard({
           { method: 'POST', body: fd }
         );
       } else {
-        const payload: { body: string; parentCommentId?: number; sticker?: string } = {
+        const payload: {
+          body: string;
+          parentCommentId?: number;
+          sticker?: string;
+          mediaUrl?: string;
+        } = {
           body: trimmed,
         };
         if (parentId) payload.parentCommentId = parentId;
         if (stickerToSend) payload.sticker = stickerToSend;
+        if (gifUrlToSend) payload.mediaUrl = gifUrlToSend;
         res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
           `/api/posts/${post.id}/comments`,
           { method: 'POST', body: payload }
@@ -517,7 +532,9 @@ export function PostCard({
       if (parentId) setForceExpandParentId(parentId);
       setCommentText('');
       setCommentSticker('');
+      setCommentGifUrl('');
       setStickerPickerOpen(false);
+      setGifPickerOpen(false);
       clearCommentPhoto();
       setReplyingTo(null);
       if (!commentsOpen) setCommentsOpen(true);
@@ -624,7 +641,7 @@ export function PostCard({
   };
 
   const copyPostLink = () => {
-    const shareUrl = `${window.location.origin}/post/${post.id}`;
+    const shareUrl = buildPublicUrl(`/post/${post.id}`);
     void navigator.clipboard
       ?.writeText(shareUrl)
       .then(() => {
@@ -766,28 +783,37 @@ export function PostCard({
       <div
         ref={mediaContainerRef}
         className={
-          activeSlide.kind === 'video' || photoFitContain
-            ? 'w-full min-h-[280px] bg-black overflow-hidden relative select-none flex items-center justify-center'
-            : 'w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none'
+          !activeSlide.url || activeSlide.url === ''
+            ? 'w-full aspect-[4/4] sm:aspect-[4/3.6] p-8 flex items-center justify-center text-center relative select-none'
+            : activeSlide.kind === 'video' || photoFitContain
+              ? 'w-full min-h-[280px] bg-black overflow-hidden relative select-none flex items-center justify-center'
+              : 'w-full aspect-[4/4] sm:aspect-[4/3.6] bg-black/5 overflow-hidden relative select-none'
         }
+        style={!activeSlide.url || activeSlide.url === '' ? { background: post.filterUsed || 'linear-gradient(135deg, #06b6d4 0%, #2563eb 60%, #4f46e5 100%)' } : undefined}
         onClick={handleMediaDoubleTap}
       >
-        <MediaFrame
-          key={activeSlide.url}
-          src={activeSlide.url}
-          kind={activeSlide.kind}
-          alt={post.caption || post.author.displayName}
-          muted={!globalSoundOn}
-          videoRef={activeSlide.kind === 'video' ? postVideoRef : undefined}
-          onVolumeChange={activeSlide.kind === 'video' ? handleVideoVolumeChange : undefined}
-          onPlay={() => setIsVideoPlaying(true)}
-          onPause={() => setIsVideoPlaying(false)}
-          className={
-            activeSlide.kind === 'video' || photoFitContain
-              ? 'w-full h-auto max-h-[75vh] object-contain block'
-              : 'w-full h-full object-cover'
-          }
-        />
+        {!activeSlide.url || activeSlide.url === '' ? (
+          <p className="text-white text-xl sm:text-2xl font-bold tracking-tight leading-snug drop-shadow-md max-w-md">
+            {post.caption}
+          </p>
+        ) : (
+          <MediaFrame
+            key={activeSlide.url}
+            src={activeSlide.url}
+            kind={activeSlide.kind}
+            alt={post.caption || post.author.displayName}
+            muted={!globalSoundOn}
+            videoRef={activeSlide.kind === 'video' ? postVideoRef : undefined}
+            onVolumeChange={activeSlide.kind === 'video' ? handleVideoVolumeChange : undefined}
+            onPlay={() => setIsVideoPlaying(true)}
+            onPause={() => setIsVideoPlaying(false)}
+            className={
+              activeSlide.kind === 'video' || photoFitContain
+                ? 'w-full h-auto max-h-[75vh] object-contain block'
+                : 'w-full h-full object-cover'
+            }
+          />
+        )}
         {hasPhotoAudio && post.audioUrl && (
           <audio
             ref={postAudioRef}
@@ -1252,7 +1278,7 @@ export function PostCard({
                 ))}
               </div>
             )}
-            {(commentPhotoPreview || commentSticker) && (
+            {(commentPhotoPreview || commentSticker || commentGifUrl) && (
               <div className="flex items-center gap-2 pt-2 border-t ng-border">
                 {commentPhotoPreview && (
                   <div className="relative w-12 h-12 rounded-lg overflow-hidden border ng-border shrink-0">
@@ -1264,6 +1290,19 @@ export function PostCard({
                       className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/75 text-white flex items-center justify-center"
                     >
                       <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+                {commentGifUrl && (
+                  <div className="relative h-14 max-w-[110px] rounded-lg overflow-hidden border ng-border bg-black/15 shrink-0">
+                    <img src={commentGifUrl} alt="Selected GIF or sticker" className="h-full w-auto object-contain" />
+                    <button
+                      type="button"
+                      onClick={() => setCommentGifUrl('')}
+                      aria-label="Remove GIF"
+                      className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 text-white flex items-center justify-center"
+                    >
+                      <X className="w-2.5 h-2.5" />
                     </button>
                   </div>
                 )}
@@ -1301,13 +1340,29 @@ export function PostCard({
               </button>
               <button
                 type="button"
-                onClick={() => setStickerPickerOpen((v) => !v)}
-                aria-label="Add sticker"
-                title="Stickers"
+                onClick={() => {
+                  setStickerPickerOpen((v) => !v);
+                  setGifPickerOpen(false);
+                }}
+                aria-label="Add emoji sticker"
+                title="Emoji stickers"
                 className="p-1.5 rounded-lg ng-muted hover:opacity-100 shrink-0"
                 style={stickerPickerOpen ? { color: 'var(--ng-brand-blue)' } : undefined}
               >
                 <Smile className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setGifPickerOpen((v) => !v);
+                  setStickerPickerOpen(false);
+                }}
+                aria-label="Comment with GIF or Sticker"
+                title="GIFs & Stickers"
+                className="px-1.5 py-0.5 rounded-md border ng-border text-[10px] font-extrabold tracking-tight ng-muted hover:opacity-100 shrink-0"
+                style={gifPickerOpen ? { color: 'var(--ng-brand-blue)', borderColor: 'var(--ng-brand-blue)' } : undefined}
+              >
+                GIF
               </button>
               <button
                 type="button"
@@ -1331,7 +1386,7 @@ export function PostCard({
                 className="flex-1 min-w-0 bg-transparent text-sm outline-none py-1 px-1"
                 style={{ color: 'var(--ng-text)' }}
               />
-              {(commentText.trim() || commentPhoto || commentSticker) && (
+              {(commentText.trim() || commentPhoto || commentSticker || commentGifUrl) && (
                 <button
                   type="submit"
                   disabled={submittingComment}
@@ -1342,6 +1397,25 @@ export function PostCard({
                 </button>
               )}
             </form>
+            {gifPickerOpen && (
+              <div className="pt-2 border-t ng-border">
+                <GiphyPickerSheet
+                  selectedUrl={commentGifUrl}
+                  onClear={() => setCommentGifUrl('')}
+                  onClose={() => setGifPickerOpen(false)}
+                  onSelect={(gifUrl) => {
+                    if (commentText.trim() || commentPhoto) {
+                      clearCommentPhoto();
+                      setCommentGifUrl(gifUrl);
+                      setGifPickerOpen(false);
+                    } else {
+                      const fakeEvent = { preventDefault: () => {} } as FormEvent;
+                      void submitComment(fakeEvent, undefined, gifUrl);
+                    }
+                  }}
+                />
+              </div>
+            )}
           </div>
         )}
       </div>

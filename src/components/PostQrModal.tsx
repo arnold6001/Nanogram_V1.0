@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Check, Copy, Download, QrCode, X } from 'lucide-react';
+import { buildPublicUrl } from '../lib/appUrl';
 import type { PostItem } from '../types';
 
 // Minimal, zero-dependency ISO/IEC 18004 Byte-mode QR Matrix generator (Versions 1-6, Error Correction Level L)
@@ -78,7 +79,7 @@ function computeFormatBits(mask: number): number {
   return ((data << 10) | d) ^ 0b101010000010010;
 }
 
-function generateQrMatrix(text: string): boolean[][] {
+export function generateQrMatrix(text: string): boolean[][] {
   const bytes = Array.from(new TextEncoder().encode(text));
   const spec =
     VERSION_SPECS_L.find((s) => {
@@ -249,7 +250,7 @@ interface PostQrModalProps {
 export function PostQrModal({ post, onClose }: PostQrModalProps) {
   const [copied, setCopied] = useState(false);
   const [downloading, setDownloading] = useState(false);
-  const shareUrl = `${window.location.origin}/post/${post.id}`;
+  const shareUrl = buildPublicUrl(`/post/${post.id}`);
   const matrix = useMemo(() => generateQrMatrix(shareUrl), [shareUrl]);
 
   const handleCopy = () => {

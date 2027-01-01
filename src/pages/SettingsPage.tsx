@@ -5,6 +5,7 @@ import {
   Archive,
   ArrowLeft,
   AtSign,
+  BadgeCheck,
   Ban,
   BarChart3,
   Bell,
@@ -15,11 +16,11 @@ import {
   Clock,
   Cloud,
   Code2,
+  Coins,
   Compass,
   Download,
   EyeOff,
   Film,
-  Gem,
   Globe,
   GraduationCap,
   HeartOff,
@@ -34,6 +35,7 @@ import {
   MessageCircle,
   Moon,
   Package,
+  QrCode,
   Radio,
   Repeat2,
   Search,
@@ -43,6 +45,7 @@ import {
   ShieldCheck,
   Signal,
   Smartphone,
+  Smile,
   Sparkles,
   Star,
   Sun,
@@ -60,10 +63,24 @@ import { Avatar } from '../components/Avatar';
 import { PWAInstallButton } from '../components/PWAInstallButton';
 import { useAuth } from '../context/AuthContext';
 import { CloudVaultPanel } from '../components/CloudVaultPanel';
+import { DevicePermissionsLiveCard } from '../components/DevicePermissionsCard';
+import { MonetizationPanel } from '../components/MonetizationPanel';
+import { ProfileQrModal } from '../components/ProfileQrModal';
+import { SavedGifsPanel } from '../components/SavedGifsPanel';
+import { UsernameChangeControl } from '../components/UsernameChangeControl';
+import { VerifiedBadgePanel } from '../components/VerifiedBadgePanel';
 import { usePreferences } from '../context/PreferencesContext';
-import { useTheme } from '../context/ThemeContext';
+import { ACCENT_PALETTES, useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
+import { buildPublicUrl } from '../lib/appUrl';
 import { formatCount } from '../lib/format';
+import {
+  clearRememberedDeviceMedia,
+  disconnectDeviceGallery,
+  getDeviceGalleryStatus,
+  requestDeviceGalleryAccess,
+  type DeviceGalleryStatus,
+} from '../lib/deviceGallery';
 import {
   DAILY_BUDGET_MB,
   getDailyDataUsage,
@@ -98,8 +115,10 @@ type SettingsPanel =
   | 'notifications'
   | 'time'
   | 'appearance'
-  | 'plus'
-  | 'nano-one'
+  | 'profile-qr'
+  | 'saved-gifs'
+  | 'verified-badge'
+  | 'monetization'
   | 'privacy'
   | 'list-inner_circle'
   | 'list-restricted'
@@ -240,7 +259,7 @@ const LIST_META: Record<UserListType, { title: string; subtitle: string; empty: 
 export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
   const { user, updateUser, signOut } = useAuth();
   const [addAccountOpen, setAddAccountOpen] = useState(false);
-  const { theme, setTheme } = useTheme();
+  const { theme, accent, setTheme, setAccent } = useTheme();
   const { preferences, updatePreferences, minutesToday, t } = usePreferences();
 
   const [panel, setPanel] = useState<SettingsPanel>('menu');
@@ -287,10 +306,20 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
   const [pushKeysInfo, setPushKeysInfo] = useState<{ ready: boolean; source: 'env' | 'auto' } | null>(null);
   const [snoozedUntil, setSnoozedUntil] = useState(0);
 
+  // Device gallery & storage permission state
+  const [galleryStatus, setGalleryStatus] = useState<DeviceGalleryStatus | null>(null);
+
   // Feedback
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (panel !== 'device-perms') return;
+    getDeviceGalleryStatus()
+      .then(setGalleryStatus)
+      .catch(() => {});
+  }, [panel]);
 
   useEffect(() => {
     setHiddenWordsDraft(preferences.hiddenWords);
@@ -483,7 +512,7 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
   };
 
   const handleInviteFriends = async () => {
-    const shareUrl = `${window.location.origin}/register`;
+    const shareUrl = buildPublicUrl('/register');
     if (navigator.share) {
       try {
         await navigator.share({
@@ -557,8 +586,10 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
     notifications: t('settings.notifications'),
     time: t('settings.timeManagement'),
     appearance: 'Appearance & tablet layout',
-    plus: 'Nanogram Plus',
-    'nano-one': 'Nano One',
+    'profile-qr': 'My QR Pass',
+    'saved-gifs': 'Saved GIFs & Stickers',
+    'verified-badge': 'Verified Badge',
+    monetization: 'Monetization',
     privacy: t('settings.profilePrivacy'),
     'list-inner_circle': t('settings.innerCircle'),
     'list-restricted': t('settings.restricted'),
@@ -683,7 +714,7 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                 onClick={() => openPanel('time')}
               />
             )}
-            {matches('nanogram for tablets appearance dark light theme') && (
+            {matches('nanogram for tablets appearance dark light theme accent color') && (
               <SettingsRow
                 icon={Tablet}
                 label="Nanogram for tablets & theme"
@@ -691,17 +722,44 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                 onClick={() => openPanel('appearance')}
               />
             )}
+            {matches('my qr pass share profile link code scan') && (
+              <SettingsRow
+                icon={QrCode}
+                label="My QR Pass"
+                subtitle="Scannable card & native share link"
+                onClick={() => openPanel('profile-qr')}
+              />
+            )}
+            {matches('saved gifs stickers favorites recent giphy') && (
+              <SettingsRow
+                icon={Smile}
+                label="Saved GIFs & Stickers"
+                subtitle="Manage your starred & recent GIPHY items"
+                onClick={() => openPanel('saved-gifs')}
+              />
+            )}
           </section>
 
-          {/* Subscriptions */}
-          {(matches('nanogram plus') || matches('nano one')) && (
+          {/* Creator & Verification */}
+          {(matches('verified badge mpesa binance') ||
+            matches('monetization credits redeem mpesa nantaggers')) && (
             <section className="pb-2">
-              <SectionHeading>Subscriptions</SectionHeading>
-              {matches('nanogram plus') && (
-                <SettingsRow icon={Gem} label="Nanogram Plus" value="Free plan" onClick={() => openPanel('plus')} />
+              <SectionHeading>Creator &amp; Verification</SectionHeading>
+              {matches('verified badge mpesa binance') && (
+                <SettingsRow
+                  icon={BadgeCheck}
+                  label="Verified Badge"
+                  value={user.hasBadge ? 'Active' : 'Get verified'}
+                  onClick={() => openPanel('verified-badge')}
+                />
               )}
-              {matches('nano one') && (
-                <SettingsRow icon={ShieldCheck} label="Nano One" value="Preview" onClick={() => openPanel('nano-one')} />
+              {matches('monetization credits redeem mpesa nantaggers') && (
+                <SettingsRow
+                  icon={Coins}
+                  label="Monetization"
+                  value="NanoCredits"
+                  onClick={() => openPanel('monetization')}
+                />
               )}
             </section>
           )}
@@ -992,10 +1050,10 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
 
           {panel === 'account' && (
             <form onSubmit={handleSaveAccount} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold ng-muted">Username</label>
-                <input type="text" disabled value={`@${user.username}`} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm opacity-70 min-h-[44px]" />
-              </div>
+              <UsernameChangeControl
+                currentUsername={user.username}
+                onUpdated={(newUsername) => updateUser({ username: newUsername })}
+              />
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold ng-muted">Email address</label>
                 <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-4 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none min-h-[44px]" />
@@ -1079,6 +1137,14 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                   </div>
                 ))}
               </div>
+              {panel === 'dashboard' && (
+                <div className="pt-2 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-sm font-bold">Monetization &amp; NanoCredits</h3>
+                  </div>
+                  <MonetizationPanel compact />
+                </div>
+              )}
             </div>
           )}
 
@@ -1109,6 +1175,41 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
                     <p className="text-xs ng-muted">{mode === 'dark' ? 'OLED-friendly dark canvas.' : 'Crisp bright surface.'}</p>
                   </button>
                 ))}
+              </div>
+              <div className="p-4 rounded-2xl border ng-border ng-surface space-y-3">
+                <div>
+                  <div className="text-sm font-semibold">Accent color</div>
+                  <div className="text-xs ng-muted">Personalize buttons, active states, and highlights across Nanogram.</div>
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2.5">
+                  {ACCENT_PALETTES.map((palette) => {
+                    const swatch = theme === 'dark' ? palette.dark : palette.light;
+                    const active = accent === palette.id;
+                    return (
+                      <button
+                        key={palette.id}
+                        type="button"
+                        onClick={() => {
+                          setAccent(palette.id);
+                          setNotice(`Accent set to ${palette.label}.`);
+                        }}
+                        className="flex flex-col items-center gap-1.5 p-2 rounded-xl border transition-colors"
+                        style={{
+                          borderColor: active ? swatch : 'var(--ng-border)',
+                          backgroundColor: active ? 'var(--ng-surface-alt)' : 'transparent',
+                        }}
+                      >
+                        <span
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-white shadow-sm"
+                          style={{ backgroundColor: swatch }}
+                        >
+                          {active && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                        </span>
+                        <span className="text-[11px] font-medium truncate max-w-full">{palette.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
               <div className="flex items-center justify-between gap-4 p-4 rounded-2xl border ng-border ng-surface">
                 <div>
@@ -1827,18 +1928,63 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
           )}
 
           {panel === 'device-perms' && (
-            <div className="ng-surface border ng-border rounded-2xl divide-y overflow-hidden" style={{ borderColor: 'var(--ng-border)' }}>
-              {[
-                { label: 'Notifications', status: pushStatus.permission },
-                { label: 'Camera & Photos', status: 'Prompt on upload' },
-                { label: 'Microphone (Voice Notes)', status: 'Prompt on record' },
-                { label: 'Location (Notes stickers)', status: preferences.showLocationOnChronicles ? 'Allowed' : 'Off' },
-              ].map((perm) => (
-                <div key={perm.label} className="p-4 flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium">{perm.label}</span>
-                  <span className="text-xs ng-muted capitalize">{perm.status}</span>
+            <div className="space-y-4">
+              <DevicePermissionsLiveCard onNavigate={onNavigate} />
+
+              <div className="ng-surface border ng-border rounded-2xl p-4 space-y-3">
+                <div>
+                  <h3 className="text-sm font-semibold">Manage Photos, Videos &amp; Files</h3>
+                  <p className="text-xs ng-muted mt-0.5 leading-relaxed">
+                    Connect your Photos/DCIM folder once (on supported browsers) so Nanogram shows your media grid immediately when posting without asking every time. Recently picked photos and videos ({galleryStatus?.recentCount ?? 0} cached) also stay ready on this device.
+                  </p>
                 </div>
-              ))}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      clearFeedback();
+                      const res = await requestDeviceGalleryAccess();
+                      if (res.ok) {
+                        setNotice(`Connected "${res.folderName}" for instant gallery posting.`);
+                      } else if (res.error) {
+                        setError(res.error);
+                      }
+                      const next = await getDeviceGalleryStatus();
+                      setGalleryStatus(next);
+                    }}
+                    className="px-4 py-2 rounded-xl text-xs font-semibold ng-btn-primary"
+                  >
+                    {galleryStatus?.hasFolder ? 'Change gallery folder' : 'Grant gallery folder access'}
+                  </button>
+                  {galleryStatus?.hasFolder && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await disconnectDeviceGallery();
+                        setNotice('Disconnected gallery folder.');
+                        setGalleryStatus(await getDeviceGalleryStatus());
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold border ng-border"
+                    >
+                      Disconnect folder
+                    </button>
+                  )}
+                  {(galleryStatus?.recentCount ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await clearRememberedDeviceMedia();
+                        setNotice('Cleared cached recent gallery items.');
+                        setGalleryStatus(await getDeviceGalleryStatus());
+                      }}
+                      className="px-4 py-2 rounded-xl text-xs font-semibold border ng-border"
+                      style={{ color: 'var(--ng-danger)' }}
+                    >
+                      Clear recent cache
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           )}
 
@@ -1902,16 +2048,26 @@ export function SettingsPage({ onNavigate, onOpenCreate }: SettingsPageProps) {
             </div>
           )}
 
-          {(panel === 'plus' || panel === 'nano-one' || panel === 'orders') && (
+          {panel === 'verified-badge' && <VerifiedBadgePanel />}
+
+          {panel === 'monetization' && <MonetizationPanel />}
+
+          {panel === 'profile-qr' && (
+            <ProfileQrModal
+              username={user.username}
+              displayName={user.displayName}
+              embedded
+            />
+          )}
+
+          {panel === 'saved-gifs' && <SavedGifsPanel />}
+
+          {panel === 'orders' && (
             <div className="ng-surface border ng-border rounded-2xl p-6 text-center space-y-2.5">
-              {panel === 'plus' ? <Gem className="w-9 h-9 mx-auto" style={{ color: 'var(--ng-brand-blue)' }} /> : panel === 'nano-one' ? <ShieldCheck className="w-9 h-9 mx-auto" style={{ color: 'var(--ng-brand-blue)' }} /> : <Package className="w-9 h-9 mx-auto ng-muted" />}
+              <Package className="w-9 h-9 mx-auto ng-muted" />
               <h2 className="font-display text-lg font-bold">{panelTitles[panel]}</h2>
               <p className="text-xs ng-muted max-w-sm mx-auto leading-relaxed">
-                {panel === 'plus'
-                  ? 'Every Nanogram member currently gets Chronicles, Highlights, Insights, Echoes, Nano AI, and Cloud Sync free during our early release.'
-                  : panel === 'nano-one'
-                    ? 'Nano One connects Nanogram, Echoes, and Nano Cut under a single unified Nano Account.'
-                    : 'You have no active orders, payments, or fundraisers right now.'}
+                You have no active orders, payments, or fundraisers right now.
               </p>
             </div>
           )}

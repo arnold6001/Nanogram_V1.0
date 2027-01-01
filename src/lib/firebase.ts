@@ -95,6 +95,7 @@ function createFirestoreDb(appInstance: FirebaseApp): Firestore {
       return initializeFirestore(
         appInstance,
         {
+          experimentalAutoDetectLongPolling: true,
           localCache: persistentLocalCache({
             tabManager: persistentMultipleTabManager(),
           }),
@@ -102,7 +103,17 @@ function createFirestoreDb(appInstance: FirebaseApp): Firestore {
         targetDb
       );
     } catch {
-      // Fallback when IndexedDB is unavailable or already initialized
+      try {
+        return initializeFirestore(
+          appInstance,
+          {
+            experimentalAutoDetectLongPolling: true,
+          },
+          targetDb
+        );
+      } catch {
+        // Fallback when IndexedDB is unavailable or already initialized
+      }
     }
   }
   return targetDb ? getFirestore(appInstance, targetDb) : getFirestore(appInstance);
@@ -307,6 +318,13 @@ export function handleFirestoreError(
 
 export async function checkFirestoreHealth(): Promise<{ ok: boolean; latencyMs: number; message: string }> {
   const start = performance.now();
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      message: 'You are currently offline. Nanogram will continue working normally using its built-in database.',
+    };
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return {
@@ -325,6 +343,17 @@ export async function checkFirestoreHealth(): Promise<{ ok: boolean; latencyMs: 
         message: `Connected to ${FIREBASE_PROJECT_ID} (${FIRESTORE_DATABASE_ID}).`,
       };
     }
+    if (
+      code === 'unavailable' ||
+      message.toLowerCase().includes('offline') ||
+      message.toLowerCase().includes('could not reach')
+    ) {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - start),
+        message: `Cloud Firestore (${FIRESTORE_DATABASE_ID}) is temporarily unreachable on this network. Nanogram continues working normally on its built-in database.`,
+      };
+    }
     return {
       ok: false,
       latencyMs: Math.round(performance.now() - start),
@@ -335,6 +364,16 @@ export async function checkFirestoreHealth(): Promise<{ ok: boolean; latencyMs: 
 
 async function testConnection() {
   try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return;
+    }
+    if (typeof auth.authStateReady === 'function') {
+      await auth.authStateReady();
+    }
+    // Only probe Firestore on startup when the user has actively connected verified Google Cloud Sync
+    if (!auth.currentUser?.emailVerified) {
+      return;
+    }
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     const code = (error as { code?: string })?.code || '';
@@ -346,7 +385,7 @@ async function testConnection() {
       message.includes('does not exist')
     ) {
       console.warn(
-        `Cloud Firestore (${FIREBASE_PROJECT_ID}/${FIRESTORE_DATABASE_ID}) is not reachable yet. Check network connectivity and published firestore.rules.`
+        `Cloud Firestore (${FIREBASE_PROJECT_ID}/${FIRESTORE_DATABASE_ID}) is temporarily unreachable. Nanogram continues running normally on its built-in database.`
       );
     }
   }

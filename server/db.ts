@@ -824,6 +824,15 @@ function initializeSchema(db: Database.Database): void {
       theme_id TEXT NOT NULL DEFAULT 'berry',
       peer_nickname TEXT NOT NULL DEFAULT '',
       whisper_mode INTEGER NOT NULL DEFAULT 0,
+      folder TEXT NOT NULL DEFAULT 'primary',
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      is_marked_unread INTEGER NOT NULL DEFAULT 0,
+      label TEXT NOT NULL DEFAULT '',
+      mute_messages INTEGER NOT NULL DEFAULT 0,
+      mute_calls INTEGER NOT NULL DEFAULT 0,
+      reminder_at INTEGER,
+      reminder_note TEXT NOT NULL DEFAULT '',
+      deleted_before_at INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (owner_user_id, peer_id),
       FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -1021,6 +1030,12 @@ function initializeSchema(db: Database.Database): void {
   if (!messageCols.some((c) => c.name === 'whisper_revealed_at')) {
     db.exec('ALTER TABLE messages ADD COLUMN whisper_revealed_at INTEGER');
   }
+  if (!messageCols.some((c) => c.name === 'is_forwarded')) {
+    db.exec('ALTER TABLE messages ADD COLUMN is_forwarded INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!messageCols.some((c) => c.name === 'shared_chronicle_id')) {
+    db.exec('ALTER TABLE messages ADD COLUMN shared_chronicle_id INTEGER');
+  }
 
   const notifPrefCols = db.prepare('PRAGMA table_info(notification_prefs)').all() as Array<{ name: string }>;
   const prefFlagCols = [
@@ -1102,7 +1117,39 @@ function initializeSchema(db: Database.Database): void {
     db.exec("ALTER TABLE group_chats ADD COLUMN quick_reaction TEXT NOT NULL DEFAULT '👍'");
   }
 
-  // Ensure users table has full_name and vibe_status
+  const dmPrefCols = db.prepare('PRAGMA table_info(dm_thread_prefs)').all() as Array<{ name: string }>;
+  if (!dmPrefCols.some((c) => c.name === 'folder')) {
+    db.exec("ALTER TABLE dm_thread_prefs ADD COLUMN folder TEXT NOT NULL DEFAULT 'primary'");
+  }
+  if (!dmPrefCols.some((c) => c.name === 'is_pinned')) {
+    db.exec('ALTER TABLE dm_thread_prefs ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!dmPrefCols.some((c) => c.name === 'is_marked_unread')) {
+    db.exec('ALTER TABLE dm_thread_prefs ADD COLUMN is_marked_unread INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!dmPrefCols.some((c) => c.name === 'label')) {
+    db.exec("ALTER TABLE dm_thread_prefs ADD COLUMN label TEXT NOT NULL DEFAULT ''");
+  }
+  if (!dmPrefCols.some((c) => c.name === 'mute_messages')) {
+    db.exec('ALTER TABLE dm_thread_prefs ADD COLUMN mute_messages INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!dmPrefCols.some((c) => c.name === 'mute_calls')) {
+    db.exec('ALTER TABLE dm_thread_prefs ADD COLUMN mute_calls INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!dmPrefCols.some((c) => c.name === 'reminder_at')) {
+    db.exec('ALTER TABLE dm_thread_prefs ADD COLUMN reminder_at INTEGER');
+  }
+  if (!dmPrefCols.some((c) => c.name === 'reminder_note')) {
+    db.exec("ALTER TABLE dm_thread_prefs ADD COLUMN reminder_note TEXT NOT NULL DEFAULT ''");
+  }
+  if (!dmPrefCols.some((c) => c.name === 'deleted_before_at')) {
+    db.exec('ALTER TABLE dm_thread_prefs ADD COLUMN deleted_before_at INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!dmPrefCols.some((c) => c.name === 'custom_bg_url')) {
+    db.exec("ALTER TABLE dm_thread_prefs ADD COLUMN custom_bg_url TEXT NOT NULL DEFAULT ''");
+  }
+
+  // Ensure users table has full_name, vibe_status, and badge_expires_at
   if (!userCols.some((c) => c.name === 'full_name')) {
     db.exec("ALTER TABLE users ADD COLUMN full_name TEXT NOT NULL DEFAULT ''");
     db.exec("UPDATE users SET full_name = display_name WHERE full_name = '' AND display_name != ''");
@@ -1110,6 +1157,76 @@ function initializeSchema(db: Database.Database): void {
   if (!userCols.some((c) => c.name === 'vibe_status')) {
     db.exec("ALTER TABLE users ADD COLUMN vibe_status TEXT NOT NULL DEFAULT ''");
   }
+  if (!userCols.some((c) => c.name === 'badge_expires_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN badge_expires_at INTEGER');
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS badge_purchase_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'mpesa' CHECK(payment_method IN ('mpesa', 'binance')),
+      confirmation_message TEXT NOT NULL,
+      screenshot_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'approved', 'rejected')),
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      reviewed_at INTEGER,
+      reviewed_by INTEGER,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_badge_requests_user ON badge_purchase_requests(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_badge_requests_status ON badge_purchase_requests(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS monetization_redemptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      credits_amount INTEGER NOT NULL,
+      payment_method TEXT NOT NULL DEFAULT 'mpesa' CHECK(payment_method IN ('mpesa', 'binance')),
+      full_name TEXT NOT NULL,
+      phone_number TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'paid', 'rejected')),
+      admin_note TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      reviewed_at INTEGER,
+      reviewed_by INTEGER,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_monetization_redemptions_user ON monetization_redemptions(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_monetization_redemptions_status ON monetization_redemptions(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS ads (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER,
+      chronicle_id INTEGER,
+      advertiser_user_id INTEGER NOT NULL,
+      placement TEXT NOT NULL CHECK(placement IN ('post', 'insight', 'chronicle')),
+      caption TEXT NOT NULL DEFAULT '',
+      media_url TEXT NOT NULL DEFAULT '',
+      media_kind TEXT NOT NULL DEFAULT 'image' CHECK(media_kind IN ('image', 'video')),
+      target_url TEXT NOT NULL DEFAULT '',
+      cta_label TEXT NOT NULL DEFAULT 'Visit Site',
+      algorithm TEXT NOT NULL DEFAULT 'balanced' CHECK(algorithm IN ('balanced', 'engagement', 'reach', 'boost')),
+      frequency_every INTEGER NOT NULL DEFAULT 5,
+      target_audience TEXT NOT NULL DEFAULT 'all' CHECK(target_audience IN ('all', 'high_engagement', 'new_users', 'creators')),
+      priority INTEGER NOT NULL DEFAULT 5,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      starts_at INTEGER NOT NULL,
+      ends_at INTEGER,
+      impressions_count INTEGER NOT NULL DEFAULT 0,
+      clicks_count INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER,
+      created_at INTEGER NOT NULL,
+      FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE SET NULL,
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE SET NULL,
+      FOREIGN KEY (advertiser_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_ads_active_placement ON ads(is_active, placement, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_ads_advertiser ON ads(advertiser_user_id);
+  `);
 
   // Ensure posts table has media_type and filter_used
   if (!postCols.some((c) => c.name === 'media_type')) {
@@ -1242,6 +1359,69 @@ function initializeSchema(db: Database.Database): void {
   } catch {
     // ignore conflict
   }
+
+  // --- Additive migrations for verified badge currency quotes ---
+  const badgeReqCols = db.prepare('PRAGMA table_info(badge_purchase_requests)').all() as Array<{ name: string }>;
+  if (!badgeReqCols.some((c) => c.name === 'selected_currency')) {
+    db.exec("ALTER TABLE badge_purchase_requests ADD COLUMN selected_currency TEXT NOT NULL DEFAULT 'KES'");
+  }
+  if (!badgeReqCols.some((c) => c.name === 'quoted_amount')) {
+    db.exec("ALTER TABLE badge_purchase_requests ADD COLUMN quoted_amount TEXT NOT NULL DEFAULT ''");
+  }
+
+  // --- Additive migrations for streaks, XP, referrals, and vibe song title ---
+  const refreshedUserCols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+  if (!refreshedUserCols.some((c) => c.name === 'streak_count')) {
+    db.exec('ALTER TABLE users ADD COLUMN streak_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!refreshedUserCols.some((c) => c.name === 'xp_points')) {
+    db.exec('ALTER TABLE users ADD COLUMN xp_points INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!refreshedUserCols.some((c) => c.name === 'last_checkin_date')) {
+    db.exec("ALTER TABLE users ADD COLUMN last_checkin_date TEXT NOT NULL DEFAULT ''");
+  }
+  if (!refreshedUserCols.some((c) => c.name === 'vibe_song_title')) {
+    db.exec("ALTER TABLE users ADD COLUMN vibe_song_title TEXT NOT NULL DEFAULT ''");
+  }
+  if (!refreshedUserCols.some((c) => c.name === 'referred_by_user_id')) {
+    db.exec('ALTER TABLE users ADD COLUMN referred_by_user_id INTEGER');
+  }
+
+  // --- Rolling 30-day username change tracking ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS username_changes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      old_username TEXT NOT NULL,
+      new_username TEXT NOT NULL,
+      changed_at INTEGER NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_username_changes_user_time ON username_changes(user_id, changed_at DESC);
+  `);
+
+  // --- Time-Capsule Chronicles support ---
+  const timeCapsuleChronicleCols = db.prepare('PRAGMA table_info(chronicles)').all() as Array<{ name: string }>;
+  if (!timeCapsuleChronicleCols.some((c) => c.name === 'unlock_at')) {
+    db.exec('ALTER TABLE chronicles ADD COLUMN unlock_at INTEGER');
+  }
+  if (!timeCapsuleChronicleCols.some((c) => c.name === 'is_unlocked_notified')) {
+    db.exec('ALTER TABLE chronicles ADD COLUMN is_unlocked_notified INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!timeCapsuleChronicleCols.some((c) => c.name === 'teaser_caption')) {
+    db.exec("ALTER TABLE chronicles ADD COLUMN teaser_caption TEXT NOT NULL DEFAULT ''");
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS chronicle_unlock_subscriptions (
+      chronicle_id INTEGER NOT NULL,
+      user_id INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (chronicle_id, user_id),
+      FOREIGN KEY (chronicle_id) REFERENCES chronicles(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+  `);
 }
 
 

@@ -13,6 +13,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { GoogleIdentityButton } from '../components/GoogleIdentityButton';
+import { NanogramLogo } from '../components/NanogramLogo';
 import {
   formatGoogleAuthError,
   GOOGLE_OAUTH_CLIENT_ID,
@@ -116,6 +117,21 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
   const passwordStrength = useMemo(() => getPasswordStrength(password), [password]);
   const passwordsMismatch = mode === 'register' && confirmPassword.length > 0 && password !== confirmPassword;
 
+  // Capture ?ref=username referral parameter from invite links
+  const [referrerUsername] = useState<string>(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const refParam = (sp.get('ref') || '').trim().toLowerCase().replace(/^@/, '').slice(0, 30);
+      if (refParam) {
+        window.localStorage.setItem('ng_referrer_username', refParam);
+        return refParam;
+      }
+      return window.localStorage.getItem('ng_referrer_username') || '';
+    } catch {
+      return '';
+    }
+  });
+
   useEffect(() => {
     apiRequest<{ email: string }>('/api/auth/support-contact')
       .then((res) => {
@@ -186,9 +202,14 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
         '/api/auth/google',
         {
           method: 'POST',
-          body: { idToken },
+          body: { idToken, ...(referrerUsername ? { ref: referrerUsername } : {}) },
         }
       );
+      try {
+        window.localStorage.removeItem('ng_referrer_username');
+      } catch {
+        // ignore
+      }
       if (syncFirebaseCredential) {
         void syncFirebaseGoogleCredential(idToken);
       }
@@ -253,8 +274,14 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
           displayName: displayName.trim() || username.trim(),
           email: email.trim(),
           password,
+          ...(referrerUsername ? { ref: referrerUsername } : {}),
         },
       });
+      try {
+        window.localStorage.removeItem('ng_referrer_username');
+      } catch {
+        // ignore
+      }
       signIn(res.token, res.user);
       onNavigate('/');
     } catch (err) {
@@ -354,9 +381,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
           <div className="hidden lg:flex lg:col-span-6 flex-col gap-6 pr-2">
             <div className="space-y-3">
               <div className="inline-flex items-center gap-2.5">
-                <span className="w-10 h-10 rounded-2xl ng-ring-gradient flex items-center justify-center shadow-lg font-display text-xl font-bold text-white">
-                  N
-                </span>
+                <NanogramLogo size={42} />
                 <span className="font-display text-3xl font-bold tracking-tight text-white">
                   Nanogram
                 </span>
@@ -416,9 +441,7 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
             <div className="w-full max-w-[430px] ng-glass-card rounded-[28px] p-7 sm:p-8 space-y-5">
               <div className="text-center space-y-2">
                 <div className="lg:hidden inline-flex items-center gap-2 mb-1">
-                  <span className="w-9 h-9 rounded-xl ng-ring-gradient flex items-center justify-center font-display text-lg font-bold text-white shadow-md">
-                    N
-                  </span>
+                  <NanogramLogo size={36} />
                   <span className="font-display text-2xl font-bold tracking-tight text-white">
                     Nanogram
                   </span>
@@ -945,8 +968,23 @@ export function AuthPages({ initialMode, onNavigate }: AuthPagesProps) {
         </div>
       </main>
 
-      <footer className="relative z-10 text-center text-xs text-white/55 pb-5">
-        Nanogram
+      <footer className="relative z-10 text-center text-xs text-white/65 pb-6 px-4 space-y-2">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+          <button type="button" onClick={() => onNavigate('/about')} className="hover:text-cyan-300 transition-colors">
+            About
+          </button>
+          <span className="text-white/25">·</span>
+          <button type="button" onClick={() => onNavigate('/privacy')} className="hover:text-cyan-300 transition-colors">
+            Privacy Policy
+          </button>
+          <span className="text-white/25">·</span>
+          <button type="button" onClick={() => onNavigate('/terms')} className="hover:text-cyan-300 transition-colors">
+            Terms of Service
+          </button>
+        </div>
+        <div className="text-[11px] text-white/45">
+          © {new Date().getFullYear()} Nanogram · Independent social platform
+        </div>
       </footer>
     </div>
   );

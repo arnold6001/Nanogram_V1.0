@@ -1,16 +1,19 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import {
   ArrowLeft,
+  BellOff,
   Bookmark,
   Brain,
   Camera,
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Copy,
   Download,
   Eye,
   EyeOff,
+  Forward,
   Globe2,
   Heart,
   Home,
@@ -25,6 +28,7 @@ import {
   Palette,
   Pencil,
   Phone,
+  PhoneOff,
   Pin,
   Plus,
   PlusSquare,
@@ -45,11 +49,15 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { ChatCallModal } from '../components/ChatCallModal';
 import { ChronicleViewer } from '../components/ChronicleViewer';
+import { ConversationActionsSheet } from '../components/ConversationActionsSheet';
 import { CreateGroupModal } from '../components/CreateGroupModal';
+import { ForwardMessageModal } from '../components/ForwardMessageModal';
+import { GiphyPickerSheet } from '../components/GiphyPickerSheet';
 import { GroupChatPanel } from '../components/GroupChatPanel';
 import { MediaFrame } from '../components/MediaFrame';
 import { NewMessageSheet } from '../components/NewMessageSheet';
@@ -58,6 +66,9 @@ import { PresenceCornerBadge } from '../components/PresenceBadge';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { VoiceNotePlayer } from '../components/VoiceNotePlayer';
 import { apiRequest } from '../lib/api';
+import { buildPublicUrl } from '../lib/appUrl';
+import { downloadWatermarkedMedia } from '../lib/watermark';
+import { subscribeRealtime } from '../lib/realtime';
 import {
   isChatSoundsEnabled,
   playIncomingMessagePop,
@@ -67,6 +78,7 @@ import {
   setChatSoundsEnabled,
 } from '../lib/chatSounds';
 import { formatPresenceStatus, formatRelativeTime } from '../lib/format';
+import { startWavRecorder, type WavRecorderHandle } from '../lib/wavRecorder';
 import { useAuth } from '../context/AuthContext';
 import type {
   ChronicleGroup,
@@ -135,6 +147,7 @@ interface MessagesPageProps {
   initialPeerUsername?: string | null;
   initialGroupId?: number | null;
   initialRoomId?: number | null;
+  initialDraftQuery?: string;
   onNavigate: (path: string) => void;
   onOpenCreate?: () => void;
   onActiveChatChange?: (active: boolean) => void;
@@ -146,6 +159,7 @@ export function MessagesPage({
   initialPeerUsername = null,
   initialGroupId = null,
   initialRoomId = null,
+  initialDraftQuery = '',
   onNavigate,
   onOpenCreate,
   onActiveChatChange,
@@ -167,13 +181,30 @@ export function MessagesPage({
   const [draft, setDraft] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<UserSummary[]>([]);
-  const [inboxFilter, setInboxFilter] = useState<'all' | 'unread'>('all');
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'unread' | 'pinned'>('all');
+  const [activeLabelFilter, setActiveLabelFilter] = useState<string>('');
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [actionSheetPeerId, setActionSheetPeerId] = useState<number | null>(null);
+  const [actionSheetBusy, setActionSheetBusy] = useState(false);
+  const [inboxToast, setInboxToast] = useState<string>('');
+  const inboxToastTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef(false);
   const [sending, setSending] = useState(false);
   const [replyTarget, setReplyTarget] = useState<DirectMessage | null>(null);
   const [editingMessage, setEditingMessage] = useState<DirectMessage | null>(null);
-  const [attachment, setAttachment] = useState<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' } | null>(null);
+  const [forwardTarget, setForwardTarget] = useState<DirectMessage | null>(null);
+  const [attachments, setAttachments] = useState<Array<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>>([]);
+  const [uploadProgress, setUploadProgress] = useState<string>('');
   const [attachmentViewOnce, setAttachmentViewOnce] = useState(false);
+  const [whisperComposerOn, setWhisperComposerOn] = useState(false);
+  const [peekingWhisperId, setPeekingWhisperId] = useState<number | null>(null);
+  const [whisperExpiresMap, setWhisperExpiresMap] = useState<Record<number, number>>({});
+  const [vanishedWhisperIds, setVanishedWhisperIds] = useState<Record<number, boolean>>({});
+  const [whisperTickNow, setWhisperTickNow] = useState<number>(() => Date.now());
+  const attachment = attachments[0] ?? null;
+  const MAX_ATTACHMENTS = 30;
   const [lightboxMedia, setLightboxMedia] = useState<{
     url: string;
     kind: 'image' | 'video';
@@ -206,6 +237,8 @@ export function MessagesPage({
   const [pulseUploading, setPulseUploading] = useState(false);
   const [pulseSearchOpen, setPulseSearchOpen] = useState(false);
   const [pulseSearchQuery, setPulseSearchQuery] = useState('');
+  const [pulseHeaderMenuOpen, setPulseHeaderMenuOpen] = useState(false);
+  const [pulseStickerTrayOpen, setPulseStickerTrayOpen] = useState(false);
   const [pulseMembersOpen, setPulseMembersOpen] = useState(false);
   const [pulseMembers, setPulseMembers] = useState<PulseRoomMember[]>([]);
   const [pulseMembersLoading, setPulseMembersLoading] = useState(false);
@@ -242,13 +275,13 @@ export function MessagesPage({
     bio: string;
   } | null>(null);
   const [nanoBotStarters, setNanoBotStarters] = useState<string[]>([
+    'First president of Kenya',
+    'Latest Kenya & world news',
+    'Today in history',
     'Who is the owner?',
+    'Explain Nanogram architecture',
     'Daily briefing',
-    'Give me a riddle',
-    'Translate hello to Swahili',
     'Time in Nairobi',
-    'Coding tip',
-    'Creator tip',
     'My stats',
   ]);
   const [pinnedDmIds, setPinnedDmIds] = useState<number[]>(() => {
@@ -261,17 +294,119 @@ export function MessagesPage({
       return [];
     }
   });
-  const togglePinDm = useCallback((peerId: number) => {
-    setPinnedDmIds((prev) => {
-      const next = prev.includes(peerId) ? prev.filter((id) => id !== peerId) : [peerId, ...prev];
-      try {
-        window.localStorage.setItem('nanogram.pinnedDms', JSON.stringify(next));
-      } catch {
-        // ignore storage quota
-      }
-      return next;
-    });
+  const showInboxToast = useCallback((msg: string) => {
+    if (!msg) return;
+    setInboxToast(msg);
+    if (inboxToastTimerRef.current !== null) {
+      window.clearTimeout(inboxToastTimerRef.current);
+    }
+    inboxToastTimerRef.current = window.setTimeout(() => {
+      setInboxToast('');
+      inboxToastTimerRef.current = null;
+    }, 2600);
   }, []);
+
+  const handleUpdateConversationPrefs = useCallback(
+    async (
+      peerId: number,
+      patch: {
+        isPinned?: boolean;
+        isMarkedUnread?: boolean;
+        label?: string;
+        muteMessages?: boolean;
+        muteCalls?: boolean;
+        reminderAt?: number | null;
+        reminderNote?: string;
+      },
+      toastMessage?: string
+    ) => {
+      setActionSheetBusy(true);
+      // Optimistically update local inbox state for instant feedback
+      setConversations((prev) =>
+        prev
+          .map((c) => {
+            if (c.peer.id !== peerId) return c;
+            const nextUnreadCount =
+              patch.isMarkedUnread === false ? 0 : c.unreadCount;
+            return {
+              ...c,
+              ...patch,
+              unreadCount: nextUnreadCount,
+            };
+          })
+          .sort((a, b) => {
+            const aPinned = Boolean(a.isPinned);
+            const bPinned = Boolean(b.isPinned);
+            if (aPinned !== bPinned) return aPinned ? -1 : 1;
+            return b.lastMessage.createdAt - a.lastMessage.createdAt;
+          })
+      );
+      if (patch.isPinned !== undefined) {
+        setPinnedDmIds((prev) => {
+          const next = patch.isPinned
+            ? prev.includes(peerId)
+              ? prev
+              : [peerId, ...prev]
+            : prev.filter((id) => id !== peerId);
+          try {
+            window.localStorage.setItem('nanogram.pinnedDms', JSON.stringify(next));
+          } catch {
+            // ignore storage quota
+          }
+          return next;
+        });
+      }
+      try {
+        await apiRequest(`/api/messages/thread/${peerId}/prefs`, {
+          method: 'PATCH',
+          body: patch,
+        });
+        if (toastMessage) showInboxToast(toastMessage);
+      } catch {
+        showInboxToast('Could not update chat option.');
+        await loadConversations();
+      } finally {
+        setActionSheetBusy(false);
+      }
+    },
+    [showInboxToast]
+  );
+
+  const handleDeleteConversation = useCallback(
+    async (peerId: number) => {
+      setActionSheetBusy(true);
+      const prevConversations = conversations;
+      setConversations((prev) => prev.filter((c) => c.peer.id !== peerId));
+      setPinnedDmIds((prev) => prev.filter((id) => id !== peerId));
+      if (activePeer?.id === peerId) {
+        setActivePeer(null);
+        setMessages([]);
+      }
+      try {
+        await apiRequest(`/api/messages/thread/${peerId}`, { method: 'DELETE' });
+        showInboxToast('Conversation deleted');
+      } catch {
+        setConversations(prevConversations);
+        showInboxToast('Could not delete conversation.');
+      } finally {
+        setActionSheetBusy(false);
+      }
+    },
+    [activePeer?.id, conversations, showInboxToast]
+  );
+
+  const togglePinDm = useCallback(
+    (peerId: number) => {
+      const conv = conversations.find((c) => c.peer.id === peerId);
+      const currentlyPinned = Boolean(conv?.isPinned ?? pinnedDmIds.includes(peerId));
+      void handleUpdateConversationPrefs(
+        peerId,
+        { isPinned: !currentlyPinned },
+        currentlyPinned ? 'Unpinned conversation' : 'Pinned conversation'
+      );
+    },
+    [conversations, handleUpdateConversationPrefs, pinnedDmIds]
+  );
   const [confirmClearAi, setConfirmClearAi] = useState(false);
   const [clearingAi, setClearingAi] = useState(false);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
@@ -313,13 +448,35 @@ export function MessagesPage({
       return 'berry';
     }
   });
+  const [chatBgUrl, setChatBgUrl] = useState<string>('');
+  const [chatBgUploading, setChatBgUploading] = useState(false);
+  const [aiSpeedMode, setAiSpeedMode] = useState<'fast' | 'deep'>(() => {
+    try {
+      return window.localStorage.getItem('nanogram.aiSpeedMode') === 'deep' ? 'deep' : 'fast';
+    } catch {
+      return 'fast';
+    }
+  });
+  const toggleAiSpeedMode = useCallback(() => {
+    setAiSpeedMode((prev) => {
+      const next = prev === 'fast' ? 'deep' : 'fast';
+      try {
+        window.localStorage.setItem('nanogram.aiSpeedMode', next);
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
   const isNanoBotActive = ['nano_ai', 'nanobot'].includes(activePeer?.username.toLowerCase() || '');
   const endRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
+  const chatBgInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const dmComposerRef = useRef<HTMLTextAreaElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const wavRecorderRef = useRef<WavRecorderHandle | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recordTimerRef = useRef<number | null>(null);
   const recordShouldSendRef = useRef(true);
@@ -328,6 +485,7 @@ export function MessagesPage({
 
   const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
+  const [activeChronicleItemIdx, setActiveChronicleItemIdx] = useState<number>(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -483,11 +641,19 @@ export function MessagesPage({
         };
         messages: DirectMessage[];
         isPeerTyping: boolean;
+        threadPrefs?: {
+          themeId?: ChatThemeId;
+          customBgUrl?: string;
+        };
       }>(`/api/messages/thread/${peerId}`);
       setActivePeer(res.peer);
       setPeerOnline(Boolean(res.peer.isOnline));
       setMessages(res.messages);
       setPeerTyping(res.isPeerTyping);
+      if (res.threadPrefs?.themeId && res.threadPrefs.themeId in CHAT_THEMES) {
+        setChatTheme(res.threadPrefs.themeId);
+      }
+      setChatBgUrl(res.threadPrefs?.customBgUrl || '');
       prevPeerTypingRef.current = res.isPeerTyping;
       prevLastMsgIdRef.current = res.messages.length > 0 ? res.messages[res.messages.length - 1].id : null;
       prevDraftLenRef.current = 0;
@@ -496,6 +662,8 @@ export function MessagesPage({
       setSearchResults([]);
       setReplyTarget(null);
       setEditingMessage(null);
+      setAttachments([]);
+      setAttachmentViewOnce(false);
       loadConversations();
     } catch {
       setMessageError('Could not open this conversation.');
@@ -548,8 +716,18 @@ export function MessagesPage({
       loadConversations();
       void loadGroups();
       void loadPulseRooms();
-    }, 8000);
-    return () => window.clearInterval(interval);
+    }, 20000);
+    const unsubDm = subscribeRealtime('dm:new', () => {
+      loadConversations();
+    });
+    const unsubGroup = subscribeRealtime('group:new', () => {
+      void loadGroups();
+    });
+    return () => {
+      window.clearInterval(interval);
+      unsubDm();
+      unsubGroup();
+    };
   }, [loadConversations, loadGroups, loadPulseRooms]);
 
   useEffect(() => {
@@ -603,13 +781,17 @@ export function MessagesPage({
         `/api/messages/resolve/${encodeURIComponent(initialPeerUsername)}`
       )
         .then((res) => {
-          void openThread(res.peer.id);
+          void openThread(res.peer.id).then(() => {
+            if (initialDraftQuery) {
+              setDraft(initialDraftQuery);
+            }
+          });
         })
         .catch(() => {
           setSearchQuery(initialPeerUsername);
         });
     }
-  }, [initialGroupId, initialPeerId, initialPeerUsername, initialRoomId, openGroup, openThread]);
+  }, [initialDraftQuery, initialGroupId, initialPeerId, initialPeerUsername, initialRoomId, openGroup, openThread]);
 
   useEffect(() => {
     const container = scrollContainerRef.current;
@@ -624,11 +806,49 @@ export function MessagesPage({
     }
   }, [messages, peerTyping, userIsScrolledUp]);
 
-  // Keep the open conversation fresh for live online presence, read receipts, typing status & sounds.
+  // Instant real-time DMs, typing indicators, and read receipts (+ gentle fallback sync)
   useEffect(() => {
     if (!activePeer) return;
     const peerId = activePeer.id;
-    const pollMs = ['nano_ai', 'nanobot'].includes(activePeer.username.toLowerCase()) ? 1400 : 2200;
+
+    const unsubNew = subscribeRealtime<{ peerId: number; message: DirectMessage }>('dm:new', (evt) => {
+      if (!evt || evt.peerId !== peerId || !evt.message) return;
+      setMessages((prev) => {
+        if (prev.some((m) => m.id === evt.message.id)) return prev;
+        if (evt.message.fromSelf) {
+          const tempIdx = prev.findIndex((m) => m.id < 0 && m.body === evt.message.body);
+          if (tempIdx >= 0) {
+            const copy = [...prev];
+            copy[tempIdx] = evt.message;
+            return copy;
+          }
+        }
+        return [...prev, evt.message];
+      });
+      if (!evt.message.fromSelf) {
+        if (prevLastMsgIdRef.current === null || evt.message.id > prevLastMsgIdRef.current) {
+          playIncomingMessagePop();
+        }
+        setPeerTyping(false);
+        prevPeerTypingRef.current = false;
+      }
+      prevLastMsgIdRef.current = Math.max(prevLastMsgIdRef.current ?? 0, evt.message.id);
+    });
+
+    const unsubTyping = subscribeRealtime<{ peerId: number; isTyping: boolean }>('dm:typing', (evt) => {
+      if (!evt || evt.peerId !== peerId) return;
+      if (!prevPeerTypingRef.current && evt.isTyping) {
+        playPeerTypingPulse();
+      }
+      prevPeerTypingRef.current = evt.isTyping;
+      setPeerTyping(evt.isTyping);
+    });
+
+    const unsubRead = subscribeRealtime<{ peerId: number; readAt: number }>('dm:read', (evt) => {
+      if (!evt || evt.peerId !== peerId) return;
+      setMessages((prev) => prev.map((m) => (m.fromSelf && !m.readAt ? { ...m, readAt: evt.readAt } : m)));
+    });
+
     const interval = window.setInterval(() => {
       apiRequest<{
         peer: {
@@ -647,7 +867,11 @@ export function MessagesPage({
         .then((res) => {
           setActivePeer(res.peer);
           setPeerOnline(Boolean(res.peer.isOnline));
-          setMessages(res.messages);
+          setMessages((prev) => {
+            const pendingOptimistic = prev.filter((m) => m.id < 0);
+            if (pendingOptimistic.length === 0) return res.messages;
+            return [...res.messages, ...pendingOptimistic];
+          });
           setPeerTyping(res.isPeerTyping);
 
           if (!prevPeerTypingRef.current && res.isPeerTyping) {
@@ -664,9 +888,39 @@ export function MessagesPage({
           }
         })
         .catch(() => {});
-    }, pollMs);
-    return () => window.clearInterval(interval);
+    }, 12000);
+
+    return () => {
+      unsubNew();
+      unsubTyping();
+      unsubRead();
+      window.clearInterval(interval);
+    };
   }, [activePeer?.id, activePeer?.username]);
+
+  // Fast backup sync while Nano AI is generating if SSE lags
+  useEffect(() => {
+    if (!activePeer || !isNanoBotActive || !peerTyping) return;
+    const peerId = activePeer.id;
+    const fastPoll = window.setInterval(() => {
+      apiRequest<{ messages: DirectMessage[]; isPeerTyping: boolean }>(
+        `/api/messages/thread/${peerId}`
+      )
+        .then((res) => {
+          setMessages((prev) => {
+            const pendingOptimistic = prev.filter((m) => m.id < 0);
+            if (pendingOptimistic.length === 0) return res.messages;
+            return [...res.messages, ...pendingOptimistic];
+          });
+          if (!res.isPeerTyping) {
+            setPeerTyping(false);
+            prevPeerTypingRef.current = false;
+          }
+        })
+        .catch(() => {});
+    }, 2000);
+    return () => window.clearInterval(fastPoll);
+  }, [activePeer?.id, isNanoBotActive, peerTyping]);
 
   // Keep the open Pulse Room fresh for live creator broadcasts and subscriber reactions.
   useEffect(() => {
@@ -698,15 +952,68 @@ export function MessagesPage({
     return () => clearTimeout(timer);
   }, [searchQuery]);
 
+  const sendGifAsMessage = async (gifUrl: string) => {
+    if (!activePeer || sending) return;
+    setMessageError('');
+    const nowTs = Date.now();
+    const tempId = -nowTs;
+    const optimisticMsg: DirectMessage = {
+      id: tempId,
+      fromSelf: true,
+      body: '',
+      createdAt: nowTs,
+      editedAt: null,
+      isUnsent: false,
+      readAt: null,
+      replyTo: null,
+      mediaUrl: gifUrl,
+      mediaKind: 'image',
+      viewOnce: false,
+      viewedOnceAt: null,
+      reactions: [],
+      sharedPost: null,
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
+    playSendPop();
+    setSending(true);
+    try {
+      const res = await apiRequest<{ message: DirectMessage; botReply?: DirectMessage }>('/api/messages', {
+        method: 'POST',
+        body: {
+          receiverId: activePeer.id,
+          body: '',
+          mediaUrl: gifUrl,
+          mediaKind: 'image',
+          ...(isNanoBotActive ? { aiMode: aiSpeedMode } : {}),
+        },
+      });
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.id !== tempId);
+        const withSent = withoutTemp.some((m) => m.id === res.message.id) ? withoutTemp : [...withoutTemp, res.message];
+        if (res.botReply && !withSent.some((m) => m.id === res.botReply!.id)) {
+          return [...withSent, res.botReply];
+        }
+        return withSent;
+      });
+      loadConversations();
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setMessageError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
   const sendMessage = async (e: FormEvent) => {
     e.preventDefault();
     if (!activePeer || sending) return;
     if (editingMessage && !draft.trim()) return;
     if (!editingMessage && !draft.trim() && !attachment) return;
-    setSending(true);
     setMessageError('');
-    try {
-      if (editingMessage) {
+
+    if (editingMessage) {
+      setSending(true);
+      try {
         const res = await apiRequest<{ body: string; editedAt: number }>(`/api/messages/${editingMessage.id}`, {
           method: 'PATCH',
           body: { body: draft.trim() },
@@ -716,33 +1023,191 @@ export function MessagesPage({
           : msg));
         setEditingMessage(null);
         setDraft('');
-        return;
+      } catch (err) {
+        setMessageError((err as Error).message);
+      } finally {
+        setSending(false);
       }
+      return;
+    }
 
-      const res = await apiRequest<{ message: DirectMessage }>('/api/messages', {
+    // Zero-delay optimistic send: show bubble(s) and clear composer instantaneously!
+    const textToSend = draft.trim();
+    const replySnapshot = replyTarget;
+    const queueSnapshot = attachments.length > 0 ? [...attachments] : [];
+    const viewOnceSnapshot = Boolean(
+      queueSnapshot.length > 0 &&
+      queueSnapshot.every((a) => a.mediaKind === 'image' || a.mediaKind === 'video') &&
+      attachmentViewOnce
+    );
+    const nowTs = Date.now();
+    const itemsToSend: Array<{
+      tempId: number;
+      body: string;
+      replyToId?: number;
+      mediaUrl?: string;
+      mediaKind?: 'image' | 'video' | 'audio';
+      viewOnce: boolean;
+    }> =
+      queueSnapshot.length > 0
+        ? queueSnapshot.map((item, idx) => ({
+            tempId: -(nowTs + idx),
+            body: idx === 0 ? textToSend : '',
+            replyToId: idx === 0 ? replySnapshot?.id : undefined,
+            mediaUrl: item.mediaUrl,
+            mediaKind: item.mediaKind,
+            viewOnce: viewOnceSnapshot,
+          }))
+        : [
+            {
+              tempId: -nowTs,
+              body: textToSend,
+              replyToId: replySnapshot?.id,
+              viewOnce: false,
+            },
+          ];
+
+    const optimisticMsgs: DirectMessage[] = itemsToSend.map((item, idx) => ({
+      id: item.tempId,
+      fromSelf: true,
+      body: item.body,
+      createdAt: nowTs + idx,
+      editedAt: null,
+      isUnsent: false,
+      readAt: null,
+      replyTo:
+        idx === 0 && replySnapshot
+          ? { id: replySnapshot.id, body: replySnapshot.body, fromSelf: replySnapshot.fromSelf }
+          : null,
+      mediaUrl: item.viewOnce ? null : item.mediaUrl || null,
+      mediaKind: item.mediaKind || null,
+      viewOnce: item.viewOnce,
+      viewedOnceAt: null,
+      reactions: [],
+      sharedPost: null,
+    }));
+
+    setMessages((prev) => [...prev, ...optimisticMsgs]);
+    setDraft('');
+    setReplyTarget(null);
+    setAttachments([]);
+    setAttachmentViewOnce(false);
+    prevDraftLenRef.current = 0;
+    playSendPop();
+    setSending(true);
+
+    try {
+      let maxId = prevLastMsgIdRef.current ?? 0;
+      for (const item of itemsToSend) {
+        const res = await apiRequest<{ message: DirectMessage; botReply?: DirectMessage }>('/api/messages', {
+          method: 'POST',
+          body: {
+            receiverId: activePeer.id,
+            body: item.body,
+            replyToId: item.replyToId,
+            mediaUrl: item.mediaUrl,
+            mediaKind: item.mediaKind,
+            viewOnce: item.viewOnce,
+            ...(whisperComposerOn ? { isWhisper: true } : {}),
+            ...(isNanoBotActive ? { aiMode: aiSpeedMode } : {}),
+          },
+        });
+        setMessages((prev) => {
+          const withoutTemp = prev.filter((m) => m.id !== item.tempId);
+          const withSent = withoutTemp.some((m) => m.id === res.message.id)
+            ? withoutTemp
+            : [...withoutTemp, res.message];
+          if (res.botReply && !withSent.some((m) => m.id === res.botReply!.id)) {
+            return [...withSent, res.botReply];
+          }
+          return withSent;
+        });
+        if (res.botReply) {
+          setPeerTyping(false);
+          prevPeerTypingRef.current = false;
+          playIncomingMessagePop();
+          maxId = Math.max(maxId, res.botReply.id);
+        }
+        maxId = Math.max(maxId, res.message.id);
+      }
+      prevLastMsgIdRef.current = maxId;
+      loadConversations();
+    } catch (err) {
+      // Roll back optimistic messages and restore draft/attachments so nothing is lost
+      const tempIds = new Set(itemsToSend.map((i) => i.tempId));
+      setMessages((prev) => prev.filter((m) => !tempIds.has(m.id)));
+      setDraft(textToSend);
+      setReplyTarget(replySnapshot);
+      setAttachments(queueSnapshot);
+      setAttachmentViewOnce(viewOnceSnapshot);
+      setMessageError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendQuickPrompt = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || !activePeer || sending || editingMessage || attachments.length > 0) {
+      setDraft(promptText);
+      announceTyping();
+      return;
+    }
+    setMessageError('');
+    const nowTs = Date.now();
+    const tempId = -nowTs;
+    const optimisticMsg: DirectMessage = {
+      id: tempId,
+      fromSelf: true,
+      body: clean,
+      createdAt: nowTs,
+      editedAt: null,
+      isUnsent: false,
+      readAt: null,
+      replyTo: null,
+      mediaUrl: null,
+      mediaKind: null,
+      viewOnce: false,
+      viewedOnceAt: null,
+      reactions: [],
+      sharedPost: null,
+    };
+    setMessages((prev) => [...prev, optimisticMsg]);
+    setDraft('');
+    prevDraftLenRef.current = 0;
+    playSendPop();
+    setSending(true);
+    try {
+      const res = await apiRequest<{ message: DirectMessage; botReply?: DirectMessage }>('/api/messages', {
         method: 'POST',
         body: {
           receiverId: activePeer.id,
-          body: draft.trim(),
-          replyToId: replyTarget?.id,
-          mediaUrl: attachment?.mediaUrl,
-          mediaKind: attachment?.mediaKind,
-          viewOnce:
-            attachment && (attachment.mediaKind === 'image' || attachment.mediaKind === 'video')
-              ? attachmentViewOnce
-              : false,
+          body: clean,
+          ...(isNanoBotActive ? { aiMode: aiSpeedMode } : {}),
         },
       });
-      setMessages((prev) => [...prev, res.message]);
-      prevLastMsgIdRef.current = res.message.id;
-      prevDraftLenRef.current = 0;
-      playSendPop();
-      setDraft('');
-      setReplyTarget(null);
-      setAttachment(null);
-      setAttachmentViewOnce(false);
+      setMessages((prev) => {
+        const withoutTemp = prev.filter((m) => m.id !== tempId);
+        const withSent = withoutTemp.some((m) => m.id === res.message.id)
+          ? withoutTemp
+          : [...withoutTemp, res.message];
+        if (res.botReply && !withSent.some((m) => m.id === res.botReply!.id)) {
+          return [...withSent, res.botReply];
+        }
+        return withSent;
+      });
+      if (res.botReply) {
+        setPeerTyping(false);
+        prevPeerTypingRef.current = false;
+        playIncomingMessagePop();
+        prevLastMsgIdRef.current = Math.max(prevLastMsgIdRef.current ?? 0, res.botReply.id);
+      } else {
+        prevLastMsgIdRef.current = Math.max(prevLastMsgIdRef.current ?? 0, res.message.id);
+      }
       loadConversations();
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setDraft(clean);
       setMessageError((err as Error).message);
     } finally {
       setSending(false);
@@ -881,6 +1346,34 @@ export function MessagesPage({
     }
   };
 
+  const sendPulseGif = async (gifUrl: string) => {
+    if (!activePulseRoom || !gifUrl || sendingPulse) return;
+    setPulseStickerTrayOpen(false);
+    setSendingPulse(true);
+    setMessageError('');
+    try {
+      const res = await apiRequest<{ message: PulseRoomMessage }>(
+        `/api/pulse-rooms/${activePulseRoom.id}/messages`,
+        {
+          method: 'POST',
+          body: {
+            body: pulseDraft.trim(),
+            mediaUrl: gifUrl,
+            mediaKind: 'image',
+          },
+        }
+      );
+      setPulseMessages((prev) => [...prev, res.message]);
+      setPulseDraft('');
+      setPulseAttachment(null);
+      void loadPulseRooms();
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setSendingPulse(false);
+    }
+  };
+
   const savePulseRoomEdit = async (e: FormEvent) => {
     e.preventDefault();
     if (!activePulseRoom || !editRoomTitle.trim() || savingRoom) return;
@@ -978,12 +1471,57 @@ export function MessagesPage({
     }
   };
 
-  const uploadAttachment = async (file: File) => {
+  const uploadAttachments = async (filesInput: File[]) => {
     if (!activePeer || !user) {
       setMessageError('Open a conversation before attaching media.');
       return;
     }
+    const remaining = Math.max(0, MAX_ATTACHMENTS - attachments.length);
+    if (remaining <= 0) {
+      setMessageError(`You can select up to ${MAX_ATTACHMENTS} photos or videos at once.`);
+      return;
+    }
+    const files = filesInput.slice(0, remaining);
+    if (filesInput.length > remaining) {
+      setMessageError(`Maximum ${MAX_ATTACHMENTS} files at once — selected the first ${remaining}.`);
+    } else {
+      setMessageError('');
+    }
     setUploading(true);
+    setUploadProgress(`0 / ${files.length}`);
+    try {
+      const uploadedItems: Array<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }> = [];
+      let completed = 0;
+      const batchSize = 4;
+      for (let i = 0; i < files.length; i += batchSize) {
+        const slice = files.slice(i, i + batchSize);
+        const results = await Promise.all(
+          slice.map(async (file) => {
+            const formData = new FormData();
+            formData.append('media', file);
+            const res = await apiRequest<{ mediaUrl: string; mediaKind: 'image' | 'video' | 'audio' }>(
+              '/api/messages/upload',
+              { method: 'POST', body: formData }
+            );
+            completed += 1;
+            setUploadProgress(`${completed} / ${files.length}`);
+            return { mediaUrl: res.mediaUrl, mediaKind: res.mediaKind };
+          })
+        );
+        uploadedItems.push(...results);
+      }
+      setAttachments((prev) => [...prev, ...uploadedItems].slice(0, MAX_ATTACHMENTS));
+    } catch (err) {
+      setMessageError((err as Error).message);
+    } finally {
+      setUploading(false);
+      setUploadProgress('');
+    }
+  };
+
+  const uploadChatWallpaper = async (file: File) => {
+    if (!activePeer) return;
+    setChatBgUploading(true);
     setMessageError('');
     try {
       const formData = new FormData();
@@ -992,12 +1530,49 @@ export function MessagesPage({
         '/api/messages/upload',
         { method: 'POST', body: formData }
       );
-      setAttachment({ mediaUrl: uploaded.mediaUrl, mediaKind: uploaded.mediaKind });
-      setAttachmentViewOnce(false);
+      if (uploaded.mediaKind !== 'image') {
+        setMessageError('Please choose a photo for your chat wallpaper.');
+        return;
+      }
+      await apiRequest(`/api/messages/thread/${activePeer.id}/prefs`, {
+        method: 'PATCH',
+        body: { customBgUrl: uploaded.mediaUrl },
+      });
+      setChatBgUrl(uploaded.mediaUrl);
+      showInboxToast('Chat theme photo updated');
     } catch (err) {
-      setMessageError((err as Error).message);
+      setMessageError((err as Error).message || 'Could not update chat photo.');
     } finally {
-      setUploading(false);
+      setChatBgUploading(false);
+    }
+  };
+
+  const removeChatWallpaper = async () => {
+    if (!activePeer) return;
+    try {
+      await apiRequest(`/api/messages/thread/${activePeer.id}/prefs`, {
+        method: 'PATCH',
+        body: { customBgUrl: '' },
+      });
+      setChatBgUrl('');
+      showInboxToast('Chat photo removed');
+    } catch (err) {
+      setMessageError((err as Error).message || 'Could not remove chat photo.');
+    }
+  };
+
+  const saveChatThemePreset = (id: ChatThemeId) => {
+    setChatTheme(id);
+    try {
+      window.localStorage.setItem('nanogram.chatTheme', id);
+    } catch {
+      // ignore storage errors
+    }
+    if (activePeer) {
+      void apiRequest(`/api/messages/thread/${activePeer.id}/prefs`, {
+        method: 'PATCH',
+        body: { themeId: id },
+      }).catch(() => {});
     }
   };
 
@@ -1063,6 +1638,40 @@ export function MessagesPage({
   const stopVoiceRecording = (shouldSend: boolean) => {
     recordShouldSendRef.current = shouldSend;
     clearRecordTimer();
+
+    const wavRecorder = wavRecorderRef.current;
+    if (wavRecorder) {
+      wavRecorderRef.current = null;
+      const activeStream = streamRef.current;
+      streamRef.current = null;
+      setRecording(false);
+      setRecordingSec(0);
+      if (!shouldSend) {
+        wavRecorder.cancel();
+        activeStream?.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      void wavRecorder
+        .stop()
+        .then((wavBlob) => {
+          activeStream?.getTracks().forEach((track) => track.stop());
+          // Minimum valid WAV (header 44 bytes + ~0.25s at 16kHz 16-bit mono ≈ 8KB)
+          if (wavBlob.size < 4000) {
+            setMessageError('Recording was too short. Speak for at least 1 second and tap Send.');
+            return;
+          }
+          const voiceFile = new File([wavBlob], `voice-message-${Date.now()}.wav`, {
+            type: 'audio/wav',
+          });
+          void uploadAndSendVoiceNote(voiceFile);
+        })
+        .catch(() => {
+          activeStream?.getTracks().forEach((track) => track.stop());
+          setMessageError('Could not finish recording voice note. Please try again.');
+        });
+      return;
+    }
+
     const recorder = recorderRef.current;
     if (recorder && recorder.state !== 'inactive') {
       try {
@@ -1115,23 +1724,46 @@ export function MessagesPage({
       setMessageError('Open a conversation before recording a voice message.');
       return;
     }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (!navigator.mediaDevices?.getUserMedia) {
       setMessageError('Voice recording is not supported by this browser.');
       return;
     }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       });
       streamRef.current = stream;
 
+      // Primary: universal 16kHz mono PCM WAV recorder (exact duration & plays everywhere)
+      const wavHandle = startWavRecorder(stream);
+      if (wavHandle) {
+        wavRecorderRef.current = wavHandle;
+        recordShouldSendRef.current = true;
+        setRecording(true);
+        setRecordingSec(0);
+        clearRecordTimer();
+        recordTimerRef.current = window.setInterval(() => {
+          setRecordingSec((s) => s + 1);
+        }, 1000);
+        setMessageError('');
+        return;
+      }
+
+      if (typeof MediaRecorder === 'undefined') {
+        stream.getTracks().forEach((track) => track.stop());
+        streamRef.current = null;
+        setMessageError('Voice recording is not supported by this browser.');
+        return;
+      }
+
+      // Fallback: prefer MP4/AAC over WebM Opus for better mobile WebView playback
       const candidateTypes = [
-        'audio/webm;codecs=opus',
-        'audio/webm',
         'audio/mp4;codecs=mp4a.40.2',
         'audio/mp4',
         'audio/ogg;codecs=opus',
         'audio/ogg',
+        'audio/webm;codecs=opus',
+        'audio/webm',
       ];
       const supportedMime =
         typeof MediaRecorder.isTypeSupported === 'function'
@@ -1166,8 +1798,8 @@ export function MessagesPage({
         setRecordingSec(0);
         if (!shouldSend) return;
 
-        const baseMime = (recorder.mimeType || supportedMime || 'audio/webm').split(';', 1)[0].trim().toLowerCase();
-        const safeMime = baseMime.startsWith('audio/') ? baseMime : 'audio/webm';
+        const baseMime = (recorder.mimeType || supportedMime || 'audio/mp4').split(';', 1)[0].trim().toLowerCase();
+        const safeMime = baseMime.startsWith('audio/') ? baseMime : 'audio/mp4';
         const blob = new Blob(chunks, { type: safeMime });
         if (blob.size < 256) {
           setMessageError('Recording was too short. Speak for at least 1 second and tap Send.');
@@ -1177,9 +1809,11 @@ export function MessagesPage({
           ? 'm4a'
           : safeMime.includes('ogg')
             ? 'ogg'
-            : safeMime.includes('aac')
-              ? 'aac'
-              : 'webm';
+            : safeMime.includes('wav')
+              ? 'wav'
+              : safeMime.includes('aac')
+                ? 'aac'
+                : 'webm';
         const voiceFile = new File([blob], `voice-message-${Date.now()}.${extension}`, {
           type: safeMime,
         });
@@ -1200,10 +1834,66 @@ export function MessagesPage({
     }
   };
 
+  const openSharedChronicle = async (shared: NonNullable<DirectMessage['sharedChronicle']>) => {
+    if (shared.expired) {
+      showInboxToast('This Chronicle has expired');
+      return;
+    }
+    try {
+      const res = await apiRequest<{ groups: ChronicleGroup[] }>('/api/chronicles');
+      const liveGroups = res.groups || [];
+      for (let gIdx = 0; gIdx < liveGroups.length; gIdx++) {
+        const iIdx = liveGroups[gIdx].items.findIndex((item) => item.id === shared.id);
+        if (iIdx >= 0) {
+          setChronicles(liveGroups);
+          setActiveChronicleItemIdx(iIdx);
+          setActiveChronicleIdx(gIdx);
+          return;
+        }
+      }
+      // Fallback: open single-item viewer directly from the shared snapshot
+      const singleGroup: ChronicleGroup = {
+        user: {
+          id: 0,
+          username: shared.authorUsername,
+          displayName: shared.authorDisplayName,
+          avatarUrl: shared.authorAvatarUrl,
+          hasBadge: false,
+        },
+        items: [
+          {
+            id: shared.id,
+            caption: shared.caption || '',
+            mediaUrl: shared.mediaUrl,
+            mediaKind: shared.mediaKind,
+            expiresAt: Date.now() + 3_600_000,
+            createdAt: Date.now(),
+            hasViewed: false,
+          },
+        ],
+      };
+      const merged = [singleGroup, ...liveGroups];
+      setChronicles(merged);
+      setActiveChronicleItemIdx(0);
+      setActiveChronicleIdx(0);
+    } catch {
+      showInboxToast('Could not load Chronicle');
+    }
+  };
+
   useEffect(() => () => {
     clearRecordTimer();
+    if (wavRecorderRef.current) {
+      wavRecorderRef.current.cancel();
+      wavRecorderRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
     if (typingTimeoutRef.current !== null) window.clearTimeout(typingTimeoutRef.current);
-    streamRef.current?.getTracks().forEach((track) => track.stop());
+    if (inboxToastTimerRef.current !== null) window.clearTimeout(inboxToastTimerRef.current);
+    if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
     if (recorderRef.current?.state === 'recording') {
       recordShouldSendRef.current = false;
       recorderRef.current.stop();
@@ -1211,18 +1901,36 @@ export function MessagesPage({
   }, []);
 
   const lastOutgoingMessageId = [...messages].reverse().find((message) => message.fromSelf)?.id;
-  const totalUnreadMessages = conversations.reduce((sum, conv) => sum + (conv.unreadCount || 0), 0);
+  const isConvUnread = (conv: ConversationItem) => conv.unreadCount > 0 || Boolean(conv.isMarkedUnread);
+  const totalUnreadMessages = conversations.reduce(
+    (sum, conv) => sum + (conv.unreadCount > 0 ? conv.unreadCount : conv.isMarkedUnread ? 1 : 0),
+    0
+  );
+  const pinnedCount = conversations.filter((conv) => Boolean(conv.isPinned || pinnedDmIds.includes(conv.peer.id))).length;
+  const availableLabels = Array.from(
+    new Set(
+      conversations
+        .map((conv) => (conv.label || '').trim())
+        .filter(Boolean)
+    )
+  ).slice(0, 8);
   const totalUnreadGroups = groups.reduce((sum, g) => sum + (g.muted ? 0 : g.unreadCount || 0), 0);
-  const baseConversations =
-    inboxFilter === 'unread'
-      ? conversations.filter((conv) => conv.unreadCount > 0)
-      : conversations;
-  const visibleConversations = [...baseConversations].sort((a, b) => {
-    const aPinned = pinnedDmIds.includes(a.peer.id);
-    const bPinned = pinnedDmIds.includes(b.peer.id);
-    if (aPinned === bPinned) return 0;
-    return aPinned ? -1 : 1;
+  const baseConversations = conversations.filter((conv) => {
+    if (inboxFilter === 'unread' && !isConvUnread(conv)) return false;
+    if (inboxFilter === 'pinned' && !Boolean(conv.isPinned || pinnedDmIds.includes(conv.peer.id))) return false;
+    if (activeLabelFilter && (conv.label || '').trim().toLowerCase() !== activeLabelFilter.toLowerCase()) return false;
+    return true;
   });
+  const visibleConversations = [...baseConversations].sort((a, b) => {
+    const aPinned = Boolean(a.isPinned || pinnedDmIds.includes(a.peer.id));
+    const bPinned = Boolean(b.isPinned || pinnedDmIds.includes(b.peer.id));
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    return b.lastMessage.createdAt - a.lastMessage.createdAt;
+  });
+  const activeActionSheetConversation =
+    actionSheetPeerId !== null
+      ? conversations.find((c) => c.peer.id === actionSheetPeerId) ?? null
+      : null;
   const trimmedThreadSearch = threadSearchQuery.trim().toLowerCase();
   const displayedMessages = trimmedThreadSearch
     ? messages.filter(
@@ -1823,15 +2531,17 @@ export function MessagesPage({
               </div>
             )}
 
-            {/* Messages / Unread Requests Section Header */}
-            <div className="px-4 pt-2 pb-2 flex items-center justify-between">
-              <h1 className="text-[16px] font-bold tracking-tight inline-flex items-center gap-2">
+            {/* Messages / All / Unread / Pinned Section Header */}
+            <div className="px-4 pt-2 pb-2 flex items-center justify-between gap-2">
+              <h1 className="text-[16px] font-bold tracking-tight inline-flex items-center gap-2 shrink-0">
                 <span>
                   {searchQuery.trim()
                     ? 'People'
                     : inboxFilter === 'unread'
                       ? 'Unread'
-                      : 'Messages'}
+                      : inboxFilter === 'pinned'
+                        ? 'Pinned'
+                        : 'Messages'}
                 </span>
                 {!searchQuery.trim() && totalUnreadMessages > 0 && (
                   <span
@@ -1843,22 +2553,75 @@ export function MessagesPage({
                 )}
               </h1>
               {!searchQuery.trim() && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setInboxFilter((prev) => (prev === 'all' ? 'unread' : 'all'))
-                  }
-                  className="text-[14px] font-semibold transition-opacity hover:opacity-80"
-                  style={{ color: 'var(--ng-brand-blue)' }}
-                >
-                  {inboxFilter === 'unread'
-                    ? 'All messages'
-                    : totalUnreadMessages > 0
-                      ? `Unread (${totalUnreadMessages})`
-                      : 'Unread'}
-                </button>
+                <div className="flex items-center gap-3 text-[13px] font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => setInboxFilter('all')}
+                    className="transition-opacity hover:opacity-90"
+                    style={{
+                      color: inboxFilter === 'all' ? 'var(--ng-brand-blue)' : 'var(--ng-muted)',
+                    }}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInboxFilter('unread')}
+                    className="transition-opacity hover:opacity-90"
+                    style={{
+                      color: inboxFilter === 'unread' ? 'var(--ng-brand-blue)' : 'var(--ng-muted)',
+                    }}
+                  >
+                    {totalUnreadMessages > 0 ? `Unread (${totalUnreadMessages})` : 'Unread'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setInboxFilter('pinned')}
+                    className="transition-opacity hover:opacity-90"
+                    style={{
+                      color: inboxFilter === 'pinned' ? 'var(--ng-brand-blue)' : 'var(--ng-muted)',
+                    }}
+                  >
+                    {pinnedCount > 0 ? `Pinned (${pinnedCount})` : 'Pinned'}
+                  </button>
+                </div>
               )}
             </div>
+
+            {!searchQuery.trim() && availableLabels.length > 0 && (
+              <div className="px-4 pb-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setActiveLabelFilter('')}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 transition-colors"
+                  style={{
+                    backgroundColor: !activeLabelFilter ? 'var(--ng-brand-blue)' : 'var(--ng-surface-alt)',
+                    borderColor: !activeLabelFilter ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                    color: !activeLabelFilter ? '#ffffff' : 'var(--ng-muted)',
+                  }}
+                >
+                  All labels
+                </button>
+                {availableLabels.map((lbl) => {
+                  const active = activeLabelFilter.toLowerCase() === lbl.toLowerCase();
+                  return (
+                    <button
+                      key={lbl}
+                      type="button"
+                      onClick={() => setActiveLabelFilter(active ? '' : lbl)}
+                      className="px-2.5 py-1 rounded-full text-[11px] font-semibold border shrink-0 transition-colors"
+                      style={{
+                        backgroundColor: active ? 'var(--ng-brand-blue)' : 'var(--ng-surface-alt)',
+                        borderColor: active ? 'var(--ng-brand-blue)' : 'var(--ng-border)',
+                        color: active ? '#ffffff' : 'var(--ng-text)',
+                      }}
+                    >
+                      {lbl}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             {/* Borderless Conversation List */}
             <div className="space-y-0.5">
@@ -1894,42 +2657,120 @@ export function MessagesPage({
                 <div className="p-10 text-center space-y-2.5">
                   <MessageCircle className="w-9 h-9 mx-auto ng-muted opacity-60" />
                   <p className="text-sm font-medium">
-                    {inboxFilter === 'unread' ? 'All caught up' : 'No conversations yet'}
+                    {activeLabelFilter
+                      ? `No chats labeled "${activeLabelFilter}"`
+                      : inboxFilter === 'unread'
+                        ? 'All caught up'
+                        : inboxFilter === 'pinned'
+                          ? 'No pinned chats yet'
+                          : 'No conversations yet'}
                   </p>
                   <p className="text-xs ng-muted max-w-[240px] mx-auto">
-                    {inboxFilter === 'unread'
-                      ? 'You have no unread messages right now.'
-                      : 'Search above to start a direct chat or share a post.'}
+                    {activeLabelFilter
+                      ? 'Long-press any conversation to add this label or switch back to All labels.'
+                      : inboxFilter === 'unread'
+                        ? 'You have no unread messages right now.'
+                        : inboxFilter === 'pinned'
+                          ? 'Long-press any conversation and tap Pin to keep it at the top.'
+                          : 'Search above to start a direct chat or share a post.'}
                   </p>
                 </div>
               ) : (
                 visibleConversations.map((conv) => {
                   const selected = activePeer?.id === conv.peer.id;
-                  const isUnread = conv.unreadCount > 0;
-                  const isPinned = pinnedDmIds.includes(conv.peer.id);
-                  const isBotPeer = ['nano_ai', 'nanobot'].includes(conv.peer.username.toLowerCase());
+                  const isUnread = isConvUnread(conv);
+                  const isPinned = Boolean(conv.isPinned || pinnedDmIds.includes(conv.peer.id));
+                  const isReminderDue = Boolean(conv.reminderAt && conv.reminderAt <= Date.now());
+                  const isBotPeer = ['nano_ai', 'nanobot', 'nanogram_official'].includes(conv.peer.username.toLowerCase());
                   const relTime = formatRelativeTime(conv.lastMessage.createdAt);
+                  const seenRel = conv.lastMessage.readAt
+                    ? formatRelativeTime(conv.lastMessage.readAt)
+                    : '';
                   const subtitle = conv.peer.isTyping
                     ? 'Typing…'
                     : conv.lastMessage.fromSelf
-                      ? relTime === 'now'
-                        ? 'Sent just now'
-                        : `Sent ${relTime} ago`
-                      : `${conv.lastMessage.body || 'Sent an attachment'} · ${relTime}`;
+                      ? conv.lastMessage.readAt
+                        ? seenRel === 'just now'
+                          ? 'Seen'
+                          : `Seen ${seenRel} ago`
+                        : relTime === 'just now' || relTime === 'now'
+                          ? 'Sent just now'
+                          : `Sent ${relTime} ago`
+                      : relTime === 'just now'
+                        ? `${conv.lastMessage.body || 'Sent an attachment'} · just now`
+                        : `${conv.lastMessage.body || 'Sent an attachment'} · ${relTime}`;
+
+                  const clearLongPress = () => {
+                    if (longPressTimerRef.current !== null) {
+                      window.clearTimeout(longPressTimerRef.current);
+                      longPressTimerRef.current = null;
+                    }
+                    longPressOriginRef.current = null;
+                  };
 
                   return (
-                    <button
+                    <div
                       key={conv.peer.id}
-                      type="button"
-                      onClick={() => openThread(conv.peer.id)}
-                      className="w-full px-4 py-2.5 flex items-center gap-3.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/[0.04]"
+                      role="button"
+                      tabIndex={0}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        clearLongPress();
+                        setActionSheetPeerId(conv.peer.id);
+                      }}
+                      onPointerDown={(e) => {
+                        if (e.pointerType === 'mouse' && e.button !== 0) return;
+                        clearLongPress();
+                        longPressTriggeredRef.current = false;
+                        longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+                        longPressTimerRef.current = window.setTimeout(() => {
+                          longPressTriggeredRef.current = true;
+                          longPressTimerRef.current = null;
+                          try {
+                            navigator.vibrate?.(15);
+                          } catch {
+                            // ignore unsupported vibrate
+                          }
+                          setActionSheetPeerId(conv.peer.id);
+                        }, 450);
+                      }}
+                      onPointerMove={(e) => {
+                        const origin = longPressOriginRef.current;
+                        if (!origin) return;
+                        if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) {
+                          clearLongPress();
+                        }
+                      }}
+                      onPointerUp={clearLongPress}
+                      onPointerCancel={clearLongPress}
+                      onPointerLeave={clearLongPress}
+                      onClick={() => {
+                        if (longPressTriggeredRef.current) {
+                          longPressTriggeredRef.current = false;
+                          return;
+                        }
+                        void openThread(conv.peer.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          void openThread(conv.peer.id);
+                        }
+                      }}
+                      className="group w-full px-4 py-2.5 flex items-center gap-3.5 text-left transition-colors hover:bg-black/5 dark:hover:bg-white/[0.04] cursor-pointer select-none"
                       style={{
                         backgroundColor: selected ? 'var(--ng-accent-soft)' : 'transparent',
+                        WebkitTouchCallout: 'none',
                       }}
                     >
                       <div
                         className="relative shrink-0"
                         onClick={(e) => {
+                          if (longPressTriggeredRef.current) {
+                            e.stopPropagation();
+                            longPressTriggeredRef.current = false;
+                            return;
+                          }
                           if (activeChronicleUserIds.includes(conv.peer.id)) {
                             e.stopPropagation();
                             openChronicleForUser(conv.peer.id);
@@ -1968,9 +2809,28 @@ export function MessagesPage({
                             {conv.peer.displayName}
                           </span>
                           {conv.peer.hasBadge && <VerifiedBadge size="xs" />}
-                          {isPinned && (
-                            <Pin className="w-3 h-3 ng-muted shrink-0 ml-auto rotate-45" aria-label="Pinned chat" />
+                          {conv.label && (
+                            <span className="px-1.5 py-[1px] rounded text-[10px] font-semibold bg-white/10 text-[#93c5fd] shrink-0 max-w-[84px] truncate">
+                              {conv.label}
+                            </span>
                           )}
+                          <span className="ml-auto inline-flex items-center gap-1.5 shrink-0">
+                            {conv.reminderAt && (
+                              <Clock
+                                className={`w-3.5 h-3.5 ${isReminderDue ? 'text-amber-400' : 'ng-muted'}`}
+                                aria-label="Reminder set"
+                              />
+                            )}
+                            {conv.muteMessages && (
+                              <BellOff className="w-3.5 h-3.5 ng-muted" aria-label="Messages muted" />
+                            )}
+                            {conv.muteCalls && (
+                              <PhoneOff className="w-3.5 h-3.5 ng-muted" aria-label="Calls muted" />
+                            )}
+                            {isPinned && (
+                              <Pin className="w-3.5 h-3.5 ng-muted rotate-45" aria-label="Pinned chat" />
+                            )}
+                          </span>
                         </div>
                         <div
                           className={`text-[13px] truncate ${
@@ -1985,14 +2845,27 @@ export function MessagesPage({
                           {subtitle}
                         </div>
                       </div>
-                      {isUnread && (
-                        <span
-                          aria-label={`${conv.unreadCount} unread messages`}
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: 'var(--ng-brand-blue)' }}
-                        />
-                      )}
-                    </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isUnread && (
+                          <span
+                            aria-label={`${conv.unreadCount || 1} unread messages`}
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setActionSheetPeerId(conv.peer.id);
+                          }}
+                          aria-label={`More options for ${conv.peer.displayName}`}
+                          className="hidden md:inline-flex opacity-0 group-hover:opacity-100 focus:opacity-100 w-7 h-7 rounded-full items-center justify-center ng-muted hover:bg-white/10 transition-opacity"
+                        >
+                          <MoreVertical className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
                   );
                 })
               )}
@@ -2042,7 +2915,7 @@ export function MessagesPage({
                     <PresenceCornerBadge
                       isOnline={peerOnline}
                       lastActiveAt={activePeer.lastActiveAt}
-                      isBot={isNanoBotActive}
+                      isBot={isNanoBotActive || activePeer.username.toLowerCase() === 'nanogram_official'}
                       size="sm"
                     />
                   </div>
@@ -2061,20 +2934,22 @@ export function MessagesPage({
                           {isNanoBotActive ? 'Nano AI is thinking…' : 'Typing…'}
                         </span>
                       ) : (() => {
+                        const isAlwaysOnlinePeer =
+                          isNanoBotActive || activePeer.username.toLowerCase() === 'nanogram_official';
                         const statusText = formatPresenceStatus(
                           peerOnline,
                           activePeer.lastActiveAt,
-                          isNanoBotActive
+                          isAlwaysOnlinePeer
                         );
                         if (!statusText) {
                           return <span className="truncate">@{activePeer.username}</span>;
                         }
                         return (
                           <span className="inline-flex items-center gap-1.5 truncate">
-                            {(peerOnline || isNanoBotActive) && (
+                            {(peerOnline || isAlwaysOnlinePeer) && (
                               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
                             )}
-                            <span className={peerOnline || isNanoBotActive ? 'text-emerald-400 font-medium truncate' : 'truncate'}>
+                            <span className={peerOnline || isAlwaysOnlinePeer ? 'text-emerald-400 font-medium truncate' : 'truncate'}>
                               {statusText}
                             </span>
                           </span>
@@ -2110,47 +2985,71 @@ export function MessagesPage({
                       </button>
                     </>
                   ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setChatHeaderMenuOpen(false);
-                        setMemoryDrawerOpen(true);
-                        setMemoryDrawerTab('awareness');
-                        setConfirmClearMem(false);
-                        setMemoryLoading(true);
-                        void Promise.all([
-                          apiRequest<{
-                            userMemories: Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>;
-                            globalKnowledge: Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>;
-                            engine?: { label: string };
-                            canTeachGlobal?: boolean;
-                          }>('/api/ai/memories'),
-                          apiRequest<{
-                            identity: { name: string; username: string; engineMode: string; engineLabel: string; chatTurns: number; database: string };
-                            owner: { displayName: string; username: string; bio: string; postsCount: number; followersCount: number; echoesCount: number };
-                            viewer: { displayName: string; username: string; isOwner: boolean; unreadNotifications: number; savedCount: number; draftsCount: number };
-                            memory: { personalFactsCount: number; globalKnowledgeCount: number; totalLearned: number; topTopics: string[] };
-                            platform: { users: number; posts: number; insights: number; chronicles: number; echoes: number; messages: number; trendingTags: string[] };
-                            capabilities: string[];
-                          }>('/api/ai/awareness'),
-                        ])
-                          .then(([memRes, awarenessRes]) => {
-                            setUserMemories(memRes.userMemories || []);
-                            setGlobalKnowledge(memRes.globalKnowledge || []);
-                            if (memRes.engine?.label) setMemoryEngineLabel(memRes.engine.label);
-                            setCanTeachGlobal(Boolean(memRes.canTeachGlobal));
-                            setAwarenessReport(awarenessRes);
-                          })
-                          .catch(() => {})
-                          .finally(() => setMemoryLoading(false));
-                      }}
-                      title="Nano AI Self-Awareness & Memory"
-                      aria-label="Open Nano AI Self-Awareness and Memory"
-                      className="min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border ng-border ng-surface-alt hover:opacity-85 inline-flex items-center justify-center gap-1"
-                    >
-                      <Brain className="w-4 h-4 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
-                      <span className="hidden sm:inline">Awareness</span>
-                    </button>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={toggleAiSpeedMode}
+                        title={
+                          aiSpeedMode === 'fast'
+                            ? 'Fast mode (instant replies) — tap for Deep mode'
+                            : 'Deep mode (detailed Gemini + Search) — tap for Fast mode'
+                        }
+                        aria-label={`Nano AI mode: ${aiSpeedMode}`}
+                        className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border inline-flex items-center justify-center gap-1 transition-colors ${
+                          aiSpeedMode === 'fast'
+                            ? 'border-amber-400/40 bg-amber-500/15 text-amber-300'
+                            : 'ng-border ng-surface-alt'
+                        }`}
+                      >
+                        {aiSpeedMode === 'fast' ? (
+                          <Zap className="w-3.5 h-3.5 fill-amber-300 text-amber-300 shrink-0" />
+                        ) : (
+                          <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
+                        )}
+                        <span>{aiSpeedMode === 'fast' ? 'Fast' : 'Deep'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setChatHeaderMenuOpen(false);
+                          setMemoryDrawerOpen(true);
+                          setMemoryDrawerTab('awareness');
+                          setConfirmClearMem(false);
+                          setMemoryLoading(true);
+                          void Promise.all([
+                            apiRequest<{
+                              userMemories: Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>;
+                              globalKnowledge: Array<{ id: number; category: string; value: string; scope: 'user' | 'global' }>;
+                              engine?: { label: string };
+                              canTeachGlobal?: boolean;
+                            }>('/api/ai/memories'),
+                            apiRequest<{
+                              identity: { name: string; username: string; engineMode: string; engineLabel: string; chatTurns: number; database: string };
+                              owner: { displayName: string; username: string; bio: string; postsCount: number; followersCount: number; echoesCount: number };
+                              viewer: { displayName: string; username: string; isOwner: boolean; unreadNotifications: number; savedCount: number; draftsCount: number };
+                              memory: { personalFactsCount: number; globalKnowledgeCount: number; totalLearned: number; topTopics: string[] };
+                              platform: { users: number; posts: number; insights: number; chronicles: number; echoes: number; messages: number; trendingTags: string[] };
+                              capabilities: string[];
+                            }>('/api/ai/awareness'),
+                          ])
+                            .then(([memRes, awarenessRes]) => {
+                              setUserMemories(memRes.userMemories || []);
+                              setGlobalKnowledge(memRes.globalKnowledge || []);
+                              if (memRes.engine?.label) setMemoryEngineLabel(memRes.engine.label);
+                              setCanTeachGlobal(Boolean(memRes.canTeachGlobal));
+                              setAwarenessReport(awarenessRes);
+                            })
+                            .catch(() => {})
+                            .finally(() => setMemoryLoading(false));
+                        }}
+                        title="Nano AI Self-Awareness & Memory"
+                        aria-label="Open Nano AI Self-Awareness and Memory"
+                        className="min-w-[36px] min-h-[36px] px-2 sm:px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border ng-border ng-surface-alt hover:opacity-85 inline-flex items-center justify-center gap-1"
+                      >
+                        <Brain className="w-4 h-4 shrink-0" style={{ color: 'var(--ng-brand-blue)' }} />
+                        <span className="hidden sm:inline">Awareness</span>
+                      </button>
+                    </div>
                   )}
 
                   <button
@@ -2352,6 +3251,15 @@ export function MessagesPage({
                   }
                 }}
                 className="flex-1 overflow-y-auto p-4 space-y-3 relative"
+                style={
+                  chatBgUrl
+                    ? {
+                        backgroundImage: `linear-gradient(rgba(8,10,14,0.48), rgba(8,10,14,0.58)), url("${chatBgUrl}")`,
+                        backgroundSize: 'cover',
+                        backgroundPosition: 'center',
+                      }
+                    : undefined
+                }
               >
                 {unreadNewCount > 0 && userIsScrolledUp && (
                   <div className="sticky top-2 z-20 flex justify-center pointer-events-none">
@@ -2382,7 +3290,7 @@ export function MessagesPage({
                       <p className="text-xs ng-muted">{activePeer.username}</p>
                       {isNanoBotActive && (
                         <p className="text-xs ng-muted pt-1">
-                          Self-aware AI built for Nanogram. Ask me anything!
+                          Self-aware Nanogram AI · Powered by Gemini &amp; Google Search. Ask me anything!
                         </p>
                       )}
                     </div>
@@ -2402,10 +3310,7 @@ export function MessagesPage({
                           <button
                             key={starter}
                             type="button"
-                            onClick={() => {
-                              setDraft(starter);
-                              announceTyping();
-                            }}
+                            onClick={() => void sendQuickPrompt(starter)}
                             className="px-3.5 py-1.5 rounded-full ng-surface-alt border ng-border text-xs font-medium hover:opacity-85 transition-opacity"
                           >
                             {starter}
@@ -2464,196 +3369,377 @@ export function MessagesPage({
                               <Avatar src={activePeer.avatarUrl} name={activePeer.displayName} size="xs" />
                             </div>
                           )}
-                          <div
-                            onDoubleClick={() => {
-                              if (msg.isUnsent) return;
-                              setHeartPopId(msg.id);
-                              window.setTimeout(() => setHeartPopId((cur) => (cur === msg.id ? null : cur)), 650);
-                              void toggleReaction(msg.id, '❤️');
-                            }}
-                            style={
-                              msg.fromSelf && !msg.isUnsent
+                          {(() => {
+                            const hasStandaloneMedia = Boolean(
+                              !msg.isUnsent &&
+                              !msg.viewOnce &&
+                              ((msg.mediaUrl && (msg.mediaKind === 'image' || msg.mediaKind === 'video')) ||
+                                msg.sharedChronicle)
+                            );
+                            const bubbleStyle =
+                              msg.fromSelf && !msg.isUnsent && !hasStandaloneMedia
                                 ? { background: activeTheme.bubble }
-                                : undefined
-                            }
-                            className={`relative max-w-[76vw] sm:max-w-[60%] rounded-[22px] overflow-hidden select-text cursor-pointer transition-transform active:scale-[0.99] ${
-                              msg.fromSelf
-                                ? 'text-white shadow-md'
-                                : 'ng-surface-alt border ng-border'
-                            }`}
-                          >
-                            {heartPopId === msg.id && (
-                              <span
-                                aria-hidden="true"
-                                className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/15 text-4xl animate-ping"
+                                : undefined;
+
+                            return (
+                              <div
+                                onDoubleClick={() => {
+                                  if (msg.isUnsent) return;
+                                  setHeartPopId(msg.id);
+                                  window.setTimeout(() => setHeartPopId((cur) => (cur === msg.id ? null : cur)), 650);
+                                  void toggleReaction(msg.id, '❤️');
+                                }}
+                                style={bubbleStyle}
+                                className={
+                                  hasStandaloneMedia
+                                    ? `relative max-w-[78vw] sm:max-w-[60%] flex flex-col gap-1.5 select-text cursor-pointer ${
+                                        msg.fromSelf ? 'items-end' : 'items-start'
+                                      }`
+                                    : `relative max-w-[76vw] sm:max-w-[60%] rounded-[22px] overflow-hidden select-text cursor-pointer transition-transform active:scale-[0.99] ${
+                                        msg.fromSelf
+                                          ? 'text-white shadow-md'
+                                          : 'ng-surface-alt border ng-border'
+                                      }`
+                                }
                               >
-                                ❤️
-                              </span>
-                            )}
-                            {msg.isUnsent ? (
-                              <p className="px-3.5 py-2.5 text-sm italic opacity-75">Message unsent</p>
-                            ) : (
-                              <>
-                                {msg.viewOnce ? (
-                                  msg.fromSelf ? (
-                                    <div className="px-4 py-2.5 flex items-center gap-2.5 min-w-[180px]">
-                                      <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center shrink-0">
-                                        {msg.viewedOnceAt ? (
-                                          <EyeOff className="w-3.5 h-3.5" />
-                                        ) : (
-                                          <Eye className="w-3.5 h-3.5" />
-                                        )}
-                                      </span>
-                                      <div className="min-w-0 text-left">
-                                        <div className="text-xs font-semibold">
-                                          View-once {msg.mediaKind === 'video' ? 'video' : 'photo'}
-                                        </div>
-                                        <div className="text-[11px] opacity-80">
-                                          {msg.viewedOnceAt ? 'Opened' : 'Delivered · 1x'}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  ) : msg.viewedOnceAt ? (
-                                    <div className="px-4 py-2.5 flex items-center gap-2.5 opacity-75">
-                                      <span className="w-7 h-7 rounded-full bg-black/15 dark:bg-white/10 flex items-center justify-center shrink-0">
-                                        <EyeOff className="w-3.5 h-3.5" />
-                                      </span>
-                                      <div className="text-left">
-                                        <div className="text-xs font-semibold">Opened</div>
-                                        <div className="text-[11px] ng-muted">
-                                          View-once {msg.mediaKind === 'video' ? 'video' : 'photo'}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      disabled={viewOnceOpeningId === msg.id}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void openViewOnceMedia(msg);
-                                      }}
-                                      className="px-4 py-2.5 flex items-center gap-2.5 hover:opacity-85 transition-opacity text-left"
-                                    >
-                                      <span
-                                        className="w-7 h-7 rounded-full text-white flex items-center justify-center shrink-0"
-                                        style={{ backgroundColor: 'var(--ng-brand-blue)' }}
-                                      >
-                                        <Eye className="w-3.5 h-3.5" />
-                                      </span>
-                                      <div className="min-w-0">
-                                        <div className="text-xs font-semibold">
-                                          {viewOnceOpeningId === msg.id
-                                            ? 'Opening…'
-                                            : msg.mediaKind === 'video'
-                                              ? 'View video'
-                                              : 'View photo'}
-                                        </div>
-                                        <div className="text-[11px] ng-muted">Tap to open once</div>
-                                      </div>
-                                    </button>
-                                  )
+                                {heartPopId === msg.id && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[20px] bg-black/15 text-4xl animate-ping"
+                                  >
+                                    ❤️
+                                  </span>
+                                )}
+                                {msg.isForwarded && !msg.isUnsent && (
+                                  <div
+                                    className={`inline-flex items-center gap-1 text-[10px] font-semibold opacity-75 ${
+                                      hasStandaloneMedia ? 'px-1' : 'px-3.5 pt-2'
+                                    }`}
+                                  >
+                                    <Forward className="w-3 h-3" />
+                                    <span>Forwarded</span>
+                                  </div>
+                                )}
+                                {msg.isUnsent ? (
+                                  <p className="px-3.5 py-2.5 text-sm italic opacity-75">Message unsent</p>
                                 ) : (
                                   <>
-                                    {msg.mediaUrl && msg.mediaKind === 'image' && (
-                                      brokenMediaIds[msg.id] ? (
-                                        <div className="px-4 py-4 flex items-center gap-2 text-xs opacity-80 min-w-[180px]">
-                                          <ImageOff className="w-4 h-4 shrink-0" />
-                                          <span>Photo unavailable</span>
+                                    {msg.viewOnce ? (
+                                      msg.fromSelf ? (
+                                        <div className="px-4 py-2.5 flex items-center gap-2.5 min-w-[180px]">
+                                          <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                                            {msg.viewedOnceAt ? (
+                                              <EyeOff className="w-3.5 h-3.5" />
+                                            ) : (
+                                              <Eye className="w-3.5 h-3.5" />
+                                            )}
+                                          </span>
+                                          <div className="min-w-0 text-left">
+                                            <div className="text-xs font-semibold">
+                                              View-once {msg.mediaKind === 'video' ? 'video' : 'photo'}
+                                            </div>
+                                            <div className="text-[11px] opacity-80">
+                                              {msg.viewedOnceAt ? 'Opened' : 'Delivered · 1x'}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      ) : msg.viewedOnceAt ? (
+                                        <div className="px-4 py-2.5 flex items-center gap-2.5 opacity-75">
+                                          <span className="w-7 h-7 rounded-full bg-black/15 dark:bg-white/10 flex items-center justify-center shrink-0">
+                                            <EyeOff className="w-3.5 h-3.5" />
+                                          </span>
+                                          <div className="text-left">
+                                            <div className="text-xs font-semibold">Opened</div>
+                                            <div className="text-[11px] ng-muted">
+                                              View-once {msg.mediaKind === 'video' ? 'video' : 'photo'}
+                                            </div>
+                                          </div>
                                         </div>
                                       ) : (
                                         <button
                                           type="button"
+                                          disabled={viewOnceOpeningId === msg.id}
                                           onClick={(e) => {
                                             e.stopPropagation();
-                                            setLightboxMedia({
-                                              url: msg.mediaUrl!,
-                                              kind: 'image',
-                                              senderName: msg.fromSelf ? 'You' : activePeer.displayName,
-                                              isViewOnce: false,
-                                            });
+                                            void openViewOnceMedia(msg);
                                           }}
-                                          aria-label="Open full-size photo"
-                                          className="relative group block max-w-full focus:outline-none"
+                                          className="px-4 py-2.5 flex items-center gap-2.5 hover:opacity-85 transition-opacity text-left"
                                         >
-                                          <img
-                                            src={msg.mediaUrl}
-                                            alt="Shared photo"
-                                            referrerPolicy="no-referrer"
-                                            onError={() =>
-                                              setBrokenMediaIds((prev) => ({ ...prev, [msg.id]: true }))
-                                            }
-                                            className="max-h-80 max-w-full object-contain block"
-                                          />
-                                          <span className="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                                            <Maximize2 className="w-3.5 h-3.5" />
+                                          <span
+                                            className="w-7 h-7 rounded-full text-white flex items-center justify-center shrink-0"
+                                            style={{ backgroundColor: 'var(--ng-brand-blue)' }}
+                                          >
+                                            <Eye className="w-3.5 h-3.5" />
                                           </span>
+                                          <div className="min-w-0">
+                                            <div className="text-xs font-semibold">
+                                              {viewOnceOpeningId === msg.id
+                                                ? 'Opening…'
+                                                : msg.mediaKind === 'video'
+                                                  ? 'View video'
+                                                  : 'View photo'}
+                                            </div>
+                                            <div className="text-[11px] ng-muted">Tap to open once</div>
+                                          </div>
                                         </button>
                                       )
+                                    ) : (
+                                      <>
+                                        {msg.mediaUrl && msg.mediaKind === 'image' && (
+                                          brokenMediaIds[msg.id] ? (
+                                            <div className="px-4 py-4 rounded-[20px] ng-surface-alt border ng-border flex items-center gap-2 text-xs opacity-80 min-w-[180px]">
+                                              <ImageOff className="w-4 h-4 shrink-0" />
+                                              <span>Photo unavailable</span>
+                                            </div>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setLightboxMedia({
+                                                  url: msg.mediaUrl!,
+                                                  kind: 'image',
+                                                  senderName: msg.fromSelf ? 'You' : activePeer.displayName,
+                                                  isViewOnce: false,
+                                                });
+                                              }}
+                                              aria-label="Open full-size photo"
+                                              className="relative group block rounded-[20px] overflow-hidden shadow-md border border-white/10 focus:outline-none leading-none"
+                                            >
+                                              <img
+                                                src={msg.mediaUrl}
+                                                alt="Shared photo"
+                                                referrerPolicy="no-referrer"
+                                                onError={() =>
+                                                  setBrokenMediaIds((prev) => ({ ...prev, [msg.id]: true }))
+                                                }
+                                                className="block max-h-80 w-auto max-w-[76vw] sm:max-w-[320px] object-cover"
+                                              />
+                                              <span className="absolute bottom-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                                                <Maximize2 className="w-3.5 h-3.5" />
+                                              </span>
+                                            </button>
+                                          )
+                                        )}
+                                        {msg.mediaUrl && msg.mediaKind === 'video' && (
+                                          <div
+                                            className="relative rounded-[20px] overflow-hidden shadow-md border border-white/10 bg-black leading-none"
+                                            onClick={(e) => e.stopPropagation()}
+                                          >
+                                            <video
+                                              src={msg.mediaUrl}
+                                              controls
+                                              playsInline
+                                              className="block max-h-80 w-auto max-w-[76vw] sm:max-w-[320px]"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                setLightboxMedia({
+                                                  url: msg.mediaUrl!,
+                                                  kind: 'video',
+                                                  senderName: msg.fromSelf ? 'You' : activePeer.displayName,
+                                                  isViewOnce: false,
+                                                });
+                                              }}
+                                              aria-label="Expand video"
+                                              className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80"
+                                            >
+                                              <Maximize2 className="w-3.5 h-3.5" />
+                                            </button>
+                                          </div>
+                                        )}
+                                        {msg.mediaUrl && msg.mediaKind === 'audio' && (
+                                          <VoiceNotePlayer src={msg.mediaUrl} />
+                                        )}
+                                      </>
                                     )}
-                                    {msg.mediaUrl && msg.mediaKind === 'video' && (
-                                      <div className="relative" onClick={(e) => e.stopPropagation()}>
-                                        <video
-                                          src={msg.mediaUrl}
-                                          controls
-                                          playsInline
-                                          className="max-h-80 max-w-full block"
-                                        />
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            setLightboxMedia({
-                                              url: msg.mediaUrl!,
-                                              kind: 'video',
-                                              senderName: msg.fromSelf ? 'You' : activePeer.displayName,
-                                              isViewOnce: false,
-                                            });
-                                          }}
-                                          aria-label="Expand video"
-                                          className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80"
+                                    {msg.sharedChronicle && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          void openSharedChronicle(msg.sharedChronicle!);
+                                        }}
+                                        className="group relative block w-[190px] aspect-[9/16] rounded-[18px] overflow-hidden bg-zinc-900 border border-white/15 text-left shadow-lg"
+                                      >
+                                        {msg.sharedChronicle.expired ? (
+                                          <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center gap-2 bg-zinc-900 text-white/70">
+                                            <Clock className="w-6 h-6 opacity-70" />
+                                            <span className="text-xs font-semibold">Chronicle expired</span>
+                                            <span className="text-[10px] opacity-60">@{msg.sharedChronicle.authorUsername}</span>
+                                          </div>
+                                        ) : (
+                                          <>
+                                            <MediaFrame
+                                              src={msg.sharedChronicle.mediaUrl}
+                                              kind={msg.sharedChronicle.mediaKind}
+                                              alt={msg.sharedChronicle.caption || 'Shared Chronicle'}
+                                              controls={false}
+                                              muted
+                                              autoPlay={false}
+                                            />
+                                            <div className="absolute inset-0 bg-gradient-to-b from-black/65 via-transparent to-black/75 pointer-events-none" />
+                                            <div className="absolute top-2.5 left-2.5 right-2.5 flex items-center gap-2">
+                                              <Avatar
+                                                src={msg.sharedChronicle.authorAvatarUrl}
+                                                name={msg.sharedChronicle.authorDisplayName}
+                                                size="xs"
+                                                ring
+                                                ringColor="green"
+                                              />
+                                              <div className="min-w-0">
+                                                <div className="text-[11px] font-bold text-white truncate drop-shadow">
+                                                  @{msg.sharedChronicle.authorUsername}
+                                                </div>
+                                                <div className="text-[9.5px] font-semibold uppercase tracking-wider text-white/80">
+                                                  Chronicle
+                                                </div>
+                                              </div>
+                                            </div>
+                                            <div className="absolute bottom-2.5 left-2.5 right-2.5 flex items-end justify-between gap-2">
+                                              <span className="text-[11px] text-white/95 line-clamp-2 leading-tight drop-shadow">
+                                                {msg.sharedChronicle.caption || 'Tap to view Chronicle'}
+                                              </span>
+                                            </div>
+                                          </>
+                                        )}
+                                      </button>
+                                    )}
+                                    {msg.sharedPost && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onNavigate(`/post/${msg.sharedPost?.id}`)}
+                                        className="block w-full text-left border-b border-white/10"
+                                      >
+                                        <div className="w-60 aspect-[4/3] bg-black/15">
+                                          <MediaFrame
+                                            src={msg.sharedPost.mediaUrl}
+                                            kind={msg.sharedPost.mediaKind}
+                                            alt={msg.sharedPost.caption}
+                                            controls={false}
+                                          />
+                                        </div>
+                                        <div className="px-3 py-2 space-y-0.5">
+                                          <div className="text-[11px] font-semibold opacity-80">
+                                            {msg.sharedPost.postType === 'insight' ? 'Insight' : 'Post'} · @{msg.sharedPost.authorUsername}
+                                          </div>
+                                          {msg.sharedPost.caption && (
+                                            <div className="text-xs line-clamp-2 opacity-90">{msg.sharedPost.caption}</div>
+                                          )}
+                                        </div>
+                                      </button>
+                                    )}
+                                    {msg.body && (() => {
+                                      const linkParts = msg.body.split(/(https?:\/\/[^\s)]+)/gi);
+                                      const formattedBody: ReactNode = linkParts.map((part, i) => {
+                                        if (/^https?:\/\//i.test(part)) {
+                                          return (
+                                            <a
+                                              key={`${msg.id}-url-${i}`}
+                                              href={part}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              onClick={(e) => e.stopPropagation()}
+                                              className={`underline underline-offset-2 break-all ${
+                                                msg.fromSelf ? 'text-white/95 hover:text-white' : 'text-[#5b9bff] hover:opacity-80'
+                                              }`}
+                                            >
+                                              {part}
+                                            </a>
+                                          );
+                                        }
+                                        return part;
+                                      });
+
+                                      const isWhisperMsg = Boolean((msg as DirectMessage & { isWhisper?: boolean }).isWhisper);
+                                      if (isWhisperMsg) {
+                                        const vanished = Boolean(vanishedWhisperIds[msg.id]);
+                                        const expiresAt = whisperExpiresMap[msg.id];
+                                        const remainingSec = expiresAt ? Math.max(0, Math.ceil((expiresAt - whisperTickNow) / 1000)) : null;
+                                        const isPeeking = peekingWhisperId === msg.id && !vanished;
+                                        const startPeek = () => {
+                                          if (vanished) return;
+                                          setPeekingWhisperId(msg.id);
+                                          setWhisperTickNow(Date.now());
+                                          if (!whisperExpiresMap[msg.id] && !msg.fromSelf) {
+                                            void apiRequest<{ expiresAt: number }>(`/api/dm/whisper/${msg.id}/opened`, { method: 'POST' })
+                                              .then((res) => {
+                                                const exp = res.expiresAt || Date.now() + 5000;
+                                                setWhisperExpiresMap((prev) => ({ ...prev, [msg.id]: exp }));
+                                                const tickId = window.setInterval(() => setWhisperTickNow(Date.now()), 250);
+                                                window.setTimeout(() => {
+                                                  window.clearInterval(tickId);
+                                                  setVanishedWhisperIds((prev) => ({ ...prev, [msg.id]: true }));
+                                                  setPeekingWhisperId((curr) => (curr === msg.id ? null : curr));
+                                                }, Math.max(250, exp - Date.now()));
+                                              })
+                                              .catch(() => {
+                                                setVanishedWhisperIds((prev) => ({ ...prev, [msg.id]: true }));
+                                              });
+                                          }
+                                        };
+                                        const stopPeek = () => setPeekingWhisperId((curr) => (curr === msg.id ? null : curr));
+                                        if (vanished) {
+                                          return (
+                                            <div className="px-4 py-2 text-xs italic text-white/60 flex items-center gap-1.5 select-none">
+                                              <EyeOff className="w-3.5 h-3.5" />
+                                              <span>Whisper vanished</span>
+                                            </div>
+                                          );
+                                        }
+                                        return (
+                                          <div
+                                            onMouseDown={startPeek}
+                                            onMouseUp={stopPeek}
+                                            onMouseLeave={stopPeek}
+                                            onTouchStart={startPeek}
+                                            onTouchEnd={stopPeek}
+                                            onContextMenu={(e) => e.preventDefault()}
+                                            className="px-4 py-2.5 select-none cursor-pointer rounded-[18px] border border-[#00D4FF]/45"
+                                            style={{
+                                              backgroundColor: 'rgba(11, 13, 30, 0.72)',
+                                              boxShadow: isPeeking ? '0 0 18px rgba(0,212,255,0.45)' : '0 0 10px rgba(0,212,255,0.18)',
+                                            }}
+                                          >
+                                            <div className="flex items-center justify-between gap-2 text-[10px] font-bold uppercase tracking-wider text-[#00D4FF] mb-1">
+                                              <span className="inline-flex items-center gap-1">
+                                                <EyeOff className="w-3 h-3" />
+                                                {isPeeking ? 'Peeking…' : 'Hold to Peek • Whisper'}
+                                              </span>
+                                              {remainingSec !== null && <span>{remainingSec}s</span>}
+                                            </div>
+                                            <p
+                                              className="text-[14.5px] leading-snug whitespace-pre-wrap break-words transition-all duration-150"
+                                              style={{ filter: isPeeking || msg.fromSelf ? 'none' : 'blur(8px)' }}
+                                            >
+                                              {formattedBody}
+                                            </p>
+                                          </div>
+                                        );
+                                      }
+
+                                      return hasStandaloneMedia ? (
+                                        <p
+                                          style={msg.fromSelf ? { background: activeTheme.bubble } : undefined}
+                                          className={`px-4 py-2 text-[14.5px] leading-snug whitespace-pre-wrap break-words rounded-[18px] shadow-md max-w-full ${
+                                            msg.fromSelf ? 'text-white' : 'ng-surface-alt border ng-border'
+                                          }`}
                                         >
-                                          <Maximize2 className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
-                                    )}
-                                    {msg.mediaUrl && msg.mediaKind === 'audio' && (
-                                      <VoiceNotePlayer src={msg.mediaUrl} />
-                                    )}
+                                          {formattedBody}
+                                        </p>
+                                      ) : (
+                                        <p className="px-4 py-2.5 text-[14.5px] leading-snug whitespace-pre-wrap break-words">
+                                          {formattedBody}
+                                        </p>
+                                      );
+                                    })()}
                                   </>
                                 )}
-                                {msg.sharedPost && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onNavigate(`/post/${msg.sharedPost?.id}`)}
-                                    className="block w-full text-left border-b border-white/10"
-                                  >
-                                    <div className="w-60 aspect-[4/3] bg-black/15">
-                                      <MediaFrame
-                                        src={msg.sharedPost.mediaUrl}
-                                        kind={msg.sharedPost.mediaKind}
-                                        alt={msg.sharedPost.caption}
-                                        controls={false}
-                                      />
-                                    </div>
-                                    <div className="px-3 py-2 space-y-0.5">
-                                      <div className="text-[11px] font-semibold opacity-80">
-                                        {msg.sharedPost.postType === 'insight' ? 'Insight' : 'Post'} · @{msg.sharedPost.authorUsername}
-                                      </div>
-                                      {msg.sharedPost.caption && (
-                                        <div className="text-xs line-clamp-2 opacity-90">{msg.sharedPost.caption}</div>
-                                      )}
-                                    </div>
-                                  </button>
-                                )}
-                                {msg.body && (
-                                  <p className="px-4 py-2.5 text-[14.5px] leading-snug whitespace-pre-wrap break-words">
-                                    {msg.body}
-                                  </p>
-                                )}
-                              </>
-                            )}
-                          </div>
+                              </div>
+                            );
+                          })()}
                         </div>
                         {msg.reactions.length > 0 && (
                           <div className={`flex flex-wrap gap-1 -mt-1.5 z-10 ${msg.fromSelf ? 'mr-2' : 'ml-10'}`}>
@@ -2688,7 +3774,7 @@ export function MessagesPage({
                                 onClick={() => {
                                   if (editingMessage) setDraft('');
                                   setEditingMessage(null);
-                                  setAttachment(null);
+                                  setAttachments([]);
                                   setReplyTarget(msg);
                                 }}
                                 aria-label="Reply to message"
@@ -2696,6 +3782,16 @@ export function MessagesPage({
                               >
                                 <Reply className="w-3 h-3" /> Reply
                               </button>
+                              {!msg.viewOnce && (
+                                <button
+                                  type="button"
+                                  onClick={() => setForwardTarget(msg)}
+                                  aria-label="Forward message"
+                                  className="text-[10px] ng-muted hover:opacity-70 flex items-center gap-1"
+                                >
+                                  <Forward className="w-3 h-3" /> Forward
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => setReactionMenuMessageId((current) => current === msg.id ? null : msg.id)}
@@ -2712,7 +3808,7 @@ export function MessagesPage({
                                       onClick={() => {
                                         setEditingMessage(msg);
                                         setReplyTarget(null);
-                                        setAttachment(null);
+                                        setAttachments([]);
                                         setDraft(msg.body);
                                       }}
                                       aria-label="Edit message"
@@ -2799,6 +3895,9 @@ export function MessagesPage({
                 {isNanoBotActive && !recording && !editingMessage && (
                   <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                     {[
+                      { label: 'First president of Kenya', prompt: 'Who was the first president of Kenya?' },
+                      { label: 'Latest Kenya news', prompt: 'Latest Kenya news' },
+                      { label: 'Today in history', prompt: 'Today in history' },
                       { label: 'Who is the owner?', prompt: 'Who is the owner?' },
                       { label: 'Daily briefing', prompt: 'Daily briefing' },
                       { label: 'Who are you?', prompt: 'Who are you?' },
@@ -2817,10 +3916,7 @@ export function MessagesPage({
                       <button
                         key={chip.label}
                         type="button"
-                        onClick={() => {
-                          setDraft(chip.prompt);
-                          announceTyping();
-                        }}
+                        onClick={() => void sendQuickPrompt(chip.prompt)}
                         className="px-3 py-1 rounded-lg border ng-border ng-surface-alt text-[11px] font-medium whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity"
                       >
                         {chip.label}
@@ -2829,53 +3925,92 @@ export function MessagesPage({
                   </div>
                 )}
                 {messageError && <p className="text-xs" style={{ color: 'var(--ng-danger)' }}>{messageError}</p>}
-                {(replyTarget || editingMessage || attachment) && (
-                  <div className="flex items-center gap-2 text-xs ng-muted bg-black/5 dark:bg-white/[0.04] px-3 py-2 rounded-xl border ng-border">
-                    {attachment && attachment.mediaKind === 'image' && (
-                      <img
-                        src={attachment.mediaUrl}
-                        alt="Attachment preview"
-                        className="w-9 h-9 rounded-lg object-cover shrink-0 border ng-border"
-                      />
-                    )}
-                    <span className="flex-1 truncate">
-                      {editingMessage
-                        ? 'Editing message'
-                        : replyTarget
-                          ? `Replying to ${replyTarget.fromSelf ? 'yourself' : `@${activePeer.username}`}: ${replyTarget.body || 'attachment'}`
-                          : attachment?.mediaKind === 'audio'
-                            ? 'Voice message ready'
-                            : `${attachment?.mediaKind === 'image' ? 'Photo' : 'Video'} ready to send`}
-                    </span>
-                    {attachment && (attachment.mediaKind === 'image' || attachment.mediaKind === 'video') && (
+                {(replyTarget || editingMessage || attachments.length > 0) && (
+                  <div className="text-xs ng-muted bg-black/5 dark:bg-white/[0.04] px-3 py-2 rounded-2xl border ng-border space-y-2">
+                    <div className="flex items-center gap-2">
+                      <span className="flex-1 truncate font-medium">
+                        {editingMessage
+                          ? 'Editing message'
+                          : replyTarget
+                            ? `Replying to ${replyTarget.fromSelf ? 'yourself' : `@${activePeer.username}`}: ${replyTarget.body || 'attachment'}`
+                            : attachments.length === 1 && attachments[0].mediaKind === 'audio'
+                              ? 'Voice message ready'
+                              : `${attachments.length} / ${MAX_ATTACHMENTS} selected`}
+                      </span>
+                      {attachments.length > 0 && attachments.every((a) => a.mediaKind === 'image' || a.mediaKind === 'video') && (
+                        <button
+                          type="button"
+                          onClick={() => setAttachmentViewOnce((v) => !v)}
+                          title="Recipients can open this media only once"
+                          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 shrink-0 transition-colors ${
+                            attachmentViewOnce
+                              ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
+                              : 'ng-border ng-surface hover:opacity-85'
+                          }`}
+                        >
+                          <Eye className="w-3 h-3" />
+                          <span>{attachmentViewOnce ? 'View once · On' : 'View once'}</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={() => setAttachmentViewOnce((v) => !v)}
-                        title="Recipients can open this media only once"
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border inline-flex items-center gap-1 shrink-0 transition-colors ${
-                          attachmentViewOnce
-                            ? 'border-[#5b9bff] bg-[#5b9bff]/15 text-[#5b9bff]'
-                            : 'ng-border ng-surface hover:opacity-85'
-                        }`}
+                        onClick={() => {
+                          if (editingMessage) setDraft('');
+                          setReplyTarget(null);
+                          setEditingMessage(null);
+                          setAttachments([]);
+                          setAttachmentViewOnce(false);
+                        }}
+                        aria-label="Cancel reply, edit, or attachments"
+                        className="p-1"
                       >
-                        <Eye className="w-3 h-3" />
-                        <span>{attachmentViewOnce ? 'View once · On' : 'View once'}</span>
+                        <X className="w-4 h-4" />
                       </button>
+                    </div>
+                    {attachments.length > 0 && attachments.some((a) => a.mediaKind !== 'audio') && (
+                      <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+                        {attachments.map((item, idx) => (
+                          <div
+                            key={`${item.mediaUrl}-${idx}`}
+                            className="relative w-14 h-14 rounded-xl overflow-hidden shrink-0 border ng-border bg-black/20"
+                          >
+                            {item.mediaKind === 'image' ? (
+                              <img
+                                src={item.mediaUrl}
+                                alt={`Selected ${idx + 1}`}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <video
+                                src={item.mediaUrl}
+                                muted
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            <button
+                              type="button"
+                              aria-label={`Remove item ${idx + 1}`}
+                              onClick={() =>
+                                setAttachments((prev) => prev.filter((_, i) => i !== idx))
+                              }
+                              className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/75 text-white flex items-center justify-center"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ))}
+                        {attachments.length < MAX_ATTACHMENTS && (
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            aria-label="Add more photos or videos"
+                            className="w-14 h-14 rounded-xl border border-dashed ng-border flex items-center justify-center shrink-0 hover:bg-white/5"
+                          >
+                            <Plus className="w-5 h-5" />
+                          </button>
+                        )}
+                      </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editingMessage) setDraft('');
-                        setReplyTarget(null);
-                        setEditingMessage(null);
-                        setAttachment(null);
-                        setAttachmentViewOnce(false);
-                      }}
-                      aria-label="Cancel reply, edit, or attachment"
-                      className="p-1"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
                   </div>
                 )}
                 {recording ? (
@@ -2906,21 +4041,30 @@ export function MessagesPage({
                 ) : (
                   <div className="space-y-2">
                     {stickerTrayOpen && (
-                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-2 rounded-2xl ng-surface-alt border ng-border">
-                        {QUICK_STICKERS.map((emoji) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => {
-                              setDraft((d) => `${d}${emoji}`);
-                              setStickerTrayOpen(false);
-                              announceTyping();
-                            }}
-                            className="w-9 h-9 rounded-full hover:bg-white/10 text-xl flex items-center justify-center shrink-0"
-                          >
-                            {emoji}
-                          </button>
-                        ))}
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-2 rounded-2xl ng-surface-alt border ng-border">
+                          {QUICK_STICKERS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => {
+                                setDraft((d) => `${d}${emoji}`);
+                                setStickerTrayOpen(false);
+                                announceTyping();
+                              }}
+                              className="w-9 h-9 rounded-full hover:bg-white/10 text-xl flex items-center justify-center shrink-0"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                        <GiphyPickerSheet
+                          onSelect={(gifUrl) => {
+                            setStickerTrayOpen(false);
+                            void sendGifAsMessage(gifUrl);
+                          }}
+                          onClose={() => setStickerTrayOpen(false)}
+                        />
                       </div>
                     )}
                     {plusMenuOpen && (
@@ -2937,14 +4081,7 @@ export function MessagesPage({
                               <button
                                 key={id}
                                 type="button"
-                                onClick={() => {
-                                  setChatTheme(id);
-                                  try {
-                                    window.localStorage.setItem('nanogram.chatTheme', id);
-                                  } catch {
-                                    // ignore storage errors
-                                  }
-                                }}
+                                onClick={() => saveChatThemePreset(id)}
                                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold border transition-all ${
                                   active ? 'border-white text-white' : 'ng-border ng-muted'
                                 }`}
@@ -2958,6 +4095,43 @@ export function MessagesPage({
                               </button>
                             );
                           })}
+                        </div>
+                        <div className="flex items-center gap-2 pt-1.5 border-t ng-border">
+                          <input
+                            ref={chatBgInputRef}
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(event) => {
+                              const file = event.currentTarget.files?.[0];
+                              if (file) void uploadChatWallpaper(file);
+                              event.currentTarget.value = '';
+                            }}
+                          />
+                          <button
+                            type="button"
+                            disabled={chatBgUploading}
+                            onClick={() => chatBgInputRef.current?.click()}
+                            className="flex-1 py-2 px-3 rounded-xl border ng-border text-xs font-semibold inline-flex items-center justify-center gap-1.5 hover:bg-white/5 disabled:opacity-50"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5" />
+                            <span>
+                              {chatBgUploading
+                                ? 'Uploading wallpaper…'
+                                : chatBgUrl
+                                  ? 'Change chat photo'
+                                  : 'Upload chat photo'}
+                            </span>
+                          </button>
+                          {chatBgUrl && (
+                            <button
+                              type="button"
+                              onClick={() => void removeChatWallpaper()}
+                              className="py-2 px-3 rounded-xl border border-rose-500/40 text-rose-400 text-xs font-semibold hover:bg-rose-500/10"
+                            >
+                              Remove
+                            </button>
+                          )}
                         </div>
                         {!isNanoBotActive && (
                           <div className="flex gap-2 pt-1 border-t ng-border">
@@ -3004,19 +4178,20 @@ export function MessagesPage({
                         capture="environment"
                         className="hidden"
                         onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          if (file) void uploadAttachment(file);
+                          const files = Array.from(event.currentTarget.files || []);
+                          if (files.length > 0) void uploadAttachments(files);
                           event.currentTarget.value = '';
                         }}
                       />
                       <input
                         ref={fileInputRef}
                         type="file"
+                        multiple
                         accept="image/*,video/*,audio/*"
                         className="hidden"
                         onChange={(event) => {
-                          const file = event.currentTarget.files?.[0];
-                          if (file) void uploadAttachment(file);
+                          const files = Array.from(event.currentTarget.files || []);
+                          if (files.length > 0) void uploadAttachments(files);
                           event.currentTarget.value = '';
                         }}
                       />
@@ -3061,7 +4236,13 @@ export function MessagesPage({
                             }
                           }
                         }}
-                        placeholder={uploading ? 'Uploading media…' : editingMessage ? 'Edit your message...' : 'Message...'}
+                        placeholder={
+                          uploading
+                            ? `Uploading media${uploadProgress ? ` (${uploadProgress})` : ''}…`
+                            : editingMessage
+                              ? 'Edit your message...'
+                              : 'Message...'
+                        }
                         maxLength={1000}
                         className={`w-full bg-transparent text-[15px] leading-snug outline-none resize-none max-h-[132px] overflow-y-auto ${
                           draft.length > 0 || attachment ? 'px-1 py-0.5' : 'flex-1 min-w-0 px-2 py-1.5'
@@ -3127,6 +4308,25 @@ export function MessagesPage({
                           </button>
                           <button
                             type="button"
+                            onClick={() => setWhisperComposerOn((w) => !w)}
+                            aria-label={whisperComposerOn ? 'Disable Whisper mode' : 'Enable Whisper mode'}
+                            title={whisperComposerOn ? 'Whisper ON (vanishes 5s after peek)' : 'Send Whisper message'}
+                            className="w-9 h-9 rounded-full flex items-center justify-center transition-all"
+                            style={
+                              whisperComposerOn
+                                ? {
+                                    backgroundColor: 'rgba(0,212,255,0.2)',
+                                    color: '#00D4FF',
+                                    boxShadow: '0 0 12px rgba(0,212,255,0.55)',
+                                    border: '1px solid rgba(0,212,255,0.6)',
+                                  }
+                                : undefined
+                            }
+                          >
+                            <EyeOff className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => {
                               setStickerTrayOpen((s) => !s);
                               setPlusMenuOpen(false);
@@ -3174,52 +4374,53 @@ export function MessagesPage({
             />
           ) : activePulseRoom ? (
             <>
-              <div className="px-4 py-3 border-b ng-border flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActivePulseRoom(null);
-                    setPulseSearchOpen(false);
-                    setPulseSearchQuery('');
-                  }}
-                  className="md:hidden min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ng-muted"
-                  aria-label="Back to Pulse Rooms"
-                >
-                  <ArrowLeft className="w-5 h-5" />
-                </button>
-                <div
-                  className="w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0"
-                  style={{ backgroundColor: activePulseRoom.themeColor || '#2563eb' }}
-                >
-                  <Radio className="w-4 h-4" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 text-sm font-semibold">
-                    <span className="truncate">{activePulseRoom.title}</span>
-                    {activePulseRoom.creator.hasBadge && <VerifiedBadge size="xs" />}
-                  </div>
-                  <div className="text-xs ng-muted inline-flex items-center gap-1.5 min-w-0">
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(`/profile/${activePulseRoom.creator.username}`)}
-                      className="hover:underline truncate"
+              <div className="px-3 sm:px-4 py-3 border-b ng-border flex items-center justify-between gap-2">
+                {/* Left: Back button + Clickable Room Header */}
+                <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActivePulseRoom(null);
+                      setPulseSearchOpen(false);
+                      setPulseSearchQuery('');
+                      setPulseHeaderMenuOpen(false);
+                      setPulseStickerTrayOpen(false);
+                    }}
+                    className="md:hidden min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl ng-muted hover:bg-white/10 shrink-0"
+                    aria-label="Back to Pulse Rooms"
+                  >
+                    <ArrowLeft className="w-5 h-5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openPulseMembers()}
+                    className="flex items-center gap-2.5 min-w-0 flex-1 text-left hover:opacity-90 transition-opacity"
+                  >
+                    <div
+                      className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm"
+                      style={{ backgroundColor: activePulseRoom.themeColor || '#2563eb' }}
                     >
-                      @{activePulseRoom.creator.username}
-                    </button>
-                    <span>·</span>
-                    <button
-                      type="button"
-                      onClick={() => void openPulseMembers()}
-                      className="inline-flex items-center gap-1 hover:underline shrink-0"
-                    >
-                      <Users className="w-3 h-3" />
-                      <span>
+                      <Radio className="w-4 h-4 sm:w-5 sm:h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-sm font-semibold min-w-0">
+                        <span className="truncate">{activePulseRoom.title}</span>
+                        {activePulseRoom.creator.hasBadge && <VerifiedBadge size="xs" />}
+                      </div>
+                      <div className="text-xs ng-muted truncate">
                         {activePulseRoom.membersCount} member{activePulseRoom.membersCount === 1 ? '' : 's'}
-                      </span>
-                    </button>
-                  </div>
+                        {activePulseRoom.isCreator
+                          ? ' · Host'
+                          : activePulseRoom.isMember
+                            ? ' · Joined'
+                            : ` · @${activePulseRoom.creator.username}`}
+                      </div>
+                    </div>
+                  </button>
                 </div>
-                <div className="flex items-center gap-1 shrink-0">
+
+                {/* Right: Actions matching group style with More options dropdown */}
+                <div className="flex items-center gap-1 shrink-0 relative">
                   <button
                     type="button"
                     onClick={() => {
@@ -3234,58 +4435,115 @@ export function MessagesPage({
                   >
                     <Search className="w-4 h-4" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const url = `${window.location.origin}/messages?room=${activePulseRoom.id}`;
-                      void navigator.clipboard.writeText(url);
-                      setCopiedRoomLink(true);
-                      window.setTimeout(() => setCopiedRoomLink(false), 1800);
-                    }}
-                    aria-label="Share Pulse Room link"
-                    title="Copy room invite link"
-                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 ng-muted"
-                  >
-                    {copiedRoomLink ? <Check className="w-4 h-4 text-emerald-500" /> : <Share2 className="w-4 h-4" />}
-                  </button>
-                  {activePulseRoom.isCreator ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditRoomTitle(activePulseRoom.title);
-                          setEditRoomDesc(activePulseRoom.description);
-                          setEditRoomColor(activePulseRoom.themeColor || '#2563eb');
-                          setEditRoomOpen(true);
-                        }}
-                        aria-label="Edit Pulse Room"
-                        title="Edit room info"
-                        className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 ng-muted"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void deletePulseRoom()}
-                        className={`px-2.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors shrink-0 ${
-                          confirmDeleteRoom
-                            ? 'bg-rose-600 text-white border-rose-600'
-                            : 'ng-border text-rose-400 hover:bg-rose-500/10'
-                        }`}
-                      >
-                        {confirmDeleteRoom ? 'Confirm?' : 'Close'}
-                      </button>
-                    </>
-                  ) : (
+
+                  {!activePulseRoom.isCreator && (
                     <button
                       type="button"
                       onClick={() => void toggleJoinPulseRoom(activePulseRoom)}
-                      className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 ${
-                        activePulseRoom.isMember ? 'border ng-border ng-surface-alt' : 'ng-btn-primary'
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 transition-colors ${
+                        activePulseRoom.isMember ? 'border ng-border ng-surface-alt hover:bg-white/10' : 'ng-btn-primary'
                       }`}
                     >
                       {activePulseRoom.isMember ? 'Joined' : 'Join'}
                     </button>
+                  )}
+
+                  {/* More options menu button */}
+                  <button
+                    type="button"
+                    onClick={() => setPulseHeaderMenuOpen((v) => !v)}
+                    aria-label="Room options"
+                    title="More room options"
+                    className="w-9 h-9 rounded-full flex items-center justify-center hover:bg-white/10 ng-muted"
+                  >
+                    <MoreVertical className="w-4 h-4" />
+                  </button>
+
+                  {/* More options dropdown menu */}
+                  {pulseHeaderMenuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-40"
+                        onClick={() => setPulseHeaderMenuOpen(false)}
+                      />
+                      <div
+                        className="absolute right-0 top-11 z-50 w-56 rounded-2xl border p-1.5 shadow-2xl space-y-0.5 text-sm"
+                        style={{
+                          backgroundColor: 'var(--ng-surface)',
+                          borderColor: 'var(--ng-border)',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPulseHeaderMenuOpen(false);
+                            void openPulseMembers();
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left"
+                        >
+                          <Users className="w-4 h-4 ng-muted" />
+                          <span>Subscribers & Info</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPulseHeaderMenuOpen(false);
+                            const url = buildPublicUrl(`/messages?room=${activePulseRoom.id}`);
+                            void navigator.clipboard.writeText(url);
+                            setCopiedRoomLink(true);
+                            window.setTimeout(() => setCopiedRoomLink(false), 1800);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left"
+                        >
+                          {copiedRoomLink ? <Check className="w-4 h-4 text-emerald-500" /> : <Share2 className="w-4 h-4 ng-muted" />}
+                          <span>{copiedRoomLink ? 'Invite Link Copied!' : 'Share Invite Link'}</span>
+                        </button>
+
+                        {activePulseRoom.isCreator ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPulseHeaderMenuOpen(false);
+                                setEditRoomTitle(activePulseRoom.title);
+                                setEditRoomDesc(activePulseRoom.description);
+                                setEditRoomColor(activePulseRoom.themeColor || '#2563eb');
+                                setEditRoomOpen(true);
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left"
+                            >
+                              <Pencil className="w-4 h-4 ng-muted" />
+                              <span>Edit Pulse Room</span>
+                            </button>
+                            <div className="my-1 border-t ng-border" />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPulseHeaderMenuOpen(false);
+                                void deletePulseRoom();
+                              }}
+                              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-rose-500/15 text-rose-400 text-left"
+                            >
+                              <Trash2 className="w-4 h-4 text-rose-400" />
+                              <span>{confirmDeleteRoom ? 'Confirm Delete Room' : 'Delete Pulse Room'}</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPulseHeaderMenuOpen(false);
+                              void toggleJoinPulseRoom(activePulseRoom);
+                            }}
+                            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl hover:bg-white/10 text-left"
+                          >
+                            <Radio className="w-4 h-4 ng-muted" />
+                            <span>{activePulseRoom.isMember ? 'Leave Pulse Room' : 'Join Pulse Room'}</span>
+                          </button>
+                        )}
+                      </div>
+                    </>
                   )}
                 </div>
               </div>
@@ -3342,7 +4600,7 @@ export function MessagesPage({
                             {pq
                               ? `No updates matched “${pulseSearchQuery}”.`
                               : activePulseRoom.isCreator
-                                ? 'Send your first text, photo, or video update below to notify subscribers.'
+                                ? 'Send your first text, photo, video, GIF, or sticker update below to notify subscribers.'
                                 : 'Check back soon for live updates from the creator.'}
                           </p>
                         </div>
@@ -3433,7 +4691,7 @@ export function MessagesPage({
                           <p className="text-sm whitespace-pre-wrap break-words leading-relaxed">{pm.body}</p>
                         )}
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          {['❤️', '🔥', '👏', '🙌', '😮'].map((emoji) => {
+                          {['❤️', '🔥', '😂', '👏', '🙌', '🎉', '😮'].map((emoji) => {
                             const hit = pm.reactions.find((r) => r.emoji === emoji);
                             const active = Boolean(hit?.reactedByMe);
                             return (
@@ -3489,9 +4747,34 @@ export function MessagesPage({
                         </button>
                       </div>
                     )}
+                    {pulseStickerTrayOpen && (
+                      <div className="rounded-2xl ng-surface-alt border ng-border p-2 space-y-2">
+                        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-1">
+                          {QUICK_STICKERS.map((emoji) => (
+                            <button
+                              key={emoji}
+                              type="button"
+                              onClick={() => {
+                                setPulseDraft((d) => `${d}${emoji}`);
+                                setPulseStickerTrayOpen(false);
+                              }}
+                              className="w-9 h-9 rounded-full hover:bg-white/10 text-xl flex items-center justify-center shrink-0"
+                            >
+                              {emoji}
+                            </button>
+                          ))}
+                        </div>
+                        <GiphyPickerSheet
+                          onSelect={(gifUrl) => {
+                            void sendPulseGif(gifUrl);
+                          }}
+                          onClose={() => setPulseStickerTrayOpen(false)}
+                        />
+                      </div>
+                    )}
                     <form
                       onSubmit={(e) => void sendPulseBroadcast(e)}
-                      className="flex items-center gap-2 pl-2 pr-1.5 py-1.5 rounded-full border ng-border ng-surface-alt min-h-[48px]"
+                      className="flex items-center gap-1.5 pl-1.5 pr-1.5 py-1.5 rounded-full border ng-border ng-surface-alt min-h-[48px]"
                     >
                       <input
                         ref={pulseFileInputRef}
@@ -3513,11 +4796,22 @@ export function MessagesPage({
                       >
                         <ImagePlus className="w-5 h-5" />
                       </button>
+                      <button
+                        type="button"
+                        onClick={() => setPulseStickerTrayOpen((v) => !v)}
+                        aria-label="Add sticker or GIF"
+                        title="Stickers and GIFs"
+                        className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                          pulseStickerTrayOpen ? 'bg-white/20 text-white' : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <Smile className="w-5 h-5" />
+                      </button>
                       <input
                         type="text"
                         value={pulseDraft}
                         onChange={(e) => setPulseDraft(e.target.value)}
-                        placeholder={pulseUploading ? 'Uploading media…' : 'Broadcast an update to your Pulse Room...'}
+                        placeholder={pulseUploading ? 'Uploading media…' : 'Broadcast to Pulse Room…'}
                         maxLength={600}
                         className="flex-1 min-w-0 bg-transparent text-sm outline-none"
                         style={{ color: 'var(--ng-text)' }}
@@ -3526,10 +4820,10 @@ export function MessagesPage({
                         type="submit"
                         disabled={(!pulseDraft.trim() && !pulseAttachment) || sendingPulse || pulseUploading}
                         aria-label="Send broadcast"
-                        className="h-9 px-4 rounded-full ng-btn-primary text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45"
+                        className="h-9 w-9 sm:w-auto sm:px-4 rounded-full ng-btn-primary text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-45"
                       >
-                        <Send className="w-3.5 h-3.5" />
-                        <span>Broadcast</span>
+                        <Send className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                        <span className="hidden sm:inline">Broadcast</span>
                       </button>
                     </form>
                   </>
@@ -3723,7 +5017,7 @@ export function MessagesPage({
                   <div className="space-y-2">
                     <p className="text-[10px] font-bold uppercase tracking-wider ng-muted">Quick test</p>
                     <div className="flex flex-wrap gap-1.5">
-                      {['Who is the owner?', 'Who are you?', 'Daily briefing', 'Top creators', 'My stats'].map((q) => (
+                      {['First president of Kenya', 'Today in history', 'Who is the owner?', 'Daily briefing', 'My stats'].map((q) => (
                         <button
                           key={q}
                           type="button"
@@ -3984,15 +5278,23 @@ export function MessagesPage({
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {!lightboxMedia.isViewOnce && (
-                <a
-                  href={lightboxMedia.url}
-                  download
-                  onClick={(e) => e.stopPropagation()}
-                  aria-label="Download media"
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void downloadWatermarkedMedia(
+                      lightboxMedia.url,
+                      lightboxMedia.kind,
+                      lightboxMedia.senderName,
+                      `nanogram-${lightboxMedia.senderName.replace(/\s+/g, '_')}`
+                    );
+                  }}
+                  aria-label="Download watermarked media"
+                  title="Download with Nanogram watermark"
                   className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white"
                 >
                   <Download className="w-5 h-5" />
-                </a>
+                </button>
               )}
               <button
                 type="button"
@@ -4348,7 +5650,11 @@ export function MessagesPage({
         <ChronicleViewer
           groups={chronicles}
           initialGroupIndex={activeChronicleIdx}
-          onClose={() => setActiveChronicleIdx(null)}
+          initialItemIndex={activeChronicleItemIdx}
+          onClose={() => {
+            setActiveChronicleIdx(null);
+            setActiveChronicleItemIdx(0);
+          }}
           onNavigateProfile={(uname) => {
             setActiveChronicleIdx(null);
             onNavigate(`/profile/${encodeURIComponent(uname)}`);
@@ -4379,6 +5685,41 @@ export function MessagesPage({
             );
           }}
         />
+      )}
+      {activeActionSheetConversation && (
+        <ConversationActionsSheet
+          conversation={activeActionSheetConversation}
+          busy={actionSheetBusy}
+          onClose={() => setActionSheetPeerId(null)}
+          onUpdatePrefs={handleUpdateConversationPrefs}
+          onDeleteConversation={handleDeleteConversation}
+          onCopyLink={showInboxToast}
+        />
+      )}
+
+      {forwardTarget && (
+        <ForwardMessageModal
+          message={forwardTarget}
+          conversations={conversations}
+          onClose={() => setForwardTarget(null)}
+          onForwarded={(count) => {
+            setForwardTarget(null);
+            showInboxToast(
+              count === 1 ? 'Message forwarded' : `Forwarded to ${count} chats`
+            );
+            loadConversations();
+          }}
+        />
+      )}
+
+      {inboxToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-24 md:bottom-8 left-1/2 -translate-x-1/2 z-[150] px-4 py-2 rounded-full bg-zinc-900/95 border border-white/15 text-xs font-semibold text-white shadow-xl backdrop-blur-sm pointer-events-none"
+        >
+          {inboxToast}
+        </div>
       )}
     </div>
   );

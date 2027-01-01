@@ -91,6 +91,7 @@ export const UPLOAD_SUBDIRS = {
   chronicles: path.join(UPLOADS_DIR, 'chronicles'),
   insights: path.join(UPLOADS_DIR, 'insights'),
   audio: path.join(UPLOADS_DIR, 'audio'),
+  badges: path.join(UPLOADS_DIR, 'badges'),
 } as const;
 
 export function ensureDirectories(): void {
@@ -124,6 +125,7 @@ export const ENV_ADMIN = {
 export const HAS_ENV_ADMIN = Boolean(ENV_ADMIN.password && (ENV_ADMIN.username || ENV_ADMIN.email));
 
 export const SUPPORT_EMAIL = (process.env.SUPPORT_EMAIL || 'arnoldkipruto193@gmail.com').trim();
+export const APP_PUBLIC_ORIGIN = 'https://nanogram-2-473763682969.europe-west2.run.app';
 
 export const MEGA_CONFIG = {
   email: (process.env.MEGA_EMAIL || '').trim(),

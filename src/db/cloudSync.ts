@@ -21,25 +21,37 @@ const SNAPSHOT_TABLES = [
   'sessions',
   'nantags',
   'follow_requests',
+  'follows',
   'user_blocks',
   'account_reports',
   'posts',
+  'insights',
   'saved_posts',
   'hashtags',
   'post_hashtags',
   'post_tags',
+  'likes',
+  'comments',
+  'comment_likes',
+  'post_poll_votes',
+  'post_feedback',
   'chronicles',
   'chronicle_polls',
   'chronicle_poll_votes',
   'chronicle_reactions',
   'chronicle_comments',
-  'likes',
-  'comments',
+  'chronicle_views',
+  'chronicle_hidden_users',
+  'shared_chronicle_threads',
+  'shared_chronicle_members',
   'messages',
   'message_reactions',
+  'dm_thread_prefs',
   'app_config',
+  'app_updates',
   'notifications',
   'push_subscriptions',
+  'password_reset_requests',
   'notification_mutes',
   'notification_prefs',
   'reposts',
@@ -68,10 +80,17 @@ const SNAPSHOT_TABLES = [
   'group_messages',
   'group_message_reactions',
   'group_view_once_opens',
+  'live_streams',
+  'live_stream_viewers',
+  'live_stream_comments',
+  'dismissed_suggestions',
+  'ads',
+  'badge_purchase_requests',
+  'monetization_redemptions',
 ] as const;
 
 let syncTimer: NodeJS.Timeout | null = null;
-let syncInFlight = false;
+let syncPromise: Promise<void> | null = null;
 let pendingSyncAgain = false;
 let startupRestoreDone = !isCloudSqlConfigured();
 let cloudSqlDdlReady = false;
@@ -622,29 +641,52 @@ export async function restoreNanogramFromCloudSql(): Promise<{
   }
 }
 
+async function runSyncLoop(): Promise<void> {
+  if (syncPromise) {
+    pendingSyncAgain = true;
+    return syncPromise;
+  }
+  syncPromise = (async () => {
+    do {
+      pendingSyncAgain = false;
+      try {
+        await syncNanogramToCloudSql();
+      } catch {
+        // already logged safely inside syncNanogramToCloudSql
+      }
+    } while (pendingSyncAgain);
+  })().finally(() => {
+    syncPromise = null;
+  });
+  return syncPromise;
+}
+
 export function scheduleCloudSqlSync(): void {
   if (!isCloudSqlConfigured() || !startupRestoreDone) return;
   if (syncTimer) clearTimeout(syncTimer);
   syncTimer = setTimeout(() => {
     syncTimer = null;
-    if (syncInFlight) {
-      pendingSyncAgain = true;
-      return;
-    }
-    syncInFlight = true;
-    void syncNanogramToCloudSql()
-      .catch(() => {
-        // already logged safely inside syncNanogramToCloudSql
-      })
-      .finally(() => {
-        syncInFlight = false;
-        if (pendingSyncAgain) {
-          pendingSyncAgain = false;
-          scheduleCloudSqlSync();
-        }
-      });
+    void runSyncLoop();
   }, 2000);
   syncTimer.unref?.();
+}
+
+export function triggerImmediateCloudSqlSync(): void {
+  if (!isCloudSqlConfigured() || !startupRestoreDone) return;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  void runSyncLoop();
+}
+
+export async function flushCloudSqlSync(): Promise<void> {
+  if (!isCloudSqlConfigured() || !startupRestoreDone) return;
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+  await runSyncLoop();
 }
 
 export async function getCloudSqlSnapshotSummary(): Promise<{

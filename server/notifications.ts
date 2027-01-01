@@ -1,5 +1,6 @@
 import * as webpushNs from 'web-push';
 import { getDb } from './db.ts';
+import { emitRealtimeEvent } from './realtime.ts';
 
 const webpush = (webpushNs as unknown as { default?: typeof webpushNs }).default ?? webpushNs;
 
@@ -84,7 +85,9 @@ export function getVapidStatus(): { ready: boolean; source: 'env' | 'auto' } {
   return { ready: true, source: hasEnvKeys ? 'env' : 'auto' };
 }
 
-const DEFAULT_PUBLIC_ORIGIN = 'https://ais-pre-x23m4o4ve6o3q6xbfwmamn-936765075917.europe-west2.run.app';
+import { APP_PUBLIC_ORIGIN } from './config.ts';
+
+const DEFAULT_PUBLIC_ORIGIN = APP_PUBLIC_ORIGIN;
 const DEFAULT_ONESIGNAL_APP_ID = 'd0e6e090-5122-4ed3-a4e1-e897273d0b32';
 
 function readOneSignalConfig(): { appId: string; apiKey: string; configured: boolean } {
@@ -116,6 +119,9 @@ export async function dispatchWebPush(
     url: string;
     silent?: boolean;
     baseUrl?: string;
+    isCall?: boolean;
+    callId?: string;
+    buttons?: Array<{ id: string; text: string }>;
   }
 ): Promise<{ sent: number; failed: number; lastError?: string }> {
   ensureVapidConfigured();
@@ -361,26 +367,34 @@ export async function dispatchWebPush(
           .trim()
           .replace(/^['"]|['"]$/g, '');
 
-        const osButtons: Array<{ id: string; text: string }> = [];
-        if (canReplyFromShade) osButtons.push({ id: 'reply', text: 'Reply' });
-        if (canLikeFromShade) osButtons.push({ id: 'like', text: 'Like' });
-        osButtons.push({ id: 'mark_read', text: 'Mark read' });
+        const osButtons: Array<{ id: string; text: string }> =
+          payload.buttons && payload.buttons.length > 0
+            ? payload.buttons
+            : (() => {
+                const list: Array<{ id: string; text: string }> = [];
+                if (canReplyFromShade) list.push({ id: 'reply', text: 'Reply' });
+                if (canLikeFromShade) list.push({ id: 'like', text: 'Like' });
+                list.push({ id: 'mark_read', text: 'Mark read' });
+                return list;
+              })();
 
         const commonPayload = {
           app_id: oneSignalAppId,
           headings: { en: displayTitle },
           contents: { en: displayBody },
-          ...(isGroupMessage ? { subtitle: { en: 'Group chat' } } : {}),
+          ...(payload.isCall ? { subtitle: { en: 'Incoming call' } } : isGroupMessage ? { subtitle: { en: 'Group chat' } } : {}),
           app_url: launchUrl,
+          url: launchUrl,
+          small_icon: 'ic_stat_onesignal_default',
           priority: 10,
-          ttl: 86400,
+          ttl: payload.isCall ? 45 : 86400,
           android_visibility: 1,
-          android_accent_color: 'FF4F6EF7',
+          android_accent_color: payload.isCall ? 'FF10B981' : 'FF1D63FF',
           ...(oneSignalChannelId ? { android_channel_id: oneSignalChannelId } : {}),
-          android_group: groupTag,
+          android_group: payload.isCall && payload.callId ? `nanogram-call-${payload.callId}` : groupTag,
           android_group_message: { en: groupSummary },
-          thread_id: groupTag,
-          ios_interruption_level: payload.silent ? 'passive' : 'active',
+          thread_id: payload.isCall && payload.callId ? `nanogram-call-${payload.callId}` : groupTag,
+          ios_interruption_level: payload.isCall ? 'time-sensitive' : payload.silent ? 'passive' : 'active',
           mutable_content: true,
           ...(largeIcon ? { large_icon: largeIcon } : {}),
           ...(osButtons.length > 0 ? { buttons: osButtons.slice(0, 3) } : {}),
@@ -391,6 +405,7 @@ export async function dispatchWebPush(
             actorId: payload.actorId ?? null,
             groupId: isGroupMessage ? groupId : null,
             postId: payload.postId ?? null,
+            ...(payload.isCall ? { isCall: true, callId: payload.callId || '' } : {}),
             ...(payload.notificationId ? { notificationId: payload.notificationId } : {}),
           },
         };
@@ -543,6 +558,9 @@ export function createAndPushNotification(params: {
   body?: string;
   targetUrl?: string;
   postId?: number | null;
+  isCall?: boolean;
+  callId?: string;
+  buttons?: Array<{ id: string; text: string }>;
 }): number | null {
   if (params.actorId && params.actorId === params.recipientId) {
     return null;
@@ -571,7 +589,29 @@ export function createAndPushNotification(params: {
 
   const notificationId = Number(info.lastInsertRowid);
 
-  // Fire-and-forget Web Push delivery so API responses stay fast
+  // Push instantly over open SSE stream so in-app banner & badge appear with zero delay
+  let actorUsername = '';
+  let actorAvatarUrl = '';
+  if (params.actorId) {
+    const actorRow = db
+      .prepare('SELECT username, avatar_url FROM users WHERE id = ?')
+      .get(params.actorId) as { username?: string; avatar_url?: string } | undefined;
+    actorUsername = actorRow?.username || '';
+    actorAvatarUrl = actorRow?.avatar_url || '';
+  }
+
+  emitRealtimeEvent([params.recipientId], 'notification:new', {
+    id: notificationId,
+    type: params.type,
+    title: actorUsername && params.type !== 'system' ? `@${actorUsername}` : params.title.slice(0, 120),
+    body: cleanBody || params.title.slice(0, 120),
+    targetUrl,
+    actorId: params.actorId ?? null,
+    avatarUrl: actorAvatarUrl,
+    createdAt: now,
+  });
+
+  // Fire-and-forget Web Push / OneSignal delivery so API responses stay fast
   void dispatchWebPush(params.recipientId, {
     notificationId,
     actorId: params.actorId ?? null,
@@ -580,6 +620,9 @@ export function createAndPushNotification(params: {
     title: params.title.slice(0, 120),
     body: cleanBody,
     url: targetUrl,
+    isCall: params.isCall,
+    callId: params.callId,
+    buttons: params.buttons,
   });
 
   return notificationId;

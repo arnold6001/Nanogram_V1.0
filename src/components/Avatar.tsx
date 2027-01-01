@@ -6,7 +6,7 @@ interface AvatarProps {
   name: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   ring?: boolean;
-  ringColor?: 'default' | 'green';
+  ringColor?: 'default' | 'green' | 'muted';
   className?: string;
 }
 
@@ -59,11 +59,16 @@ export function Avatar({
     return <div className={`shrink-0 ${className}`}>{inner}</div>;
   }
 
+  const ringClass =
+    ringColor === 'muted'
+      ? 'bg-zinc-400/45 dark:bg-zinc-600/65'
+      : ringColor === 'green'
+        ? 'ng-ring-green'
+        : 'ng-ring-gradient';
+
   return (
     <div
-      className={`p-[2.5px] rounded-full ${
-        ringColor === 'green' ? 'ng-ring-green' : 'ng-ring-gradient'
-      } shrink-0 inline-flex ${className}`}
+      className={`p-[2.5px] rounded-full ${ringClass} shrink-0 inline-flex ${className}`}
     >
       {inner}
     </div>

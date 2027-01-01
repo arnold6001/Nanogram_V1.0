@@ -60,6 +60,7 @@ export interface PostItem {
   caption: string;
   mediaUrl: string;
   mediaKind: 'image' | 'video';
+  filterUsed?: string;
   mediaGallery?: PostMediaSlide[];
   location?: string;
   isPinned?: boolean;
@@ -181,6 +182,13 @@ export interface ChronicleStickerOverlay {
   style?: 'light' | 'dark' | 'gradient';
 }
 
+export interface ChronicleDrawStroke {
+  points: Array<{ x: number; y: number }>;
+  color: string;
+  size: number;
+  kind: 'pen' | 'highlighter' | 'neon';
+}
+
 export interface ChronicleEditorMeta {
   filterCss?: string;
   filterName?: string;
@@ -194,10 +202,16 @@ export interface ChronicleEditorMeta {
   vignette?: number;
   texts?: ChronicleTextOverlay[];
   stickers?: ChronicleStickerOverlay[];
+  drawings?: ChronicleDrawStroke[];
+  playbackRate?: number;
+  muteVideoAudio?: boolean;
   bakedImage?: boolean;
   pollPosition?: { x: number; y: number };
   trimStartSec?: number;
   trimEndSec?: number;
+  isTextOnly?: boolean;
+  bgColor?: string;
+  text?: string;
 }
 
 export interface ChroniclePoll {
@@ -227,6 +241,10 @@ export interface ChronicleItem {
   authorDisplayName?: string;
   authorAvatarUrl?: string;
   poll?: ChroniclePoll | null;
+  unlockAt?: number | null;
+  teaserCaption?: string;
+  isLocked?: boolean;
+  isUnlockSubscribed?: boolean;
   expiresAt: number;
   createdAt: number;
   reactionsCount?: number;
@@ -236,6 +254,10 @@ export interface ChronicleItem {
   hasViewed?: boolean;
   myReaction?: string | null;
   reactionBreakdown?: ChronicleReactionBreakdown[];
+  isSponsored?: boolean;
+  adId?: number;
+  adTargetUrl?: string;
+  adCtaLabel?: string;
 }
 
 export interface ChronicleViewerEntry {
@@ -272,7 +294,41 @@ export interface ChronicleGroup {
     hasBadge?: boolean;
   };
   sharedThread?: SharedChronicleThreadInfo | null;
+  isSponsored?: boolean;
+  adId?: number;
+  adTargetUrl?: string;
+  adCtaLabel?: string;
   items: ChronicleItem[];
+}
+
+export interface AdItem {
+  id: number;
+  postId: number | null;
+  chronicleId: number | null;
+  placement: 'post' | 'insight' | 'chronicle';
+  caption: string;
+  mediaUrl: string;
+  mediaKind: 'image' | 'video';
+  targetUrl: string;
+  ctaLabel: string;
+  algorithm: 'balanced' | 'engagement' | 'reach' | 'boost';
+  frequencyEvery: number;
+  targetAudience: 'all' | 'high_engagement' | 'new_users' | 'creators';
+  priority: number;
+  isActive: boolean;
+  startsAt: number;
+  endsAt: number | null;
+  impressionsCount: number;
+  clicksCount: number;
+  ctr: number;
+  createdAt: number;
+  advertiser: {
+    id: number;
+    username: string;
+    displayName: string;
+    avatarUrl: string;
+    hasBadge: boolean;
+  };
 }
 
 export interface UserProfile {
@@ -290,6 +346,7 @@ export interface UserProfile {
   postsCount: number;
   insightsCount: number;
   isNantagged: boolean;
+  nantagsViewer?: boolean;
   followStatus?: 'none' | 'pending' | 'following';
   isPrivate?: boolean;
   isOnline?: boolean;
@@ -304,9 +361,18 @@ export interface UserProfile {
 
 export interface DmThreadPrefs {
   themeId: ChatThemeId;
+  customBgUrl?: string;
   peerNickname: string;
   myNickname: string;
   whisperMode: boolean;
+  folder?: 'primary' | 'general';
+  isPinned?: boolean;
+  isMarkedUnread?: boolean;
+  label?: string;
+  muteMessages?: boolean;
+  muteCalls?: boolean;
+  reminderAt?: number | null;
+  reminderNote?: string;
 }
 
 export interface ConversationItem {
@@ -325,10 +391,19 @@ export interface ConversationItem {
     fromSelf: boolean;
     body: string;
     createdAt: number;
+    readAt?: number | null;
   };
   unreadCount: number;
   streakDays?: number;
   peerNickname?: string;
+  folder?: 'primary' | 'general';
+  isPinned?: boolean;
+  isMarkedUnread?: boolean;
+  label?: string;
+  muteMessages?: boolean;
+  muteCalls?: boolean;
+  reminderAt?: number | null;
+  reminderNote?: string;
 }
 
 export interface DirectMessage {
@@ -346,6 +421,7 @@ export interface DirectMessage {
   viewedOnceAt?: number | null;
   isWhisper?: boolean;
   whisperRevealedAt?: number | null;
+  isForwarded?: boolean;
   reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
   sharedPost: {
     id: number;
@@ -355,6 +431,16 @@ export interface DirectMessage {
     mediaKind: 'image' | 'video';
     authorUsername: string;
     authorAvatarUrl: string;
+  } | null;
+  sharedChronicle?: {
+    id: number;
+    caption: string;
+    mediaUrl: string;
+    mediaKind: 'image' | 'video';
+    authorUsername: string;
+    authorDisplayName: string;
+    authorAvatarUrl: string;
+    expired?: boolean;
   } | null;
 }
 

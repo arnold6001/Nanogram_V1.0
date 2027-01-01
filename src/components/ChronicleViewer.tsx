@@ -1,6 +1,17 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type TouchEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type TouchEvent,
+} from 'react';
+import { buildPublicUrl } from '../lib/appUrl';
 import {
   AtSign,
+  Bell,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -9,6 +20,7 @@ import {
   ExternalLink,
   Eye,
   Gem,
+  Lock,
   MapPin,
   Maximize2,
   MessageCircle,
@@ -33,6 +45,8 @@ import { apiRequest } from '../lib/api';
 import { toPlayableAudioUrl } from '../lib/audio';
 import { formatRelativeTime } from '../lib/format';
 import { registerManagedAudio, registerMediaStopCallback } from '../lib/mediaControl';
+import { downloadWatermarkedMedia } from '../lib/watermark';
+import { subscribeRealtime } from '../lib/realtime';
 import type {
   ChronicleCommentItem,
   ChronicleGroup,
@@ -45,11 +59,13 @@ import { Avatar } from './Avatar';
 import { ChronicleActivitySheet } from './ChronicleActivitySheet';
 import { MediaFrame } from './MediaFrame';
 import { RichText } from './RichText';
+import { SocialShareRow } from './SocialShareRow';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface ChronicleViewerProps {
   groups: ChronicleGroup[];
   initialGroupIndex: number;
+  initialItemIndex?: number;
   onClose: () => void;
   onNavigateProfile: (username: string) => void;
   onNavigateTag?: (tag: string) => void;
@@ -82,6 +98,7 @@ function getFontFamily(style: ChronicleTextOverlay['fontStyle']): string {
 export function ChronicleViewer({
   groups,
   initialGroupIndex,
+  initialItemIndex = 0,
   onClose,
   onNavigateProfile,
   onNavigateTag,
@@ -93,12 +110,18 @@ export function ChronicleViewer({
 }: ChronicleViewerProps) {
   const { user: authUser } = useAuth();
   const [groupIndex, setGroupIndex] = useState(initialGroupIndex);
-  const [itemIndex, setItemIndex] = useState(0);
+  const [itemIndex, setItemIndex] = useState(() => {
+    const maxIdx = Math.max(0, (groups[initialGroupIndex]?.items.length || 1) - 1);
+    return Math.max(0, Math.min(initialItemIndex, maxIdx));
+  });
   const [progress, setProgress] = useState(0);
   const [manualPaused, setManualPaused] = useState(false);
+  const [holdPaused, setHoldPaused] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
+  const [videoSpeedOverride, setVideoSpeedOverride] = useState<number | null>(null);
+  const [videoElapsedSec, setVideoElapsedSec] = useState(0);
 
   // Owner dock sheets (Activity / Share on / Send / Mention / More)
   const [activityOpen, setActivityOpen] = useState(false);
@@ -111,6 +134,7 @@ export function ChronicleViewer({
   const [ownerNoteText, setOwnerNoteText] = useState('');
   const [ownerNoteSaving, setOwnerNoteSaving] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [shareNotice, setShareNotice] = useState('');
 
   // Friend search state shared by Send & Mention sheets
   const [peopleQuery, setPeopleQuery] = useState('');
@@ -148,6 +172,8 @@ export function ChronicleViewer({
   const onUpdateItemRef = useRef(onUpdateItem);
   const touchStartYRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdTriggeredRef = useRef(false);
 
   useEffect(() => {
     onUpdateItemRef.current = onUpdateItem;
@@ -163,7 +189,7 @@ export function ChronicleViewer({
   );
   const anySheetOpen =
     commentsOpen || activityOpen || shareOpen || sendOpen || mentionOpen || moreOpen;
-  const isPaused = manualPaused || inputFocused || anySheetOpen;
+  const isPaused = manualPaused || holdPaused || inputFocused || anySheetOpen;
 
   const handleNavigatePath = useCallback(
     (path: string) => {
@@ -186,12 +212,14 @@ export function ChronicleViewer({
     if (itemIndex + 1 < currentGroup.items.length) {
       setItemIndex((i) => i + 1);
     } else if (groupIndex + 1 < groups.length) {
+      const nextGroup = groups[groupIndex + 1];
+      const firstUnviewed = nextGroup?.items.findIndex((item) => !item.hasViewed) ?? -1;
       setGroupIndex((g) => g + 1);
-      setItemIndex(0);
+      setItemIndex(firstUnviewed >= 0 ? firstUnviewed : 0);
     } else {
       onClose();
     }
-  }, [currentGroup, groupIndex, groups.length, itemIndex, onClose]);
+  }, [currentGroup, groupIndex, groups, itemIndex, onClose]);
 
   const goPrev = useCallback(() => {
     setCommentsOpen(false);
@@ -212,6 +240,9 @@ export function ChronicleViewer({
     lastTickRef.current = Date.now();
     setProgress(0);
     setVideoDurationMs(null);
+    setVideoSpeedOverride(null);
+    setVideoElapsedSec(0);
+    setHoldPaused(false);
     setFitOverride(null);
     setComments([]);
     setCommentText('');
@@ -221,9 +252,16 @@ export function ChronicleViewer({
     setMentionedIds([]);
   }, [groupIndex, itemIndex, currentItem?.caption]);
 
-  // Record view automatically for non-owner active Chronicles
+  // Record view automatically for non-owner active Chronicles (or ad impression for sponsored Chronicles)
   useEffect(() => {
-    if (!currentItem || !currentGroup || isOwner || isHighlightViewer) return;
+    if (!currentItem || !currentGroup || isHighlightViewer) return;
+    if (currentItem.isSponsored && currentItem.adId) {
+      if (recordedViewsRef.current.has(currentItem.id)) return;
+      recordedViewsRef.current.add(currentItem.id);
+      void apiRequest(`/api/ads/${currentItem.adId}/impression`, { method: 'POST' }).catch(() => {});
+      return;
+    }
+    if (isOwner) return;
     if (recordedViewsRef.current.has(currentItem.id)) return;
     recordedViewsRef.current.add(currentItem.id);
     apiRequest<{ ok: boolean; viewsCount: number }>(`/api/chronicles/${currentItem.id}/view`, {
@@ -233,7 +271,7 @@ export function ChronicleViewer({
         onUpdateItemRef.current?.(currentGroup.user.id, currentItem.id, { hasViewed: true });
       })
       .catch(() => {});
-  }, [currentItem?.id, currentGroup?.user.id, isOwner, isHighlightViewer]);
+  }, [currentItem?.id, currentItem?.isSponsored, currentItem?.adId, currentGroup?.user.id, isOwner, isHighlightViewer]);
 
   // Refresh live viewer count & avatars automatically when the owner views their Chronicle
   useEffect(() => {
@@ -241,25 +279,34 @@ export function ChronicleViewer({
     let cancelled = false;
     const targetId = currentItem.id;
     const ownerUserId = currentGroup.user.id;
-    apiRequest<{
-      viewsCount: number;
-      viewers: Array<{ id: number; avatarUrl: string; displayName: string; username: string }>;
-    }>(`/api/chronicles/${targetId}/viewers`)
-      .then((res) => {
-        if (cancelled) return;
-        const list = res.viewers || [];
-        const count = typeof res.viewsCount === 'number' ? res.viewsCount : list.length;
-        const avatars = list.slice(0, 3).map((v) => ({
-          id: v.id,
-          avatarUrl: v.avatarUrl || '',
-          displayName: v.displayName || v.username || 'Member',
-        }));
-        setLiveViewerStats((prev) => ({ ...prev, [targetId]: { count, avatars } }));
-        onUpdateItemRef.current?.(ownerUserId, targetId, { viewsCount: count, viewerAvatars: avatars });
-      })
-      .catch(() => {});
+    const fetchViewers = () => {
+      apiRequest<{
+        viewsCount: number;
+        viewers: Array<{ id: number; avatarUrl: string; displayName: string; username: string }>;
+      }>(`/api/chronicles/${targetId}/viewers`)
+        .then((res) => {
+          if (cancelled) return;
+          const list = res.viewers || [];
+          const count = typeof res.viewsCount === 'number' ? res.viewsCount : list.length;
+          const avatars = list.slice(0, 3).map((v) => ({
+            id: v.id,
+            avatarUrl: v.avatarUrl || '',
+            displayName: v.displayName || v.username || 'Member',
+          }));
+          setLiveViewerStats((prev) => ({ ...prev, [targetId]: { count, avatars } }));
+          onUpdateItemRef.current?.(ownerUserId, targetId, { viewsCount: count, viewerAvatars: avatars });
+        })
+        .catch(() => {});
+    };
+    fetchViewers();
+    const unsub = subscribeRealtime<{ chronicleId: number }>('chronicle:viewed', (payload) => {
+      if (payload?.chronicleId === targetId) {
+        fetchViewers();
+      }
+    });
     return () => {
       cancelled = true;
+      unsub();
     };
   }, [currentItem?.id, currentGroup?.user.id, isOwner]);
 
@@ -306,7 +353,10 @@ export function ChronicleViewer({
     };
   }, [currentItem?.id, currentItem?.audioUrl]);
 
-  // Sync play/pause state to active audio and video elements
+  const metaForTiming = currentItem?.editorMeta;
+  const activeVideoRate = videoSpeedOverride ?? metaForTiming?.playbackRate ?? 1;
+
+  // Sync play/pause & playbackRate state to active audio and video elements
   useEffect(() => {
     const audio = audioRef.current;
     if (audio) {
@@ -315,13 +365,13 @@ export function ChronicleViewer({
     }
     const video = videoRef.current;
     if (video) {
+      video.playbackRate = activeVideoRate;
       if (isPaused) video.pause();
       else void video.play().catch(() => {});
     }
-  }, [isPaused, currentItem?.id]);
+  }, [isPaused, currentItem?.id, activeVideoRate]);
 
   // Compute slide playback duration (supports videos & timed photo Chronicles up to 60 seconds)
-  const metaForTiming = currentItem?.editorMeta;
   const trimStartSec =
     currentItem?.mediaKind === 'video' && typeof metaForTiming?.trimStartSec === 'number'
       ? Math.max(0, metaForTiming.trimStartSec)
@@ -357,9 +407,11 @@ export function ChronicleViewer({
       const video = currentItem?.mediaKind === 'video' ? videoRef.current : null;
       if (video && Number.isFinite(video.duration) && video.duration > 0) {
         const effectiveStart = trimStartSec;
-        const effectiveElapsedMs = Math.max(0, (video.currentTime - effectiveStart) * 1000);
+        const rawSec = Math.max(0, video.currentTime - effectiveStart);
+        const effectiveElapsedMs = rawSec * 1000;
         elapsedRef.current = effectiveElapsedMs;
         lastTickRef.current = Date.now();
+        setVideoElapsedSec(rawSec);
         const pct = Math.min(100, (effectiveElapsedMs / targetDurationMs) * 100);
         setProgress(pct);
         if (pct >= 100 || (trimEndSec !== null && video.currentTime >= trimEndSec)) {
@@ -554,9 +606,10 @@ export function ChronicleViewer({
         method: 'POST',
         body: {
           receiverId: target.id,
+          sharedChronicleId: currentItem.id,
           body: currentItem.caption
             ? `Shared a Chronicle: "${currentItem.caption.slice(0, 140)}"`
-            : `Shared a Chronicle with you — tap @${currentGroup.user.username}'s ring to view!`,
+            : `Shared @${currentGroup.user.username}'s Chronicle with you!`,
         },
       });
       setSentToIds((prev) => [...prev, target.id]);
@@ -602,7 +655,7 @@ export function ChronicleViewer({
   };
 
   const handleCopyChronicleLink = async () => {
-    const url = `${window.location.origin}/profile/${encodeURIComponent(currentGroup.user.username)}`;
+    const url = buildPublicUrl(`/profile/${encodeURIComponent(currentGroup.user.username)}`);
     try {
       await navigator.clipboard.writeText(url);
       setLinkCopied(true);
@@ -613,16 +666,18 @@ export function ChronicleViewer({
   };
 
   const handleDownloadMedia = () => {
-    if (!currentItem) return;
-    const link = document.createElement('a');
-    link.href = currentItem.mediaUrl;
-    link.download = `nanogram-chronicle-${currentItem.id}.${currentItem.mediaKind === 'video' ? 'mp4' : 'jpg'}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
+    if (!currentItem || !currentItem.mediaUrl) return;
     setMoreOpen(false);
-    setQuickSentNotice('Download started');
-    window.setTimeout(() => setQuickSentNotice(''), 2000);
+    setQuickSentNotice(currentItem.mediaKind === 'video' ? 'Preparing watermarked video…' : 'Applying Nanogram watermark…');
+    void downloadWatermarkedMedia(
+      currentItem.mediaUrl,
+      currentItem.mediaKind === 'video' ? 'video' : 'image',
+      currentGroup.user.username,
+      `nanogram-chronicle-${currentItem.id}`
+    ).finally(() => {
+      setQuickSentNotice('Watermarked download ready');
+      window.setTimeout(() => setQuickSentNotice(''), 2200);
+    });
   };
 
   const handleOwnerAddHighlight = async () => {
@@ -661,7 +716,34 @@ export function ChronicleViewer({
     }
   };
 
-  const handleMediaTap = () => {
+  const startHoldToPause = () => {
+    holdTriggeredRef.current = false;
+    if (holdTimerRef.current !== null) window.clearTimeout(holdTimerRef.current);
+    holdTimerRef.current = window.setTimeout(() => {
+      holdTriggeredRef.current = true;
+      setHoldPaused(true);
+    }, 180);
+  };
+
+  const endHoldToPause = (_e?: ReactPointerEvent<HTMLDivElement>) => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    setHoldPaused(false);
+  };
+
+  const handleMediaTap = (e: ReactMouseEvent<HTMLDivElement>) => {
+    if (holdTriggeredRef.current) {
+      holdTriggeredRef.current = false;
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.5;
+    if (relX < 0.28) {
+      goPrev();
+      return;
+    }
     const now = Date.now();
     if (!isOwner && now - lastTapRef.current < 260) {
       lastTapRef.current = 0;
@@ -674,10 +756,7 @@ export function ChronicleViewer({
 
   if (!currentGroup || !currentItem) return null;
 
-  const sharePageUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/profile/${encodeURIComponent(currentGroup.user.username)}`
-      : '';
+  const sharePageUrl = buildPublicUrl(`/profile/${encodeURIComponent(currentGroup.user.username)}`);
   const shareText = currentItem.caption
     ? `Check out my Chronicle on Nanogram: "${currentItem.caption}"`
     : `Check out @${currentGroup.user.username}'s Chronicle on Nanogram!`;
@@ -785,11 +864,15 @@ export function ChronicleViewer({
                     </span>
                   )}
                 </div>
-                {!isOwner && (
+                {currentItem.isSponsored ? (
+                  <div className="text-xs font-semibold text-amber-300 truncate">
+                    Sponsored · @{currentGroup.user.username}
+                  </div>
+                ) : !isOwner ? (
                   <div className="text-xs text-white/75 font-mono-num truncate">
                     @{currentGroup.user.username} · {formatRelativeTime(currentItem.createdAt)}
                   </div>
-                )}
+                ) : null}
               </button>
             </div>
 
@@ -831,6 +914,22 @@ export function ChronicleViewer({
                   {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                 </button>
               )}
+              {currentItem.mediaKind === 'video' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const speeds = [1, 1.5, 2];
+                    const nextIdx = (speeds.indexOf(activeVideoRate) + 1) % speeds.length;
+                    setVideoSpeedOverride(speeds[nextIdx]);
+                  }}
+                  aria-label="Change video playback speed"
+                  title="Playback speed"
+                  className="h-9 px-2.5 rounded-full bg-white/15 text-white text-[11px] font-mono-num font-bold flex items-center justify-center hover:bg-white/25 shrink-0"
+                >
+                  {activeVideoRate}x
+                </button>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
@@ -862,21 +961,33 @@ export function ChronicleViewer({
           </div>
 
           {/* Fallback music indicator if creator added a song without placing a music sticker */}
-          {currentItem.audioTitle && !hasMusicSticker && (
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur border border-white/15 text-white text-[11px] max-w-full">
-              <Music className="w-3 h-3 shrink-0" />
-              <span className="truncate">
-                {currentItem.audioTitle}
-                {currentItem.audioArtist ? ` — ${currentItem.audioArtist}` : ''}
+          <div className="flex items-center justify-between gap-2">
+            {currentItem.audioTitle && !hasMusicSticker ? (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/50 backdrop-blur border border-white/15 text-white text-[11px] max-w-[72%]">
+                <Music className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {currentItem.audioTitle}
+                  {currentItem.audioArtist ? ` — ${currentItem.audioArtist}` : ''}
+                </span>
+              </div>
+            ) : <span />}
+            {currentItem.mediaKind === 'video' && (
+              <span className="px-2 py-0.5 rounded-full bg-black/45 border border-white/15 text-white/90 text-[10.5px] font-mono-num">
+                {`${Math.floor(videoElapsedSec / 60)}:${String(Math.floor(videoElapsedSec % 60)).padStart(2, '0')}`}
+                {` / ${Math.floor(targetDurationMs / 60000)}:${String(Math.floor((targetDurationMs / 1000) % 60)).padStart(2, '0')}`}
               </span>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
         {/* Media Surface + Overlays */}
         <div
-          className="flex-1 w-full h-full relative overflow-hidden bg-black"
+          className="flex-1 w-full h-full relative overflow-hidden bg-black select-none"
           onClick={handleMediaTap}
+          onPointerDown={startHoldToPause}
+          onPointerUp={endHoldToPause}
+          onPointerCancel={endHoldToPause}
+          onPointerLeave={endHoldToPause}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >
@@ -891,40 +1002,63 @@ export function ChronicleViewer({
                 : undefined
             }
           >
-            <MediaFrame
-              src={currentItem.mediaUrl}
-              kind={currentItem.mediaKind}
-              alt={currentItem.caption || currentGroup.user.displayName}
-              className={`w-full h-full ${activeFitMode === 'contain' ? 'object-contain' : 'object-cover'}`}
-              autoPlay
-              muted={isMuted}
-              loop={trimEndSec !== null || (videoDurationMs !== null && videoDurationMs >= MAX_CHRONICLE_DURATION_MS)}
-              controls={false}
-              videoRef={videoRef}
-              onLoadedMetadata={(e) => {
-                const vid = e.currentTarget;
-                if (trimStartSec > 0 && vid.currentTime < trimStartSec) {
-                  try {
-                    vid.currentTime = trimStartSec;
-                  } catch {
-                    // ignore seek error before buffer
+            {currentItem.isLocked && !isOwner && currentItem.unlockAt && currentItem.unlockAt > Date.now() ? (
+              <TimeCapsuleLockedCard
+                chronicleId={currentItem.id}
+                unlockAt={currentItem.unlockAt}
+                teaserCaption={currentItem.teaserCaption || currentItem.caption}
+                initialSubscribed={Boolean(currentItem.isUnlockSubscribed)}
+              />
+            ) : !currentItem.mediaUrl || meta?.isTextOnly || Boolean(meta?.bgColor) ? (
+              <div
+                className="w-full h-full flex items-center justify-center p-8 select-none"
+                style={{
+                  background:
+                    meta?.bgColor ||
+                    'linear-gradient(135deg, #06b6d4 0%, #2563eb 60%, #4f46e5 100%)',
+                }}
+              >
+                <p className="text-white text-2xl sm:text-3xl font-bold tracking-tight text-center leading-snug drop-shadow-lg max-w-sm">
+                  {meta?.text || currentItem.caption || ''}
+                </p>
+              </div>
+            ) : (
+              <MediaFrame
+                src={currentItem.mediaUrl}
+                kind={currentItem.mediaKind}
+                alt={currentItem.caption || currentGroup.user.displayName}
+                className={`w-full h-full ${activeFitMode === 'contain' ? 'object-contain' : 'object-cover'}`}
+                autoPlay
+                muted={isMuted || Boolean(meta?.muteVideoAudio)}
+                loop={trimEndSec !== null || (videoDurationMs !== null && videoDurationMs >= MAX_CHRONICLE_DURATION_MS)}
+                controls={false}
+                videoRef={videoRef}
+                onLoadedMetadata={(e) => {
+                  const vid = e.currentTarget;
+                  vid.playbackRate = activeVideoRate;
+                  if (trimStartSec > 0 && vid.currentTime < trimStartSec) {
+                    try {
+                      vid.currentTime = trimStartSec;
+                    } catch {
+                      // ignore seek error before buffer
+                    }
                   }
-                }
-                if (Number.isFinite(vid.duration) && vid.duration > 0) {
-                  const rawEnd = trimEndSec ?? vid.duration;
-                  const clippedMs = Math.min(
-                    MAX_CHRONICLE_DURATION_MS,
-                    Math.max(2000, (rawEnd - trimStartSec) * 1000)
-                  );
-                  setVideoDurationMs(clippedMs);
-                }
-              }}
-              onEnded={() => {
-                if (trimEndSec === null) {
-                  goNext();
-                }
-              }}
-            />
+                  if (Number.isFinite(vid.duration) && vid.duration > 0) {
+                    const rawEnd = trimEndSec ?? vid.duration;
+                    const clippedMs = Math.min(
+                      MAX_CHRONICLE_DURATION_MS,
+                      Math.max(2000, (rawEnd - trimStartSec) * 1000)
+                    );
+                    setVideoDurationMs(clippedMs);
+                  }
+                }}
+                onEnded={() => {
+                  if (trimEndSec === null) {
+                    goNext();
+                  }
+                }}
+              />
+            )}
           </div>
 
           {/* Live Vignette for non-baked media (videos) */}
@@ -936,6 +1070,40 @@ export function ChronicleViewer({
               }}
             />
           ) : null}
+
+          {/* Freehand drawings for non-baked media (Video Chronicles) */}
+          {applyLiveVisuals && meta?.drawings && meta.drawings.length > 0 && (
+            <svg
+              viewBox="0 0 100 100"
+              preserveAspectRatio="none"
+              className="pointer-events-none absolute inset-0 w-full h-full z-10"
+            >
+              {meta.drawings.map((stroke, idx) => {
+                if (!stroke.points || stroke.points.length < 2) return null;
+                const d = stroke.points
+                  .map((p, i) => `${i === 0 ? 'M' : 'L'} ${(p.x * 100).toFixed(2)} ${(p.y * 100).toFixed(2)}`)
+                  .join(' ');
+                const widthUnits = Math.max(0.28, (stroke.size / 720) * 100);
+                return (
+                  <path
+                    key={idx}
+                    d={d}
+                    fill="none"
+                    stroke={stroke.kind === 'neon' ? '#ffffff' : stroke.color}
+                    strokeOpacity={stroke.kind === 'highlighter' ? 0.42 : 1}
+                    strokeWidth={widthUnits}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    style={
+                      stroke.kind === 'neon'
+                        ? { filter: `drop-shadow(0 0 2px ${stroke.color}) drop-shadow(0 0 5px ${stroke.color})` }
+                        : undefined
+                    }
+                  />
+                );
+              })}
+            </svg>
+          )}
 
           {/* Text Layers */}
           {meta?.texts?.map((t) => (
@@ -1124,6 +1292,10 @@ export function ChronicleViewer({
             aria-label="Tap previous"
             onClick={(e) => {
               e.stopPropagation();
+              if (holdTriggeredRef.current) {
+                holdTriggeredRef.current = false;
+                return;
+              }
               goPrev();
             }}
             className="absolute inset-y-20 left-0 w-1/3"
@@ -1275,10 +1447,37 @@ export function ChronicleViewer({
             className="absolute bottom-0 left-0 right-0 z-20 px-4 pt-12 pb-4 bg-gradient-to-t from-black/95 via-black/70 to-transparent space-y-2.5"
             onClick={(e) => e.stopPropagation()}
           >
-            {currentItem.caption && (
+            {currentItem.caption && Boolean(!meta?.isTextOnly && currentItem.mediaUrl) && (
               <p className="text-sm text-white leading-snug drop-shadow">
                 <RichText text={currentItem.caption} onNavigate={handleNavigatePath} lightOnDark />
               </p>
+            )}
+
+            {currentItem.isSponsored && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (currentItem.adId) {
+                    void apiRequest(`/api/ads/${currentItem.adId}/click`, { method: 'POST' }).catch(() => {});
+                  }
+                  if (currentItem.adTargetUrl) {
+                    const anchor = document.createElement('a');
+                    anchor.href = currentItem.adTargetUrl;
+                    anchor.target = '_blank';
+                    anchor.rel = 'noopener noreferrer';
+                    document.body.appendChild(anchor);
+                    anchor.click();
+                    anchor.remove();
+                  } else {
+                    onClose();
+                    onNavigateProfile(currentGroup.user.username);
+                  }
+                }}
+                className="w-full py-3 px-4 rounded-xl bg-[#0095f6] hover:bg-[#1aa3ff] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-lg transition-colors"
+              >
+                <span>{currentItem.adCtaLabel || 'Visit Site'}</span>
+                <ExternalLink className="w-4 h-4" />
+              </button>
             )}
 
             {/* Reaction summary strip */}
@@ -1512,43 +1711,27 @@ export function ChronicleViewer({
         {shareOpen && (
           <div
             className="absolute inset-0 z-40 bg-black/65 backdrop-blur-xs flex flex-col justify-end"
-            onClick={() => setShareOpen(false)}
+            onClick={() => {
+              setShareOpen(false);
+              setShareNotice('');
+            }}
           >
             <div
               className="bg-zinc-900 border-t border-white/15 rounded-t-3xl p-5 space-y-3 text-white"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
-              <h3 className="text-center text-sm font-bold">Share on...</h3>
-              <div className="grid grid-cols-3 gap-2.5 pt-1">
-                <a
-                  href={`https://wa.me/?text=${encodeURIComponent(`${shareText} ${sharePageUrl}`)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex flex-col items-center gap-1.5 p-3 rounded-2xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/25 text-xs font-semibold"
-                >
-                  <ExternalLink className="w-5 h-5 text-emerald-300" />
-                  <span>WhatsApp</span>
-                </a>
-                <a
-                  href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(sharePageUrl)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex flex-col items-center gap-1.5 p-3 rounded-2xl bg-blue-500/15 hover:bg-blue-500/25 border border-blue-400/25 text-xs font-semibold"
-                >
-                  <ExternalLink className="w-5 h-5 text-blue-300" />
-                  <span>Facebook</span>
-                </a>
-                <a
-                  href={`https://t.me/share/url?url=${encodeURIComponent(sharePageUrl)}&text=${encodeURIComponent(shareText)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex flex-col items-center gap-1.5 p-3 rounded-2xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-400/25 text-xs font-semibold"
-                >
-                  <Send className="w-5 h-5 text-sky-300" />
-                  <span>Telegram</span>
-                </a>
-              </div>
+              <h3 className="text-center text-sm font-bold">Share Chronicle</h3>
+              {shareNotice && (
+                <p className="text-xs text-center text-emerald-300 bg-emerald-500/15 border border-emerald-400/25 rounded-xl py-2 px-3">
+                  {shareNotice}
+                </p>
+              )}
+              <SocialShareRow
+                url={sharePageUrl}
+                text={shareText}
+                onNotice={(msg) => setShareNotice(msg)}
+              />
               <button
                 type="button"
                 onClick={() => void handleCopyChronicleLink()}
@@ -1792,3 +1975,94 @@ export function ChronicleViewer({
     </div>
   );
 }
+
+function TimeCapsuleLockedCard({
+  chronicleId,
+  unlockAt,
+  teaserCaption,
+  initialSubscribed,
+}: {
+  chronicleId: number;
+  unlockAt: number;
+  teaserCaption?: string;
+  initialSubscribed: boolean;
+}) {
+  const [remainingMs, setRemainingMs] = useState(() => Math.max(0, unlockAt - Date.now()));
+  const [subscribed, setSubscribed] = useState(initialSubscribed);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setRemainingMs(Math.max(0, unlockAt - Date.now()));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [unlockAt]);
+
+  const totalSec = Math.floor(remainingMs / 1000);
+  const hrs = String(Math.floor(totalSec / 3600)).padStart(2, '0');
+  const mins = String(Math.floor((totalSec % 3600) / 60)).padStart(2, '0');
+  const secs = String(totalSec % 60).padStart(2, '0');
+
+  const handleNotify = async () => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/chronicles/${chronicleId}/notify-unlock`, { method: 'POST' });
+      setSubscribed(true);
+    } catch {
+      // ignore
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="w-full h-full flex flex-col items-center justify-center p-6 text-center select-none relative overflow-hidden"
+      style={{
+        background: 'radial-gradient(circle at 50% 35%, rgba(29,99,255,0.42), #0B0D1E 72%)',
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <div
+        className="w-20 h-20 rounded-3xl flex items-center justify-center mb-5 border"
+        style={{
+          backgroundColor: 'rgba(19, 23, 51, 0.72)',
+          borderColor: 'rgba(0, 212, 255, 0.45)',
+          boxShadow: '0 0 36px rgba(0, 212, 255, 0.35)',
+        }}
+      >
+        <Lock className="w-9 h-9 text-[#00D4FF]" />
+      </div>
+
+      <span className="text-[11px] font-bold uppercase tracking-widest text-[#00D4FF] mb-1.5">
+        Time-Capsule Chronicle
+      </span>
+      <p className="text-3xl font-extrabold font-mono-num text-white tracking-tight mb-2">
+        Unlocks in {hrs}:{mins}:{secs}
+      </p>
+      {teaserCaption && (
+        <p className="text-sm text-white/80 max-w-xs mb-6 leading-relaxed">
+          “{teaserCaption}”
+        </p>
+      )}
+      <button
+        type="button"
+        disabled={busy || subscribed}
+        onClick={() => void handleNotify()}
+        className="px-5 py-2.5 rounded-full text-sm font-bold inline-flex items-center gap-2 transition-all disabled:opacity-80"
+        style={{
+          background: subscribed
+            ? 'rgba(16, 185, 129, 0.2)'
+            : 'linear-gradient(135deg, #1D63FF 0%, #00D4FF 100%)',
+          color: subscribed ? '#34D399' : '#FFFFFF',
+          border: subscribed ? '1px solid rgba(52,211,153,0.4)' : 'none',
+          boxShadow: subscribed ? 'none' : '0 8px 24px rgba(0,212,255,0.28)',
+        }}
+      >
+        {subscribed ? <Check className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
+        <span>{subscribed ? 'We’ll Notify You' : busy ? 'Saving…' : 'Notify Me When Unlocked'}</span>
+      </button>
+    </div>
+  );
+}
+

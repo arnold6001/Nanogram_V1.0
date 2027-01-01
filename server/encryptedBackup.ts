@@ -102,10 +102,13 @@ export const backupRestoreSchema = z.object({
   chronicle_poll_votes: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicle_reactions: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   chronicle_comments: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  chronicle_views: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  chronicle_hidden_users: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   likes: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   comments: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   messages: z.array(z.record(z.string(), z.unknown())).optional().default([]),
   password_reset_requests: z.array(z.record(z.string(), z.unknown())).optional().default([]),
+  monetization_redemptions: z.array(z.record(z.string(), z.unknown())).optional().default([]),
 });
 
 const encryptedEnvelopeSchema = z.object({
@@ -253,6 +256,12 @@ export function buildBackupPayload() {
     chronicle_comments: db
       .prepare('SELECT id, chronicle_id, user_id, body, created_at FROM chronicle_comments ORDER BY id ASC')
       .all(),
+    chronicle_views: db
+      .prepare('SELECT chronicle_id, viewer_id, viewed_at FROM chronicle_views')
+      .all(),
+    chronicle_hidden_users: db
+      .prepare('SELECT owner_id, hidden_user_id, created_at FROM chronicle_hidden_users')
+      .all(),
     likes: db.prepare('SELECT user_id, post_id, created_at FROM likes').all(),
     saved_posts: db.prepare('SELECT user_id, post_id, created_at FROM saved_posts').all(),
     comments: db
@@ -264,6 +273,15 @@ export function buildBackupPayload() {
         `
       SELECT id, user_id, contact_email, identifier, note, status, created_at, resolved_at
       FROM password_reset_requests ORDER BY id ASC
+    `
+      )
+      .all(),
+    monetization_redemptions: db
+      .prepare(
+        `
+      SELECT id, user_id, credits_amount, payment_method, full_name, phone_number,
+             status, admin_note, created_at, reviewed_at, reviewed_by
+      FROM monetization_redemptions ORDER BY id ASC
     `
       )
       .all(),
@@ -608,6 +626,60 @@ export function restoreBackupPayload(rawInput: unknown): RestoreResult {
         raw.status === 'reviewed' || raw.status === 'dismissed' ? raw.status : 'open',
         createdAt,
         raw.reviewed_at ? Number(raw.reviewed_at) : null
+      );
+    }
+
+    const insertChronView = db.prepare(
+      'INSERT OR IGNORE INTO chronicle_views (chronicle_id, viewer_id, viewed_at) VALUES (?, ?, ?)'
+    );
+    for (const raw of data.chronicle_views) {
+      const cid = chronicleIdMap.get(Number(raw.chronicle_id));
+      const vid = userIdMap.get(Number(raw.viewer_id));
+      if (cid && vid) insertChronView.run(cid, vid, Number(raw.viewed_at) || Date.now());
+    }
+
+    const insertChronHidden = db.prepare(
+      'INSERT OR IGNORE INTO chronicle_hidden_users (owner_id, hidden_user_id, created_at) VALUES (?, ?, ?)'
+    );
+    for (const raw of data.chronicle_hidden_users) {
+      const oid = userIdMap.get(Number(raw.owner_id));
+      const hid = userIdMap.get(Number(raw.hidden_user_id));
+      if (oid && hid && oid !== hid) {
+        insertChronHidden.run(oid, hid, Number(raw.created_at) || Date.now());
+      }
+    }
+
+    const existingRedemption = db.prepare(`
+      SELECT id FROM monetization_redemptions
+      WHERE user_id = ? AND credits_amount = ? AND phone_number = ? AND created_at = ?
+      LIMIT 1
+    `);
+    const insertRedemption = db.prepare(`
+      INSERT INTO monetization_redemptions (
+        user_id, credits_amount, payment_method, full_name, phone_number,
+        status, admin_note, created_at, reviewed_at, reviewed_by
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const raw of data.monetization_redemptions) {
+      const uid = userIdMap.get(Number(raw.user_id));
+      const creditsAmount = Math.max(1, Math.floor(Number(raw.credits_amount) || 0));
+      const phone = String(raw.phone_number || '');
+      const createdAt = Number(raw.created_at) || Date.now();
+      if (!uid || !creditsAmount || !phone || existingRedemption.get(uid, creditsAmount, phone, createdAt)) {
+        continue;
+      }
+      insertRedemption.run(
+        uid,
+        creditsAmount,
+        raw.payment_method === 'binance' ? 'binance' : 'mpesa',
+        String(raw.full_name || ''),
+        phone,
+        raw.status === 'paid' || raw.status === 'rejected' ? raw.status : 'pending',
+        String(raw.admin_note || ''),
+        createdAt,
+        raw.reviewed_at ? Number(raw.reviewed_at) : null,
+        raw.reviewed_by ? userIdMap.get(Number(raw.reviewed_by)) ?? null : null
       );
     }
   });

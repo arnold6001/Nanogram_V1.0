@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { Lock, Plus } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import type { ChronicleGroup } from '../types';
 import { Avatar } from './Avatar';
@@ -13,10 +13,16 @@ export function ChronicleBar({ groups, onOpenGroup, onAddChronicle }: ChronicleB
   const { user } = useAuth();
   if (!user) return null;
 
-  const ownIdx = groups.findIndex((g) => !g.sharedThread && g.user.id === user.id);
+  const ownIdx = groups.findIndex((g) => !g.sharedThread && !g.isSponsored && g.user.id === user.id);
   const otherGroups = groups
     .map((group, idx) => ({ group, idx }))
-    .filter((entry) => entry.idx !== ownIdx);
+    .filter((entry) => entry.idx !== ownIdx)
+    .sort((a, b) => {
+      if (a.group.isSponsored !== b.group.isSponsored) return 0;
+      const aViewed = !a.group.isSponsored && a.group.items.length > 0 && a.group.items.every((i) => i.hasViewed) ? 1 : 0;
+      const bViewed = !b.group.isSponsored && b.group.items.length > 0 && b.group.items.every((i) => i.hasViewed) ? 1 : 0;
+      return aViewed - bViewed;
+    });
 
   return (
     <section
@@ -58,46 +64,67 @@ export function ChronicleBar({ groups, onOpenGroup, onAddChronicle }: ChronicleB
             </button>
           </div>
           <span className="text-[11px] font-medium ng-muted truncate w-full text-center">
-            Your story
+            Your Chronicle
           </span>
         </div>
 
         {otherGroups.map(({ group, idx }) => {
           const allViewed =
-            group.items.length > 0 && group.items.every((item) => item.hasViewed);
+            !group.isSponsored &&
+            group.items.length > 0 &&
+            group.items.every((item) => item.hasViewed);
           return (
             <button
-              key={group.sharedThread ? `shared-${group.sharedThread.id}` : group.user.id}
+              key={
+                group.isSponsored
+                  ? `ad-${group.adId}`
+                  : group.sharedThread
+                    ? `shared-${group.sharedThread.id}`
+                    : group.user.id
+              }
               type="button"
               onClick={() => onOpenGroup(idx)}
               className="flex flex-col items-center gap-1.5 shrink-0 w-[72px] group"
             >
-              <div
-                className={
-                  allViewed
-                    ? 'p-[2.5px] rounded-full bg-zinc-400/45 dark:bg-zinc-600/60 transition-transform duration-150 group-hover:scale-105'
-                    : ''
-                }
-              >
+              <div className="relative">
                 <Avatar
                   src={group.user.avatarUrl}
                   name={group.user.displayName}
                   size="lg"
-                  ring={!allViewed}
-                  ringColor="green"
-                  className={
-                    allViewed
-                      ? 'rounded-full ring-2 ring-[var(--ng-surface)]'
-                      : 'transition-transform duration-150 group-hover:scale-105'
-                  }
+                  ring
+                  ringColor={group.isSponsored || !allViewed ? 'green' : 'muted'}
+                  className="transition-transform duration-150 group-hover:scale-105"
                 />
+                {group.isSponsored && (
+                  <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 px-1.5 py-px rounded-full bg-amber-500 text-[9px] font-extrabold text-black uppercase tracking-wide shadow">
+                    Ad
+                  </span>
+                )}
+                {!group.isSponsored && group.items.some((item) => item.isLocked) && (
+                  <span
+                    className="absolute -bottom-0.5 right-0 w-5 h-5 rounded-full flex items-center justify-center border-2"
+                    title="Time-Capsule Chronicle"
+                    style={{
+                      backgroundColor: '#0B0D1E',
+                      borderColor: '#00D4FF',
+                      color: '#00D4FF',
+                      boxShadow: '0 0 10px rgba(0,212,255,0.65)',
+                    }}
+                  >
+                    <Lock className="w-2.5 h-2.5" strokeWidth={2.75} />
+                  </span>
+                )}
               </div>
               <span
                 className={`text-[11px] font-medium truncate w-full text-center ${
                   allViewed ? 'ng-muted' : ''
                 }`}
               >
-                {group.sharedThread ? group.user.displayName : group.user.username.split('.')[0]}
+                {group.isSponsored
+                  ? 'Sponsored'
+                  : group.sharedThread
+                    ? group.user.displayName
+                    : group.user.username.split('.')[0]}
               </span>
             </button>
           );

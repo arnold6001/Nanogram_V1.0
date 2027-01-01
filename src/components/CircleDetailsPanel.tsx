@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { buildPublicUrl } from '../lib/appUrl';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1485,7 +1486,7 @@ export function CircleDetailsPanel({
               <button
                 type="button"
                 onClick={() => {
-                  const url = `${window.location.origin}/messages?group=${group.id}`;
+                  const url = buildPublicUrl(`/messages?group=${group.id}`);
                   void navigator.clipboard?.writeText(url);
                   showNotice('Invite link copied');
                 }}

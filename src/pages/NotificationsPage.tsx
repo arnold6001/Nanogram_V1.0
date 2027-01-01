@@ -26,6 +26,7 @@ import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
+import { subscribeRealtime } from '../lib/realtime';
 import { formatRelativeTime } from '../lib/format';
 import {
   enablePushNotifications,
@@ -219,13 +220,17 @@ export function NotificationsPage({
     };
     syncPush();
     window.addEventListener('ng:push-status-changed', syncPush);
+    const unsubRealtime = subscribeRealtime('notification:new', () => {
+      void loadAll();
+    });
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         void loadAll();
       }
-    }, 15000);
+    }, 30000);
     return () => {
       window.clearInterval(interval);
+      unsubRealtime();
       window.removeEventListener('ng:push-status-changed', syncPush);
     };
   }, [loadAll]);

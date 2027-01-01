@@ -1153,7 +1153,7 @@ export function NotesBar({
                     <PresenceCornerBadge
                       isOnline={note.isOnline}
                       lastActiveAt={note.lastActiveAt}
-                      isBot={['nano_ai', 'nanobot'].includes(note.username.toLowerCase())}
+                      isBot={['nano_ai', 'nanobot', 'nanogram_official'].includes(note.username.toLowerCase())}
                       size="md"
                     />
                   </div>
@@ -1179,7 +1179,7 @@ export function NotesBar({
 
           {/* Recently active / online friends without a current note */}
           {activeContacts.map((contact) => {
-            const isBot = ['nano_ai', 'nanobot'].includes(contact.username.toLowerCase());
+            const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(contact.username.toLowerCase());
             return (
               <div
                 key={`active-${contact.id}`}

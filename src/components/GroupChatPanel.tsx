@@ -47,6 +47,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import { formatRelativeTime } from '../lib/format';
+import { subscribeRealtime } from '../lib/realtime';
 import type {
   ChatThemeId,
   GroupChatSummary,
@@ -57,6 +58,7 @@ import type {
 } from '../types';
 import { Avatar } from './Avatar';
 import { CircleDetailsPanel } from './CircleDetailsPanel';
+import { GiphyPickerSheet } from './GiphyPickerSheet';
 import { PresenceCornerBadge } from './PresenceBadge';
 import { VerifiedBadge } from './VerifiedBadge';
 import { VoiceNotePlayer } from './VoiceNotePlayer';
@@ -342,11 +344,18 @@ export function GroupChatPanel({
   }, [initialGroup.id]);
 
   useEffect(() => {
+    const unsubGroup = subscribeRealtime<{ groupId: number }>('group:new', (evt) => {
+      if (!evt || evt.groupId !== initialGroup.id) return;
+      void fetchThread(true);
+    });
     const timer = window.setInterval(() => {
       void fetchThread(true);
-    }, 2500);
-    return () => window.clearInterval(timer);
-  }, [fetchThread]);
+    }, 15000);
+    return () => {
+      unsubGroup();
+      window.clearInterval(timer);
+    };
+  }, [fetchThread, initialGroup.id]);
 
   useEffect(() => {
     const container = scrollRef.current;
@@ -439,38 +448,151 @@ export function GroupChatPanel({
     if (sending || !canSend) return;
     if (editingMsg && !draft.trim()) return;
     if (!editingMsg && !draft.trim() && !attachment) return;
-    setSending(true);
     setError('');
-    try {
-      if (editingMsg) {
+
+    if (editingMsg) {
+      setSending(true);
+      try {
         await apiRequest(`/api/groups/${group.id}/messages/${editingMsg.id}`, {
           method: 'PATCH',
           body: { body: draft.trim() },
         });
         setEditingMsg(null);
         setDraft('');
-      } else {
-        await apiRequest(`/api/groups/${group.id}/messages`, {
-          method: 'POST',
-          body: {
-            body: draft.trim(),
-            replyToId: replyTarget?.id,
-            mediaUrl: attachment?.mediaUrl,
-            mediaKind: attachment?.mediaKind,
-            viewOnce:
-              attachment && (attachment.mediaKind === 'image' || attachment.mediaKind === 'video')
-                ? attachmentViewOnce
-                : false,
-          },
-        });
-        setDraft('');
-        setReplyTarget(null);
-        setAttachment(null);
-        setAttachmentViewOnce(false);
+        setUserIsScrolledUp(false);
+        await fetchThread(true);
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setSending(false);
       }
-      setUserIsScrolledUp(false);
+      return;
+    }
+
+    const textToSend = draft.trim();
+    const replySnapshot = replyTarget;
+    const attachmentSnapshot = attachment;
+    const viewOnceSnapshot = Boolean(
+      attachmentSnapshot &&
+      (attachmentSnapshot.mediaKind === 'image' || attachmentSnapshot.mediaKind === 'video') &&
+      attachmentViewOnce
+    );
+    const tempId = -Date.now();
+    if (user) {
+      const optimistic: GroupMessageItem = {
+        id: tempId,
+        groupId: group.id,
+        fromSelf: true,
+        isSystem: false,
+        body: textToSend,
+        createdAt: Date.now(),
+        editedAt: null,
+        isUnsent: false,
+        sender: {
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          hasBadge: Boolean(user.hasBadge),
+          role: group.myRole,
+        },
+        replyTo: replySnapshot
+          ? {
+              id: replySnapshot.id,
+              body: replySnapshot.body,
+              senderUsername: replySnapshot.sender.username,
+              fromSelf: replySnapshot.fromSelf,
+            }
+          : null,
+        mediaUrl: viewOnceSnapshot ? null : attachmentSnapshot?.mediaUrl || null,
+        mediaKind: attachmentSnapshot?.mediaKind || null,
+        viewOnce: viewOnceSnapshot,
+        openedByMe: false,
+        openedCount: 0,
+        poll: null,
+        reactions: [],
+      };
+      setMessages((prev) => [...prev, optimistic]);
+    }
+    setDraft('');
+    setReplyTarget(null);
+    setAttachment(null);
+    setAttachmentViewOnce(false);
+    setUserIsScrolledUp(false);
+    setSending(true);
+
+    try {
+      await apiRequest(`/api/groups/${group.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: textToSend,
+          replyToId: replySnapshot?.id,
+          mediaUrl: attachmentSnapshot?.mediaUrl,
+          mediaKind: attachmentSnapshot?.mediaKind,
+          viewOnce: viewOnceSnapshot,
+        },
+      });
       await fetchThread(true);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
+      setDraft(textToSend);
+      setReplyTarget(replySnapshot);
+      setAttachment(attachmentSnapshot);
+      setAttachmentViewOnce(viewOnceSnapshot);
+      setError((err as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendGif = async (gifUrl: string) => {
+    if (!gifUrl || sending) return;
+    setStickerTrayOpen(false);
+    setUserIsScrolledUp(false);
+    const tempId = -Date.now();
+    if (user) {
+      const optimistic: GroupMessageItem = {
+        id: tempId,
+        groupId: group.id,
+        fromSelf: true,
+        isSystem: false,
+        body: '',
+        createdAt: Date.now(),
+        editedAt: null,
+        isUnsent: false,
+        sender: {
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          hasBadge: Boolean(user.hasBadge),
+          role: group.myRole,
+        },
+        replyTo: null,
+        mediaUrl: gifUrl,
+        mediaKind: 'image',
+        viewOnce: false,
+        openedByMe: false,
+        openedCount: 0,
+        poll: null,
+        reactions: [],
+      };
+      setMessages((prev) => [...prev, optimistic]);
+    }
+    setSending(true);
+    try {
+      await apiRequest(`/api/groups/${group.id}/messages`, {
+        method: 'POST',
+        body: {
+          body: '',
+          mediaUrl: gifUrl,
+          mediaKind: 'image',
+          viewOnce: false,
+        },
+      });
+      await fetchThread(true);
+    } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== tempId));
       setError((err as Error).message);
     } finally {
       setSending(false);
@@ -1554,20 +1676,28 @@ export function GroupChatPanel({
             ) : (
               <div className="space-y-2">
                 {stickerTrayOpen && (
-                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-2 py-2 rounded-2xl ng-surface-alt border ng-border">
-                    {QUICK_STICKERS.map((emoji) => (
-                      <button
-                        key={emoji}
-                        type="button"
-                        onClick={() => {
-                          setDraft((d) => `${d}${emoji}`);
-                          setStickerTrayOpen(false);
-                        }}
-                        className="w-9 h-9 rounded-full hover:bg-white/10 text-xl flex items-center justify-center shrink-0"
-                      >
-                        {emoji}
-                      </button>
-                    ))}
+                  <div className="rounded-2xl ng-surface-alt border ng-border p-2 space-y-2">
+                    <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar px-1 py-1">
+                      {QUICK_STICKERS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => {
+                            setDraft((d) => `${d}${emoji}`);
+                            setStickerTrayOpen(false);
+                          }}
+                          className="w-9 h-9 rounded-full hover:bg-white/10 text-xl flex items-center justify-center shrink-0"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                    <GiphyPickerSheet
+                      onSelect={(gifUrl) => {
+                        void sendGif(gifUrl);
+                      }}
+                      onClose={() => setStickerTrayOpen(false)}
+                    />
                   </div>
                 )}
 

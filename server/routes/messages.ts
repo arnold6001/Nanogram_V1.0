@@ -6,6 +6,7 @@ import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { emitRealtimeEvent } from '../realtime.ts';
 import { isNanoBotUserId, triggerNanoBotReply } from '../nanoAi.ts';
 import { getClientIp, resolveSafeUploadPath } from '../security.ts';
 import { computePairStreakDays } from '../badges.ts';
@@ -18,6 +19,7 @@ const sendMessageSchema = z.object({
   receiverId: z.number().int().positive(),
   body: z.string().trim().max(1000).optional().default(''),
   sharedPostId: z.number().int().positive().optional(),
+  sharedChronicleId: z.number().int().positive().optional(),
   replyToId: z.number().int().positive().optional(),
   mediaUrl: z.union([
     z.string().regex(/^\/uploads\/messages\/[\w.-]+$/),
@@ -27,12 +29,28 @@ const sendMessageSchema = z.object({
   mediaKind: z.enum(['image', 'video', 'audio']).optional(),
   viewOnce: z.boolean().optional().default(false),
   isWhisper: z.boolean().optional().default(false),
+  isForwarded: z.boolean().optional().default(false),
+  aiMode: z.enum(['fast', 'deep']).optional().default('fast'),
 }).refine((value) => Boolean(value.mediaUrl) === Boolean(value.mediaKind));
 
 const threadPrefsSchema = z.object({
   themeId: z.enum(['berry', 'ocean', 'emerald', 'classic', 'sunset', 'obsidian']).optional(),
+  customBgUrl: z.union([
+    z.literal(''),
+    z.string().regex(/^\/uploads\/messages\/[\w.-]+$/),
+    z.string().regex(/^\/api\/media\/mega\/[a-zA-Z0-9_-]{4,32}$/),
+    z.string().url(),
+  ]).optional(),
   peerNickname: z.string().trim().max(40).optional(),
   whisperMode: z.boolean().optional(),
+  folder: z.enum(['primary', 'general']).optional(),
+  isPinned: z.boolean().optional(),
+  isMarkedUnread: z.boolean().optional(),
+  label: z.string().trim().max(24).optional(),
+  muteMessages: z.boolean().optional(),
+  muteCalls: z.boolean().optional(),
+  reminderAt: z.number().int().positive().nullable().optional(),
+  reminderNote: z.string().trim().max(120).optional(),
 });
 
 const editMessageSchema = z.object({
@@ -58,7 +76,7 @@ router.post('/upload', requireAuth, uploadMessageMedia.single('media'), async (r
   const mediaUrl = await saveUploadedMedia('messages', req.file);
   res.status(201).json({
     mediaUrl,
-    mediaKind: getMediaKindFromMime(req.file.mimetype),
+    mediaKind: getMediaKindFromMime(req.file.mimetype, req.file.originalname),
   });
 });
 
@@ -95,28 +113,46 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
         | undefined;
       if (!peer || peer.is_banned === 1) return null;
 
+      const pref = db.prepare(`
+        SELECT peer_nickname, folder, is_pinned, is_marked_unread, label, mute_messages, mute_calls, reminder_at, reminder_note, deleted_before_at
+        FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+      `).get(viewerId, peer_id) as
+        | {
+            peer_nickname: string;
+            folder: string;
+            is_pinned: number;
+            is_marked_unread: number;
+            label: string;
+            mute_messages: number;
+            mute_calls: number;
+            reminder_at: number | null;
+            reminder_note: string;
+            deleted_before_at: number;
+          }
+        | undefined;
+
+      const deletedBeforeAt = pref?.deleted_before_at ?? 0;
+
       const last = db.prepare(`
-        SELECT id, sender_id, body, shared_post_id, media_kind, view_once, is_whisper, unsent_at, created_at
+        SELECT id, sender_id, body, shared_post_id, shared_chronicle_id, media_kind, view_once, is_whisper, unsent_at, read_at, created_at
         FROM messages
-        WHERE (sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?)
+        WHERE ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
+          AND created_at > ?
         ORDER BY created_at DESC
         LIMIT 1
-      `).get(viewerId, peer_id, peer_id, viewerId) as {
-        id: number; sender_id: number; body: string; shared_post_id: number | null;
-        media_kind: 'image' | 'video' | 'audio' | null; view_once: number; is_whisper: number; unsent_at: number | null; created_at: number;
-      };
+      `).get(viewerId, peer_id, peer_id, viewerId, deletedBeforeAt) as {
+        id: number; sender_id: number; body: string; shared_post_id: number | null; shared_chronicle_id: number | null;
+        media_kind: 'image' | 'video' | 'audio' | null; view_once: number; is_whisper: number; unsent_at: number | null; read_at: number | null; created_at: number;
+      } | undefined;
+      if (!last) return null;
 
       const unread = db.prepare(`
         SELECT COUNT(*) AS cnt FROM messages
-        WHERE sender_id = ? AND receiver_id = ? AND read_at IS NULL AND unsent_at IS NULL
-      `).get(peer_id, viewerId) as { cnt: number };
-
-      const pref = db.prepare(`
-        SELECT peer_nickname FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
-      `).get(viewerId, peer_id) as { peer_nickname: string } | undefined;
+        WHERE sender_id = ? AND receiver_id = ? AND read_at IS NULL AND unsent_at IS NULL AND created_at > ?
+      `).get(peer_id, viewerId, deletedBeforeAt) as { cnt: number };
 
       const streakDays = computePairStreakDays(db, viewerId, peer_id);
-      const isBot = peer.username.toLowerCase() === 'nano_ai' || peer.username.toLowerCase() === 'nanobot';
+      const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(peer.username.toLowerCase());
       const canSeeActivity = peer.show_activity !== 0;
       const now = Date.now();
       const isOnline = isBot || (canSeeActivity && peer.last_active_at > 0 && now - peer.last_active_at < 120_000);
@@ -149,24 +185,40 @@ router.get('/conversations', requireAuth, (req: AuthedRequest, res) => {
             ? 'Message unsent'
             : last.is_whisper === 1
               ? 'Whisper message'
-              : last.body || (last.shared_post_id
-                ? 'Shared a post'
-                : last.view_once === 1 && last.media_kind
-                  ? `Sent a view-once ${last.media_kind === 'video' ? 'video' : 'photo'}`
-                  : last.media_kind === 'audio'
-                    ? 'Voice message'
-                    : last.media_kind
-                      ? `Sent a ${last.media_kind === 'image' ? 'photo' : last.media_kind}`
-                      : ''),
+              : last.body || (last.shared_chronicle_id
+                ? 'Shared a Chronicle'
+                : last.shared_post_id
+                  ? 'Shared a post'
+                  : last.view_once === 1 && last.media_kind
+                    ? `Sent a view-once ${last.media_kind === 'video' ? 'video' : 'photo'}`
+                    : last.media_kind === 'audio'
+                      ? 'Voice message'
+                      : last.media_kind
+                        ? `Sent a ${last.media_kind === 'image' ? 'photo' : last.media_kind}`
+                        : ''),
           createdAt: last.created_at,
+          readAt: last.sender_id === viewerId && canSeeActivity ? last.read_at : null,
         },
         unreadCount: unread.cnt,
         streakDays,
         peerNickname: pref?.peer_nickname || '',
+        folder: pref?.folder === 'general' ? 'general' : 'primary',
+        isPinned: pref?.is_pinned === 1,
+        isMarkedUnread: pref?.is_marked_unread === 1,
+        label: pref?.label || '',
+        muteMessages: pref?.mute_messages === 1,
+        muteCalls: pref?.mute_calls === 1,
+        reminderAt: pref?.reminder_at ?? null,
+        reminderNote: pref?.reminder_note || '',
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null)
-    .sort((a, b) => b.lastMessage.createdAt - a.lastMessage.createdAt);
+    .sort((a, b) => {
+      if (Boolean(a.isPinned) !== Boolean(b.isPinned)) {
+        return a.isPinned ? -1 : 1;
+      }
+      return b.lastMessage.createdAt - a.lastMessage.createdAt;
+    });
 
   res.json({ conversations });
 });
@@ -223,38 +275,83 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  if (req.user!.show_activity !== 0) {
+  const myPref = db.prepare(`
+    SELECT theme_id, custom_bg_url, peer_nickname, whisper_mode, folder, is_pinned, is_marked_unread, label, mute_messages, mute_calls, reminder_at, reminder_note, deleted_before_at
+    FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+  `).get(viewerId, peerId) as
+    | {
+        theme_id: string;
+        custom_bg_url: string;
+        peer_nickname: string;
+        whisper_mode: number;
+        folder: string;
+        is_pinned: number;
+        is_marked_unread: number;
+        label: string;
+        mute_messages: number;
+        mute_calls: number;
+        reminder_at: number | null;
+        reminder_note: string;
+        deleted_before_at: number;
+      }
+    | undefined;
+
+  if (myPref?.is_marked_unread === 1) {
     db.prepare(`
+      UPDATE dm_thread_prefs SET is_marked_unread = 0, updated_at = ?
+      WHERE owner_user_id = ? AND peer_id = ?
+    `).run(Date.now(), viewerId, peerId);
+  }
+
+  const deletedBeforeAt = myPref?.deleted_before_at ?? 0;
+
+  if (req.user!.show_activity !== 0) {
+    const readAt = Date.now();
+    const info = db.prepare(`
       UPDATE messages SET read_at = ?
       WHERE sender_id = ? AND receiver_id = ? AND read_at IS NULL
-    `).run(Date.now(), peerId, viewerId);
+    `).run(readAt, peerId, viewerId);
+    if (info.changes > 0) {
+      emitRealtimeEvent([peerId], 'dm:read', { peerId: viewerId, readAt });
+    }
   }
 
   const rows = db.prepare(`
     SELECT
-      m.id, m.sender_id, m.receiver_id, m.body, m.shared_post_id, m.created_at,
+      m.id, m.sender_id, m.receiver_id, m.body, m.shared_post_id, m.shared_chronicle_id, m.created_at,
       m.edited_at, m.unsent_at, m.reply_to_id, m.media_url, m.media_kind, m.view_once, m.viewed_once_at,
-      m.is_whisper, m.whisper_revealed_at, m.read_at,
+      m.is_whisper, m.whisper_revealed_at, m.is_forwarded, m.read_at,
       reply.body AS reply_body, reply.sender_id AS reply_sender_id, reply.unsent_at AS reply_unsent_at,
       p.post_type AS shared_post_type,
       p.caption AS shared_caption,
       p.media_url AS shared_media_url,
       p.media_kind AS shared_media_kind,
       pu.username AS shared_author_username,
-      pu.avatar_url AS shared_author_avatar
+      pu.avatar_url AS shared_author_avatar,
+      sc.caption AS shared_chronicle_caption,
+      sc.media_url AS shared_chronicle_media_url,
+      sc.media_kind AS shared_chronicle_media_kind,
+      sc.expires_at AS shared_chronicle_expires_at,
+      scu.username AS shared_chronicle_author_username,
+      scu.display_name AS shared_chronicle_author_display_name,
+      scu.avatar_url AS shared_chronicle_author_avatar
     FROM messages m
     LEFT JOIN messages reply ON reply.id = m.reply_to_id
     LEFT JOIN posts p ON p.id = m.shared_post_id
     LEFT JOIN users pu ON pu.id = p.user_id
-    WHERE (m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?)
+    LEFT JOIN chronicles sc ON sc.id = m.shared_chronicle_id
+    LEFT JOIN users scu ON scu.id = sc.user_id
+    WHERE ((m.sender_id = ? AND m.receiver_id = ?) OR (m.sender_id = ? AND m.receiver_id = ?))
+      AND m.created_at > ?
     ORDER BY m.created_at ASC
     LIMIT 200
-  `).all(viewerId, peerId, peerId, viewerId) as Array<{
+  `).all(viewerId, peerId, peerId, viewerId, deletedBeforeAt) as Array<{
     id: number;
     sender_id: number;
     receiver_id: number;
     body: string;
     shared_post_id: number | null;
+    shared_chronicle_id: number | null;
     created_at: number;
     shared_post_type: 'post' | 'insight' | null;
     shared_caption: string | null;
@@ -262,6 +359,13 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     shared_media_kind: 'image' | 'video' | null;
     shared_author_username: string | null;
     shared_author_avatar: string | null;
+    shared_chronicle_caption: string | null;
+    shared_chronicle_media_url: string | null;
+    shared_chronicle_media_kind: 'image' | 'video' | null;
+    shared_chronicle_expires_at: number | null;
+    shared_chronicle_author_username: string | null;
+    shared_chronicle_author_display_name: string | null;
+    shared_chronicle_author_avatar: string | null;
     edited_at: number | null;
     unsent_at: number | null;
     reply_to_id: number | null;
@@ -271,6 +375,7 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     viewed_once_at: number | null;
     is_whisper: number;
     whisper_revealed_at: number | null;
+    is_forwarded: number;
     read_at: number | null;
     reply_body: string | null;
     reply_sender_id: number | null;
@@ -292,18 +397,13 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     WHERE t.user_id = ? AND t.peer_id = ? AND t.updated_at > ?
   `).get(peerId, viewerId, Date.now() - 8000);
 
-  const myPref = db.prepare(`
-    SELECT theme_id, peer_nickname, whisper_mode
-    FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
-  `).get(viewerId, peerId) as { theme_id: string; peer_nickname: string; whisper_mode: number } | undefined;
-
   const peerPref = db.prepare(`
     SELECT peer_nickname FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
   `).get(peerId, viewerId) as { peer_nickname: string } | undefined;
 
   const streakDays = computePairStreakDays(db, viewerId, peerId);
   const now = Date.now();
-  const isBot = peer.username.toLowerCase() === 'nano_ai' || peer.username.toLowerCase() === 'nanobot';
+  const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(peer.username.toLowerCase());
   const canSeeActivity = peer.show_activity !== 0;
   const isOnline = isBot || (canSeeActivity && peer.last_active_at > 0 && now - peer.last_active_at < 120_000);
   const lastActiveAt = isBot ? now : canSeeActivity && peer.last_active_at > 0 ? peer.last_active_at : null;
@@ -323,9 +423,18 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
     streakDays,
     threadPrefs: {
       themeId: myPref?.theme_id || 'berry',
+      customBgUrl: myPref?.custom_bg_url || '',
       peerNickname: myPref?.peer_nickname || '',
       myNickname: peerPref?.peer_nickname || '',
       whisperMode: myPref?.whisper_mode === 1,
+      folder: myPref?.folder === 'general' ? 'general' : 'primary',
+      isPinned: myPref?.is_pinned === 1,
+      isMarkedUnread: false,
+      label: myPref?.label || '',
+      muteMessages: myPref?.mute_messages === 1,
+      muteCalls: myPref?.mute_calls === 1,
+      reminderAt: myPref?.reminder_at ?? null,
+      reminderNote: myPref?.reminder_note || '',
     },
     messages: rows.map((r) => ({
       id: r.id,
@@ -348,6 +457,7 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
       viewedOnceAt: r.viewed_once_at ?? null,
       isWhisper: r.is_whisper === 1,
       whisperRevealedAt: r.whisper_revealed_at ?? null,
+      isForwarded: r.is_forwarded === 1,
       reactions: reactionRows
         .filter((reaction) => reaction.message_id === r.id)
         .reduce<Array<{ emoji: string; count: number; reactedByMe: boolean }>>((items, reaction) => {
@@ -374,6 +484,18 @@ router.get('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
             authorAvatarUrl: r.shared_author_avatar || '',
           }
         : null,
+      sharedChronicle: r.shared_chronicle_id
+        ? {
+            id: r.shared_chronicle_id,
+            caption: r.shared_chronicle_caption || '',
+            mediaUrl: r.shared_chronicle_media_url || '',
+            mediaKind: r.shared_chronicle_media_kind || 'image',
+            authorUsername: r.shared_chronicle_author_username || 'user',
+            authorDisplayName: r.shared_chronicle_author_display_name || r.shared_chronicle_author_username || 'Member',
+            authorAvatarUrl: r.shared_chronicle_author_avatar || '',
+            expired: !r.shared_chronicle_expires_at || r.shared_chronicle_expires_at <= now,
+          }
+        : null,
     })),
   });
 });
@@ -395,23 +517,92 @@ router.patch('/thread/:peerId/prefs', requireAuth, (req: AuthedRequest, res) => 
   }
 
   const existing = db.prepare(`
-    SELECT theme_id, peer_nickname, whisper_mode
+    SELECT theme_id, custom_bg_url, peer_nickname, whisper_mode, folder, is_pinned, is_marked_unread, label, mute_messages, mute_calls, reminder_at, reminder_note, deleted_before_at
     FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
-  `).get(viewerId, peerId) as { theme_id: string; peer_nickname: string; whisper_mode: number } | undefined;
+  `).get(viewerId, peerId) as
+    | {
+        theme_id: string;
+        custom_bg_url: string;
+        peer_nickname: string;
+        whisper_mode: number;
+        folder: string;
+        is_pinned: number;
+        is_marked_unread: number;
+        label: string;
+        mute_messages: number;
+        mute_calls: number;
+        reminder_at: number | null;
+        reminder_note: string;
+        deleted_before_at: number;
+      }
+    | undefined;
 
   const nextTheme = parsed.data.themeId ?? existing?.theme_id ?? 'berry';
+  const nextCustomBgUrl = parsed.data.customBgUrl !== undefined ? parsed.data.customBgUrl : existing?.custom_bg_url ?? '';
   const nextNick = parsed.data.peerNickname !== undefined ? parsed.data.peerNickname : existing?.peer_nickname ?? '';
   const nextWhisper = parsed.data.whisperMode !== undefined ? (parsed.data.whisperMode ? 1 : 0) : existing?.whisper_mode ?? 0;
+  const nextFolder = parsed.data.folder ?? (existing?.folder === 'general' ? 'general' : 'primary');
+  const nextPinned = parsed.data.isPinned !== undefined ? (parsed.data.isPinned ? 1 : 0) : existing?.is_pinned ?? 0;
+  const nextUnread = parsed.data.isMarkedUnread !== undefined ? (parsed.data.isMarkedUnread ? 1 : 0) : existing?.is_marked_unread ?? 0;
+  const nextLabel = parsed.data.label !== undefined ? parsed.data.label : existing?.label ?? '';
+  const nextMuteMessages = parsed.data.muteMessages !== undefined ? (parsed.data.muteMessages ? 1 : 0) : existing?.mute_messages ?? 0;
+  const nextMuteCalls = parsed.data.muteCalls !== undefined ? (parsed.data.muteCalls ? 1 : 0) : existing?.mute_calls ?? 0;
+  const nextReminderAt = parsed.data.reminderAt !== undefined ? parsed.data.reminderAt : existing?.reminder_at ?? null;
+  const nextReminderNote =
+    parsed.data.reminderNote !== undefined
+      ? parsed.data.reminderNote
+      : nextReminderAt === null
+        ? ''
+        : existing?.reminder_note ?? '';
 
+  const now = Date.now();
   db.prepare(`
-    INSERT INTO dm_thread_prefs (owner_user_id, peer_id, theme_id, peer_nickname, whisper_mode, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO dm_thread_prefs (
+      owner_user_id, peer_id, theme_id, custom_bg_url, peer_nickname, whisper_mode,
+      folder, is_pinned, is_marked_unread, label, mute_messages, mute_calls,
+      reminder_at, reminder_note, deleted_before_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(owner_user_id, peer_id) DO UPDATE SET
       theme_id = excluded.theme_id,
+      custom_bg_url = excluded.custom_bg_url,
       peer_nickname = excluded.peer_nickname,
       whisper_mode = excluded.whisper_mode,
+      folder = excluded.folder,
+      is_pinned = excluded.is_pinned,
+      is_marked_unread = excluded.is_marked_unread,
+      label = excluded.label,
+      mute_messages = excluded.mute_messages,
+      mute_calls = excluded.mute_calls,
+      reminder_at = excluded.reminder_at,
+      reminder_note = excluded.reminder_note,
       updated_at = excluded.updated_at
-  `).run(viewerId, peerId, nextTheme, nextNick, nextWhisper, Date.now());
+  `).run(
+    viewerId,
+    peerId,
+    nextTheme,
+    nextCustomBgUrl,
+    nextNick,
+    nextWhisper,
+    nextFolder,
+    nextPinned,
+    nextUnread,
+    nextLabel,
+    nextMuteMessages,
+    nextMuteCalls,
+    nextReminderAt,
+    nextReminderNote,
+    existing?.deleted_before_at ?? 0,
+    now
+  );
+
+  // If user explicitly marks conversation as read, clear unread message flags too
+  if (parsed.data.isMarkedUnread === false) {
+    db.prepare(`
+      UPDATE messages SET read_at = COALESCE(read_at, ?)
+      WHERE sender_id = ? AND receiver_id = ? AND read_at IS NULL
+    `).run(now, peerId, viewerId);
+  }
 
   const peerPref = db.prepare(`
     SELECT peer_nickname FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
@@ -420,25 +611,68 @@ router.patch('/thread/:peerId/prefs', requireAuth, (req: AuthedRequest, res) => 
   res.json({
     threadPrefs: {
       themeId: nextTheme,
+      customBgUrl: nextCustomBgUrl,
       peerNickname: nextNick,
       myNickname: peerPref?.peer_nickname || '',
       whisperMode: nextWhisper === 1,
+      folder: nextFolder,
+      isPinned: nextPinned === 1,
+      isMarkedUnread: nextUnread === 1,
+      label: nextLabel,
+      muteMessages: nextMuteMessages === 1,
+      muteCalls: nextMuteCalls === 1,
+      reminderAt: nextReminderAt,
+      reminderNote: nextReminderNote,
     },
   });
 });
 
+// DELETE /api/messages/thread/:peerId — delete conversation from the current user's inbox only
+router.delete('/thread/:peerId', requireAuth, (req: AuthedRequest, res) => {
+  const peerId = Number(req.params.peerId);
+  if (!Number.isInteger(peerId) || peerId <= 0 || peerId === req.user!.id) {
+    res.status(400).json({ error: 'Invalid user ID.' });
+    return;
+  }
+
+  const db = getDb();
+  const viewerId = req.user!.id;
+  const now = Date.now();
+
+  db.prepare(`
+    INSERT INTO dm_thread_prefs (
+      owner_user_id, peer_id, is_pinned, is_marked_unread, reminder_at, reminder_note, deleted_before_at, updated_at
+    )
+    VALUES (?, ?, 0, 0, NULL, '', ?, ?)
+    ON CONFLICT(owner_user_id, peer_id) DO UPDATE SET
+      is_pinned = 0,
+      is_marked_unread = 0,
+      reminder_at = NULL,
+      reminder_note = '',
+      deleted_before_at = excluded.deleted_before_at,
+      updated_at = excluded.updated_at
+  `).run(viewerId, peerId, now, now);
+
+  db.prepare(`
+    UPDATE messages SET read_at = COALESCE(read_at, ?)
+    WHERE sender_id = ? AND receiver_id = ? AND read_at IS NULL
+  `).run(now, peerId, viewerId);
+
+  res.json({ deleted: true, deletedBeforeAt: now });
+});
+
 // POST /api/messages
-router.post('/', requireAuth, (req: AuthedRequest, res) => {
+router.post('/', requireAuth, async (req: AuthedRequest, res) => {
   const parsed = sendMessageSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Invalid message payload.' });
     return;
   }
 
-  const { receiverId, body, sharedPostId, replyToId, mediaUrl, mediaKind, viewOnce, isWhisper } = parsed.data;
+  const { receiverId, body, sharedPostId, sharedChronicleId, replyToId, mediaUrl, mediaKind, viewOnce, isWhisper, isForwarded } = parsed.data;
   const isViewOnce = Boolean(viewOnce && mediaUrl && (mediaKind === 'image' || mediaKind === 'video'));
-  if (!body && !sharedPostId && !mediaUrl) {
-    res.status(400).json({ error: 'Write a message or attach media or a post to share.' });
+  if (!body && !sharedPostId && !sharedChronicleId && !mediaUrl) {
+    res.status(400).json({ error: 'Write a message or attach media, a post, or a Chronicle to share.' });
     return;
   }
   if (receiverId === req.user!.id) {
@@ -511,11 +745,59 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
     };
   }
 
+  let sharedChronicle: {
+    id: number;
+    caption: string;
+    mediaUrl: string;
+    mediaKind: 'image' | 'video';
+    authorUsername: string;
+    authorDisplayName: string;
+    authorAvatarUrl: string;
+    expired: boolean;
+  } | null = null;
+
+  if (sharedChronicleId) {
+    const sc = db.prepare(`
+      SELECT sc.id, sc.caption, sc.media_url, sc.media_kind, sc.expires_at,
+             u.username, u.display_name, u.avatar_url
+      FROM chronicles sc
+      JOIN users u ON u.id = sc.user_id
+      WHERE sc.id = ?
+    `).get(sharedChronicleId) as
+      | {
+          id: number;
+          caption: string;
+          media_url: string;
+          media_kind: 'image' | 'video';
+          expires_at: number;
+          username: string;
+          display_name: string;
+          avatar_url: string;
+        }
+      | undefined;
+
+    if (!sc) {
+      res.status(404).json({ error: 'The Chronicle you tried to share no longer exists.' });
+      return;
+    }
+
+    sharedChronicle = {
+      id: sc.id,
+      caption: sc.caption,
+      mediaUrl: sc.media_url,
+      mediaKind: sc.media_kind,
+      authorUsername: sc.username,
+      authorDisplayName: sc.display_name || sc.username,
+      authorAvatarUrl: sc.avatar_url,
+      expired: sc.expires_at <= Date.now(),
+    };
+  }
+
   const now = Date.now();
   const info = db.prepare(`
-    INSERT INTO messages (sender_id, receiver_id, body, shared_post_id, reply_to_id, media_url, media_kind, view_once, is_whisper, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(req.user!.id, receiverId, body, sharedPostId || null, replyTo?.id || null, mediaUrl || null, mediaKind || null, isViewOnce ? 1 : 0, isWhisper ? 1 : 0, now);
+    INSERT INTO messages (sender_id, receiver_id, body, shared_post_id, shared_chronicle_id, reply_to_id, media_url, media_kind, view_once, is_whisper, is_forwarded, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(req.user!.id, receiverId, body, sharedPostId || null, sharedChronicleId || null, replyTo?.id || null, mediaUrl || null, mediaKind || null, isViewOnce ? 1 : 0, isWhisper ? 1 : 0, isForwarded ? 1 : 0, now);
 
   if (sharedPostId) {
     recordActivityLog({
@@ -545,52 +827,87 @@ router.post('/', requireAuth, (req: AuthedRequest, res) => {
 
   const messageId = Number(info.lastInsertRowid);
   const recipientIsNanoBot = isNanoBotUserId(receiverId);
+  let inlineBotReply: Awaited<ReturnType<typeof triggerNanoBotReply>> = null;
 
   if (recipientIsNanoBot) {
-    // Mark user's message as read instantly and trigger self-aware Nano AI response asynchronously
+    // Mark user's message as read instantly and race Nano AI for an instant inline reply
     db.prepare('UPDATE messages SET read_at = ? WHERE id = ?').run(now, messageId);
-    void triggerNanoBotReply({
+    const botPromise = triggerNanoBotReply({
       viewerId: req.user!.id,
       viewerMessageId: messageId,
       userText: body,
       mediaKind: mediaKind ?? null,
+      mediaUrl: mediaUrl ?? null,
       hasSharedPost: Boolean(sharedPostId),
-    });
+      sharedPostId: sharedPostId ?? null,
+      responseMode: parsed.data.aiMode ?? 'fast',
+    }).catch(() => null);
+    inlineBotReply = await Promise.race([
+      botPromise,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 2200)),
+    ]);
   } else {
-    createAndPushNotification({
-      recipientId: receiverId,
-      actorId: req.user!.id,
-      type: sharedPostId && !body ? 'share' : 'message',
-      title: sharedPostId && !body
-        ? `${req.user!.username} shared a ${sharedPost?.postType === 'insight' ? 'Insight' : 'post'}`
-        : `${req.user!.username} sent you a message`,
-      body: notifBody,
-      targetUrl: `/messages?peer=${req.user!.id}`,
-      postId: sharedPostId ?? null,
-    });
+    const recipientPref = db.prepare(`
+      SELECT mute_messages FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?
+    `).get(receiverId, req.user!.id) as { mute_messages: number } | undefined;
+    if (recipientPref?.mute_messages !== 1) {
+      createAndPushNotification({
+        recipientId: receiverId,
+        actorId: req.user!.id,
+        type: sharedPostId && !body ? 'share' : 'message',
+        title: sharedPostId && !body
+          ? `${req.user!.username} shared a ${sharedPost?.postType === 'insight' ? 'Insight' : 'post'}`
+          : `${req.user!.username} sent you a message`,
+        body: notifBody,
+        targetUrl: `/messages?peer=${req.user!.id}`,
+        postId: sharedPostId ?? null,
+      });
+    }
   }
 
+  const outgoingMessage = {
+    id: messageId,
+    fromSelf: true,
+    body,
+    createdAt: now,
+    editedAt: null,
+    isUnsent: false,
+    readAt: recipientIsNanoBot ? now : null,
+    replyTo: replyTo
+      ? { id: replyTo.id, body: replyTo.body, fromSelf: replyTo.sender_id === req.user!.id }
+      : null,
+    mediaUrl: isViewOnce ? null : mediaUrl || null,
+    mediaKind: mediaKind || null,
+    viewOnce: isViewOnce,
+    viewedOnceAt: null,
+    isWhisper: Boolean(isWhisper),
+    whisperRevealedAt: null,
+    isForwarded: Boolean(isForwarded),
+    reactions: [],
+    sharedPost,
+    sharedChronicle,
+  };
+
+  if (!recipientIsNanoBot) {
+    emitRealtimeEvent([receiverId], 'dm:new', {
+      peerId: req.user!.id,
+      message: {
+        ...outgoingMessage,
+        fromSelf: false,
+        replyTo: replyTo
+          ? { id: replyTo.id, body: replyTo.body, fromSelf: replyTo.sender_id === receiverId }
+          : null,
+      },
+    });
+  }
+  emitRealtimeEvent([req.user!.id], 'dm:new', {
+    peerId: receiverId,
+    message: outgoingMessage,
+  });
+
   res.status(201).json({
-    message: {
-      id: messageId,
-      fromSelf: true,
-      body,
-      createdAt: now,
-      editedAt: null,
-      isUnsent: false,
-      readAt: recipientIsNanoBot ? now : null,
-      replyTo: replyTo
-        ? { id: replyTo.id, body: replyTo.body, fromSelf: replyTo.sender_id === req.user!.id }
-        : null,
-      mediaUrl: isViewOnce ? null : mediaUrl || null,
-      mediaKind: mediaKind || null,
-      viewOnce: isViewOnce,
-      viewedOnceAt: null,
-      isWhisper: Boolean(isWhisper),
-      whisperRevealedAt: null,
-      reactions: [],
-      sharedPost,
-    },
+    message: outgoingMessage,
+    ...(inlineBotReply ? { botReply: inlineBotReply } : {}),
   });
 });
 
@@ -805,8 +1122,10 @@ router.post('/typing/:peerId', requireAuth, (req: AuthedRequest, res) => {
       INSERT INTO message_typing (user_id, peer_id, updated_at) VALUES (?, ?, ?)
       ON CONFLICT(user_id, peer_id) DO UPDATE SET updated_at = excluded.updated_at
     `).run(req.user!.id, peerId, Date.now());
+    emitRealtimeEvent([peerId], 'dm:typing', { peerId: req.user!.id, isTyping: true });
   } else {
     db.prepare('DELETE FROM message_typing WHERE user_id = ? AND peer_id = ?').run(req.user!.id, peerId);
+    emitRealtimeEvent([peerId], 'dm:typing', { peerId: req.user!.id, isTyping: false });
   }
   res.status(204).end();
 });

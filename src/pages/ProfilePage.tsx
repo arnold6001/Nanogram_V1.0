@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { buildPublicUrl } from '../lib/appUrl';
 import {
   Archive,
   AtSign,
@@ -24,6 +25,7 @@ import {
   Play,
   Plus,
   Repeat2,
+  Search,
   Share2,
   ShieldOff,
   Sparkles,
@@ -40,6 +42,7 @@ import { MediaFrame } from '../components/MediaFrame';
 import { PresenceCornerBadge } from '../components/PresenceBadge';
 import { SongPickerSheet, type MusicTrack } from '../components/SongPickerSheet';
 import { UserListModal } from '../components/UserListModal';
+import { UsernameChangeControl } from '../components/UsernameChangeControl';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
@@ -197,6 +200,8 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
   const [confirmDeleteChronicleId, setConfirmDeleteChronicleId] = useState<number | null>(null);
   const [confirmBlock, setConfirmBlock] = useState(false);
   const [gridSort, setGridSort] = useState<'latest' | 'liked' | 'discussed'>('latest');
+  const [gridQuery, setGridQuery] = useState('');
+  const [gridKind, setGridKind] = useState<'all' | 'image' | 'video' | 'poll'>('all');
   const [reportReason, setReportReason] = useState<'spam' | 'harassment' | 'hate_or_abuse' | 'impersonation' | 'other'>('other');
   const [actionBusy, setActionBusy] = useState(false);
 
@@ -572,7 +577,17 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
   const rawActiveItems =
     tab === 'posts' ? posts : tab === 'reposts' ? reposts : tab === 'insights' ? insights : tagged;
   const activeItems = useMemo(() => {
-    const copy = [...rawActiveItems];
+    const q = gridQuery.trim().toLowerCase();
+    const copy = rawActiveItems.filter((item) => {
+      if (gridKind === 'image' && item.mediaKind !== 'image') return false;
+      if (gridKind === 'video' && item.mediaKind !== 'video') return false;
+      if (gridKind === 'poll' && !item.poll) return false;
+      if (q) {
+        const hay = `${item.caption || ''} ${item.location || ''} ${item.audioTitle || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
     if (gridSort === 'liked') {
       copy.sort((a, b) => b.likesCount - a.likesCount || b.createdAt - a.createdAt);
     } else if (gridSort === 'discussed') {
@@ -581,7 +596,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
       copy.sort((a, b) => (b.isPinned ? 1 : 0) - (a.isPinned ? 1 : 0) || b.createdAt - a.createdAt);
     }
     return copy;
-  }, [rawActiveItems, gridSort]);
+  }, [rawActiveItems, gridSort, gridQuery, gridKind]);
 
   const totalLikesReceived = useMemo(
     () => [...posts, ...insights].reduce((sum, item) => sum + (item.likesCount || 0), 0),
@@ -647,7 +662,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
     );
   }
 
-  const profileShareUrl = `${window.location.origin}/profile/${encodeURIComponent(profile.username)}`;
+  const profileShareUrl = buildPublicUrl(`/profile/${encodeURIComponent(profile.username)}`);
 
   const handleCopyProfileLink = async () => {
     try {
@@ -853,7 +868,13 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                 name={profile.displayName}
                 size="xl"
                 ring={Boolean(activeChronicleGroup)}
-                ringColor="green"
+                ringColor={
+                  !activeChronicleGroup ||
+                  profile.isSelf ||
+                  activeChronicleGroup.items.some((item) => !item.hasViewed)
+                    ? 'green'
+                    : 'muted'
+                }
               />
             </button>
             {profile.isSelf ? (
@@ -874,14 +895,21 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
               <PresenceCornerBadge
                 isOnline={profile.isOnline}
                 lastActiveAt={profile.lastActiveAt}
-                isBot={['nano_ai', 'nanobot'].includes(profile.username.toLowerCase())}
+                isBot={['nano_ai', 'nanobot', 'nanogram_official'].includes(profile.username.toLowerCase())}
                 size="lg"
               />
             )}
           </div>
 
           <div className="flex-1 min-w-0 space-y-2.5">
-            <div className="text-base font-bold truncate">{profile.displayName}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-base font-bold truncate">{profile.displayName}</div>
+              {!profile.isSelf && profile.nantagsViewer && (
+                <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold ng-surface-alt border ng-border ng-muted shrink-0">
+                  Nantags you
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-3 gap-2 max-w-xs">
               <div>
                 <div className="text-lg font-bold font-mono-num leading-tight">
@@ -934,7 +962,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
               const presence = formatPresenceStatus(
                 profile.isOnline,
                 profile.lastActiveAt,
-                ['nano_ai', 'nanobot'].includes(profile.username.toLowerCase())
+                ['nano_ai', 'nanobot', 'nanogram_official'].includes(profile.username.toLowerCase())
               );
               if (!presence) return null;
               return (
@@ -1335,7 +1363,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
             )
           ) : (tab === 'tagged' && taggedLoading) || (tab === 'reposts' && repostsLoading) ? (
             <div className="py-16 text-center text-sm ng-muted">Loading...</div>
-          ) : activeItems.length === 0 ? (
+          ) : rawActiveItems.length === 0 ? (
             <div className="py-14 text-center space-y-3">
               <p className="font-display text-lg font-bold">
                 {tab === 'posts'
@@ -1358,7 +1386,55 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
             </div>
           ) : (
             <div className="space-y-3">
-              {activeItems.length >= 2 && (
+              {rawActiveItems.length >= 4 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[160px]">
+                    <Search className="w-3.5 h-3.5 ng-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={gridQuery}
+                      onChange={(e) => setGridQuery(e.target.value)}
+                      placeholder={`Filter ${tab}...`}
+                      className="w-full pl-8 pr-7 py-1.5 rounded-lg border ng-border ng-surface-alt text-xs outline-none min-h-[34px]"
+                      style={{ color: 'var(--ng-text)' }}
+                    />
+                    {gridQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setGridQuery('')}
+                        aria-label="Clear filter"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 ng-muted hover:opacity-100"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                    {(
+                      [
+                        { id: 'all', label: 'All' },
+                        { id: 'image', label: 'Photos' },
+                        { id: 'video', label: 'Videos' },
+                        { id: 'poll', label: 'Polls' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setGridKind(opt.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border transition-colors whitespace-nowrap ${
+                          gridKind === opt.id
+                            ? 'bg-[var(--ng-accent)] text-[var(--ng-accent-fg)] border-transparent'
+                            : 'ng-surface-alt ng-border ng-muted'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {rawActiveItems.length >= 2 && (
                 <div className="flex items-center justify-end gap-1.5">
                   {(
                     [
@@ -1382,6 +1458,22 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                   ))}
                 </div>
               )}
+              {activeItems.length === 0 ? (
+                <div className="py-10 text-center space-y-2">
+                  <p className="text-xs ng-muted">No matching items in this tab.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGridQuery('');
+                      setGridKind('all');
+                    }}
+                    className="text-xs font-semibold hover:underline"
+                    style={{ color: 'var(--ng-brand-blue)' }}
+                  >
+                    Reset filters
+                  </button>
+                </div>
+              ) : (
               <div className="grid grid-cols-3 gap-1 sm:gap-2">
                 {activeItems.map((item) => (
                   <button
@@ -1417,6 +1509,7 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                   </button>
                 ))}
               </div>
+              )}
             </div>
           )}
         </div>
@@ -1698,6 +1791,10 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
         <ChronicleViewer
           groups={[activeChronicleGroup]}
           initialGroupIndex={0}
+          initialItemIndex={Math.max(
+            0,
+            activeChronicleGroup.items.findIndex((item) => !item.hasViewed)
+          )}
           onClose={() => setProfileChronicleOpen(false)}
           onNavigateProfile={(uname) => {
             setProfileChronicleOpen(false);
@@ -1754,6 +1851,14 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
                 <X className="w-5 h-5" />
               </button>
             </div>
+            <UsernameChangeControl
+              currentUsername={profile.username}
+              onUpdated={(newUsername) => {
+                setProfile((prev) => (prev ? { ...prev, username: newUsername } : prev));
+                updateUser({ username: newUsername });
+                onNavigate(`/profile/${encodeURIComponent(newUsername)}`);
+              }}
+            />
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="space-y-1">
                 <label className="text-xs font-semibold ng-muted">Display Name</label>
@@ -2087,3 +2192,4 @@ export function ProfilePage({ username, onNavigate, onStartMessage, onOpenCreate
     </div>
   );
 }
+

@@ -2,52 +2,56 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --ng-bg: #fafafa;
-  --ng-surface: #ffffff;
-  --ng-surface-alt: #f2f3f5;
-  --ng-border: #e4e4e7;
-  --ng-border-subtle: #ededf0;
-  --ng-text: #0f0f12;
-  --ng-text-muted: #65676f;
-  --ng-accent: #0f0f12;
-  --ng-accent-fg: #ffffff;
-  --ng-accent-soft: #f0f0f3;
-  --ng-brand-blue: #0095f6;
-  --ng-brand-blue-hover: #1877f2;
+  --ng-bg: #F4F8FF;
+  --ng-surface: #FFFFFF;
+  --ng-surface-alt: #EAF1FF;
+  --ng-border: #D4E2FF;
+  --ng-border-subtle: #E5EEFF;
+  --ng-text: #0B0D1E;
+  --ng-text-muted: #52607E;
+  --ng-accent: #1D63FF;
+  --ng-accent-fg: #FFFFFF;
+  --ng-accent-soft: rgba(29, 99, 255, 0.1);
+  --ng-brand-blue: #1D63FF;
+  --ng-brand-blue-hover: #1450DB;
+  --ng-cyan: #00D4FF;
+  --ng-accent-gradient: linear-gradient(135deg, #1D63FF 0%, #00D4FF 100%);
   --ng-like: #ff3040;
-  --ng-ring: linear-gradient(135deg, #feda75 0%, #fa7e1e 28%, #d62976 60%, #962fbf 85%, #4f5bd5 100%);
+  --ng-ring: linear-gradient(135deg, #00E5FF 0%, #2979FF 52%, #536DFE 100%);
   --ng-danger: #dc2626;
   --ng-danger-bg: #fee2e2;
-  --ng-ok: #15803d;
-  --ng-ok-bg: #dcfce7;
+  --ng-ok: #059669;
+  --ng-ok-bg: #d1fae5;
   --ng-warn: #b45309;
   --ng-warn-bg: #fef3c7;
-  --ng-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  --ng-shadow: 0 4px 18px rgba(29, 99, 255, 0.06);
   color-scheme: light;
 }
 
 .dark {
-  --ng-bg: #0b1014;
-  --ng-surface: #0f1419;
-  --ng-surface-alt: #1d232a;
-  --ng-border: #232a32;
-  --ng-border-subtle: #181e24;
-  --ng-text: #f5f7fa;
-  --ng-text-muted: #8e98a4;
-  --ng-accent: #f5f7fa;
-  --ng-accent-fg: #0b1014;
-  --ng-accent-soft: #252c34;
-  --ng-brand-blue: #5b9bff;
-  --ng-brand-blue-hover: #75acff;
+  --ng-bg: #0B0D1E;
+  --ng-surface: #131733;
+  --ng-surface-alt: #1A2045;
+  --ng-border: rgba(0, 212, 255, 0.22);
+  --ng-border-subtle: rgba(0, 212, 255, 0.12);
+  --ng-text: #F2F7FF;
+  --ng-text-muted: #8FA4CC;
+  --ng-accent: #00D4FF;
+  --ng-accent-fg: #0B0D1E;
+  --ng-accent-soft: rgba(29, 99, 255, 0.22);
+  --ng-brand-blue: #1D63FF;
+  --ng-brand-blue-hover: #00B8F0;
+  --ng-cyan: #00D4FF;
+  --ng-accent-gradient: linear-gradient(135deg, #1D63FF 0%, #00D4FF 100%);
   --ng-like: #ff3040;
-  --ng-ring: linear-gradient(135deg, #feda75 0%, #fa7e1e 28%, #d62976 60%, #962fbf 85%, #4f5bd5 100%);
+  --ng-ring: linear-gradient(135deg, #00E5FF 0%, #2979FF 52%, #536DFE 100%);
   --ng-danger: #f87171;
   --ng-danger-bg: rgba(248, 113, 113, 0.14);
-  --ng-ok: #4ade80;
-  --ng-ok-bg: rgba(74, 222, 128, 0.14);
+  --ng-ok: #34d399;
+  --ng-ok-bg: rgba(52, 211, 153, 0.14);
   --ng-warn: #fbbf24;
   --ng-warn-bg: rgba(251, 191, 36, 0.14);
-  --ng-shadow: 0 2px 10px rgba(0, 0, 0, 0.42);
+  --ng-shadow: 0 8px 28px rgba(4, 6, 18, 0.55);
   color-scheme: dark;
 }
 
@@ -97,12 +101,13 @@
 }
 
 .ng-btn-primary {
-  background-color: var(--ng-brand-blue);
+  background: var(--ng-accent-gradient);
   color: #ffffff;
+  box-shadow: 0 4px 16px rgba(29, 99, 255, 0.28);
 }
 
 .ng-btn-primary:hover {
-  background-color: var(--ng-brand-blue-hover);
+  filter: brightness(1.08);
 }
 
 .ng-ring-gradient {
@@ -110,31 +115,31 @@
 }
 
 .ng-ring-green {
-  background: linear-gradient(135deg, #22c55e, #10b981, #4ade80);
-  box-shadow: 0 0 10px rgba(34, 197, 94, 0.45);
+  background: linear-gradient(135deg, #00E5FF 0%, #2979FF 52%, #536DFE 100%);
+  box-shadow: 0 0 12px rgba(0, 212, 255, 0.48);
 }
 
 /* Floating capsule bottom dock */
 .ng-dock {
   background-color: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
-  border: 1px solid rgba(15, 15, 18, 0.08);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.14);
+  backdrop-filter: blur(22px) saturate(170%);
+  -webkit-backdrop-filter: blur(22px) saturate(170%);
+  border: 1px solid rgba(29, 99, 255, 0.16);
+  box-shadow: 0 14px 36px rgba(29, 99, 255, 0.12);
 }
 
 .dark .ng-dock {
-  background-color: rgba(24, 30, 36, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  background-color: rgba(19, 23, 51, 0.92);
+  border: 1px solid rgba(0, 212, 255, 0.22);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.65);
 }
 
 .ng-dock-active {
-  background-color: rgba(15, 15, 18, 0.08);
+  background-color: rgba(29, 99, 255, 0.12);
 }
 
 .dark .ng-dock-active {
-  background-color: rgba(255, 255, 255, 0.11);
+  background-color: rgba(0, 212, 255, 0.16);
 }
 
 /* Instagram-style thought-bubble status notes */
@@ -211,54 +216,54 @@
   border: 2.5px solid var(--ng-bg);
 }
 
-/* Cool frosted glass surface for auth pages */
+/* Cool frosted glass surface for auth pages (Obsidian Cobalt) */
 .ng-glass-stage {
   background:
-    radial-gradient(circle at 12% 18%, rgba(214, 41, 118, 0.34), transparent 42%),
-    radial-gradient(circle at 86% 14%, rgba(0, 149, 246, 0.32), transparent 40%),
-    radial-gradient(circle at 72% 88%, rgba(150, 47, 191, 0.36), transparent 45%),
-    radial-gradient(circle at 18% 82%, rgba(250, 126, 30, 0.24), transparent 42%),
-    #0a0b10;
+    radial-gradient(circle at 14% 18%, rgba(29, 99, 255, 0.38), transparent 42%),
+    radial-gradient(circle at 86% 16%, rgba(0, 212, 255, 0.28), transparent 40%),
+    radial-gradient(circle at 72% 88%, rgba(83, 109, 254, 0.32), transparent 45%),
+    radial-gradient(circle at 18% 82%, rgba(0, 229, 255, 0.18), transparent 42%),
+    #0B0D1E;
 }
 
 .ng-glass-card {
-  background: rgba(255, 255, 255, 0.08);
+  background: rgba(19, 23, 51, 0.72);
   backdrop-filter: blur(28px) saturate(165%);
   -webkit-backdrop-filter: blur(28px) saturate(165%);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  border: 1px solid rgba(0, 212, 255, 0.22);
   box-shadow:
-    0 24px 64px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    0 24px 64px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .ng-glass-input {
-  background: rgba(255, 255, 255, 0.09);
-  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(0, 212, 255, 0.2);
   color: #ffffff;
   transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
 }
 
 .ng-glass-input::placeholder {
-  color: rgba(255, 255, 255, 0.52);
+  color: rgba(191, 219, 254, 0.52);
 }
 
 .ng-glass-input:focus {
-  border-color: rgba(255, 255, 255, 0.55);
-  background: rgba(255, 255, 255, 0.14);
-  box-shadow: 0 0 0 3px rgba(0, 149, 246, 0.28);
+  border-color: rgba(0, 212, 255, 0.65);
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 0 0 3px rgba(0, 212, 255, 0.2);
 }
 
 .ng-glass-btn {
-  background: linear-gradient(135deg, #0095f6 0%, #4f5bd5 55%, #d62976 100%);
+  background: linear-gradient(135deg, #1D63FF 0%, #00D4FF 100%);
   color: #ffffff;
-  box-shadow: 0 10px 26px rgba(79, 91, 213, 0.36);
+  box-shadow: 0 10px 26px rgba(29, 99, 255, 0.4);
   transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), opacity 150ms ease, box-shadow 150ms ease;
 }
 
 .ng-glass-btn:hover:not(:disabled) {
   opacity: 0.94;
   transform: translateY(-1px);
-  box-shadow: 0 14px 32px rgba(79, 91, 213, 0.46);
+  box-shadow: 0 14px 32px rgba(0, 212, 255, 0.38);
 }
 
 .ng-glass-btn:active:not(:disabled) {

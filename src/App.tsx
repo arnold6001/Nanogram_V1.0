@@ -4,6 +4,7 @@ import { Avatar } from './components/Avatar';
 import { ChatCallModal, type CallSessionPayload } from './components/ChatCallModal';
 import { CreateModal, type CreateMode } from './components/CreateModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { NanogramLogo } from './components/NanogramLogo';
 import { Navigation } from './components/Navigation';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PushPermissionModal } from './components/PushPermissionModal';
@@ -14,12 +15,14 @@ import { apiRequest } from './lib/api';
 import { installBackgroundMediaStopper } from './lib/mediaControl';
 import { isDataSaverEnabled } from './lib/offlineCache';
 import { syncExistingPushSubscription, syncMedianPushIdentity, updateAppBadge } from './lib/push';
+import { connectRealtime, subscribeRealtime } from './lib/realtime';
 import { AdminPage } from './pages/AdminPage';
 import { AuthPages } from './pages/AuthPages';
 import { EchoesPage } from './pages/EchoesPage';
 import { FeedPage } from './pages/FeedPage';
 import { FriendsPage } from './pages/FriendsPage';
 import { InsightsPage } from './pages/InsightsPage';
+import { LegalPages } from './pages/LegalPages';
 import { MessagesPage } from './pages/MessagesPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { PostDetailPage } from './pages/PostDetailPage';
@@ -56,6 +59,10 @@ function NanogramRouter() {
     const rid = Number(params.get('room'));
     return Number.isInteger(rid) && rid > 0 ? rid : null;
   });
+  const [messagePrefillQuery, setMessagePrefillQuery] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('q')?.trim() || '';
+  });
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
   const [toast, setToast] = useState<{
@@ -91,7 +98,9 @@ function NanogramRouter() {
       const gid = Number(params.get('group'));
       const rid = Number(params.get('room'));
       const uname = params.get('username')?.trim();
+      const qPrefill = params.get('q')?.trim() || '';
       if (normalizedPath.startsWith('/messages')) {
+        setMessagePrefillQuery(qPrefill);
         if (Number.isInteger(gid) && gid > 0) {
           setMessageGroupId(gid);
           setMessageRoomId(null);
@@ -119,6 +128,7 @@ function NanogramRouter() {
       setMessageRoomId(null);
       setMessagePeerId(null);
       setMessagePeerUsername(null);
+      setMessagePrefillQuery('');
     }
     const fullUrl = queryString ? `${normalizedPath}?${queryString}` : normalizedPath;
     if (window.location.pathname + window.location.search !== fullUrl) {
@@ -137,12 +147,15 @@ function NanogramRouter() {
       const gid = Number(params.get('group'));
       const rid = Number(params.get('room'));
       const uname = params.get('username')?.trim();
+      const qPrefill = params.get('q')?.trim() || '';
       if (currentPath === '/ai') {
         setMessagePeerId(null);
         setMessageGroupId(null);
         setMessageRoomId(null);
         setMessagePeerUsername('nano_ai');
+        setMessagePrefillQuery(qPrefill);
       } else if (currentPath.startsWith('/messages')) {
+        setMessagePrefillQuery(qPrefill);
         if (Number.isInteger(gid) && gid > 0) {
           setMessageGroupId(gid);
           setMessageRoomId(null);
@@ -187,11 +200,13 @@ function NanogramRouter() {
     return () => navigator.serviceWorker.removeEventListener('message', onMessage);
   }, [navigate]);
 
-  // Auto-sync Web Push subscription & Median OneSignal identity when signed in
+  // Auto-sync Web Push subscription, Median OneSignal identity, & realtime SSE stream when signed in
   useEffect(() => {
-    syncMedianPushIdentity(user ? user.id : null);
+    syncMedianPushIdentity(user ? user.id : null, user?.username);
+    connectRealtime(user ? user.id : null);
     if (user) {
       void syncExistingPushSubscription();
+      void apiRequest('/api/gamification/checkin', { method: 'POST' }).catch(() => {});
     }
   }, [user]);
 
@@ -283,10 +298,78 @@ function NanogramRouter() {
     };
 
     void fetchCounts();
-    const pollMs = isDataSaverEnabled() ? 15000 : 8000;
+    const pollMs = isDataSaverEnabled() ? 35000 : 25000;
     const timer = window.setInterval(() => {
       void fetchCounts();
     }, pollMs);
+
+    const unsubscribeNotif = subscribeRealtime<{
+      id: number;
+      type: string;
+      title: string;
+      body: string;
+      targetUrl: string;
+      avatarUrl?: string;
+    }>('notification:new', (evt) => {
+      if (cancelled || !evt) return;
+      if (evt.id && prevLatestNotifIdRef.current === evt.id) return;
+      prevLatestNotifIdRef.current = evt.id;
+      setUnreadNotificationsCount((prev) => {
+        const next = prev + 1;
+        prevUnreadRef.current = next;
+        updateAppBadge(next + (evt.type === 'message' ? 1 : 0));
+        return next;
+      });
+      if (evt.type === 'message') {
+        setUnreadMessagesCount((prev) => prev + 1);
+      }
+      if (evt.type === 'system' && /update/i.test(evt.title || '')) {
+        apiRequest<{
+          update: { version: string; message: string; downloadUrl: string; updatedAt: number } | null;
+        }>('/api/app-update')
+          .then((res) => {
+            if (!cancelled && res.update) {
+              setAppUpdate(res.update);
+            }
+          })
+          .catch(() => {
+            // ignore offline
+          });
+      }
+      if (!window.location.pathname.startsWith('/notifications')) {
+        setToast({
+          title: evt.title || 'Nanogram',
+          body: evt.body || 'New activity on Nanogram',
+          target: evt.targetUrl || '/notifications',
+          avatarUrl: evt.avatarUrl,
+        });
+      }
+      if (
+        document.hidden &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'granted'
+      ) {
+        try {
+          const n = new Notification(evt.title || 'Nanogram', {
+            body: evt.body || 'New activity on Nanogram',
+            icon: evt.avatarUrl || '/pwa-192x192.png',
+            tag: `ng-live-${evt.id}`,
+          });
+          n.onclick = () => {
+            window.focus();
+            navigate(evt.targetUrl || '/notifications');
+            n.close();
+          };
+        } catch {
+          // ignore restricted WebView Notification constructor
+        }
+      }
+      // Sync authoritative counts shortly in background without delaying the popup
+      window.setTimeout(() => {
+        if (!cancelled) void fetchCounts();
+      }, 400);
+    });
+
     const onFocus = () => void fetchCounts();
     const onVisibility = () => {
       if (!document.hidden) void fetchCounts();
@@ -297,10 +380,11 @@ function NanogramRouter() {
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      unsubscribeNotif();
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [user, pathname, refreshKey]);
+  }, [user, pathname, refreshKey, navigate]);
 
   // Check for Admin-published App Update
   const [appUpdate, setAppUpdate] = useState<{
@@ -365,7 +449,7 @@ function NanogramRouter() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user, toast, navigate]);
 
-  // Poll incoming audio/video calls for the signed-in user
+  // Instant incoming calls via SSE + fallback poll + push notification action deep-link handling
   useEffect(() => {
     if (!user) {
       setRingingCall(null);
@@ -373,25 +457,62 @@ function NanogramRouter() {
       return;
     }
     let cancelled = false;
+    const handleIncomingCallPayload = (incoming: CallSessionPayload | null) => {
+      if (cancelled || acceptedCall) return;
+      if (!incoming) {
+        setRingingCall(null);
+        return;
+      }
+      if (handledCallIdsRef.current.has(incoming.id)) return;
+      // Check if user tapped Answer/Decline from a push notification deep link
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const paramCallId = params.get('callId');
+        const paramAction = params.get('callAction');
+        if (paramCallId && paramCallId === incoming.id && (paramAction === 'answer' || paramAction === 'decline')) {
+          handledCallIdsRef.current.add(incoming.id);
+          params.delete('callId');
+          params.delete('callAction');
+          const nextSearch = params.toString();
+          window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`);
+          if (paramAction === 'answer') {
+            setAcceptedCall(incoming);
+            setRingingCall(null);
+            return;
+          }
+          setRingingCall(null);
+          void apiRequest(`/api/calls/${incoming.id}/end`, {
+            method: 'POST',
+            body: { reason: 'declined' },
+          }).catch(() => {});
+          return;
+        }
+      } catch {
+        // ignore URL parsing errors
+      }
+      setRingingCall(incoming);
+    };
+
+    const unsubCall = subscribeRealtime<{ call: CallSessionPayload }>('call:incoming', (payload) => {
+      if (payload?.call) {
+        handleIncomingCallPayload(payload.call);
+      }
+    });
+
     const checkIncoming = async () => {
       if (acceptedCall) return;
       try {
         const res = await apiRequest<{ call: CallSessionPayload | null }>('/api/calls/incoming');
-        if (cancelled) return;
-        const incoming = res.call;
-        if (incoming && !handledCallIdsRef.current.has(incoming.id)) {
-          setRingingCall(incoming);
-        } else if (!incoming) {
-          setRingingCall(null);
-        }
+        handleIncomingCallPayload(res.call);
       } catch {
         // ignore transient errors
       }
     };
     void checkIncoming();
-    const timer = window.setInterval(() => void checkIncoming(), 2200);
+    const timer = window.setInterval(() => void checkIncoming(), 5000);
     return () => {
       cancelled = true;
+      unsubCall();
       window.clearInterval(timer);
     };
   }, [user, acceptedCall]);
@@ -413,25 +534,33 @@ function NanogramRouter() {
       try {
         if (ctx.state === 'suspended') void ctx.resume().catch(() => {});
         const now = ctx.currentTime;
-        [523.25, 659.25].forEach((freq, idx) => {
-          const osc = ctx!.createOscillator();
-          const gain = ctx!.createGain();
-          osc.type = 'sine';
-          osc.frequency.setValueAtTime(freq, now + idx * 0.14);
-          gain.gain.setValueAtTime(0.0001, now + idx * 0.14);
-          gain.gain.exponentialRampToValueAtTime(0.04, now + idx * 0.14 + 0.04);
-          gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 0.35);
-          osc.connect(gain);
-          gain.connect(ctx!.destination);
-          osc.start(now + idx * 0.14);
-          osc.stop(now + idx * 0.14 + 0.38);
+        // Phone-style double ring pattern
+        [0, 0.45].forEach((offset) => {
+          [480, 620].forEach((freq) => {
+            const osc = ctx!.createOscillator();
+            const gain = ctx!.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(freq, now + offset);
+            gain.gain.setValueAtTime(0.0001, now + offset);
+            gain.gain.exponentialRampToValueAtTime(0.06, now + offset + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.36);
+            osc.connect(gain);
+            gain.connect(ctx!.destination);
+            osc.start(now + offset);
+            osc.stop(now + offset + 0.38);
+          });
         });
+        try {
+          navigator.vibrate?.([220, 120, 220]);
+        } catch {
+          // ignore unsupported vibrate
+        }
       } catch {
         // ignore audio restriction
       }
     };
     chime();
-    const timer = window.setInterval(chime, 2400);
+    const timer = window.setInterval(chime, 2600);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
@@ -446,6 +575,12 @@ function NanogramRouter() {
     navigate(`/messages?peer=${userId}`);
   };
 
+  // Public Legal & App Store pages (no login required)
+  if (pathname === '/about' || pathname === '/privacy' || pathname === '/terms') {
+    const legalPage = pathname === '/privacy' ? 'privacy' : pathname === '/terms' ? 'terms' : 'about';
+    return <LegalPages page={legalPage} onNavigate={navigate} isAuthenticated={Boolean(user)} />;
+  }
+
   // Hidden Admin Panel routes (never linked from public navigation)
   if (pathname === '/marnmin/login' || pathname === '/marnmin') {
     return <AdminPage onNavigate={navigate} />;
@@ -456,8 +591,8 @@ function NanogramRouter() {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="flex flex-col items-center gap-3">
-          <div className="w-12 h-12 rounded-2xl ng-ring-gradient flex items-center justify-center font-display text-2xl font-bold text-white shadow-lg animate-pulse">
-            N
+          <div className="animate-pulse">
+            <NanogramLogo size={54} />
           </div>
           <span className="font-display text-lg font-bold tracking-tight">Nanogram</span>
         </div>
@@ -516,6 +651,7 @@ function NanogramRouter() {
         initialPeerUsername={messagePeerUsername}
         initialGroupId={messageGroupId}
         initialRoomId={messageRoomId}
+        initialDraftQuery={messagePrefillQuery}
         onNavigate={navigate}
         onOpenCreate={() => setCreateMode('post')}
         onActiveChatChange={setInActiveMobileChat}
@@ -675,25 +811,19 @@ function NanogramRouter() {
 
       {appUpdate && (
         <div
-          className="fixed bottom-20 left-3 right-3 sm:left-auto sm:right-5 sm:bottom-5 sm:w-[330px] z-[95] rounded-2xl border p-3.5 shadow-2xl backdrop-blur-xl flex flex-col gap-2.5"
-          style={{
-            backgroundColor: 'rgba(18, 22, 28, 0.96)',
-            borderColor: 'rgba(56, 189, 248, 0.35)',
-            color: '#ffffff',
-          }}
+          className="fixed inset-0 z-[95] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
+          aria-modal="true"
           aria-label="App update available"
         >
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-400 flex items-center justify-center shrink-0">
-                <Download className="w-4 h-4" />
-              </span>
-              <div className="min-w-0">
-                <div className="text-xs font-bold leading-tight">Update your app</div>
-                <div className="text-[11px] text-sky-300 font-semibold">Version {appUpdate.version} available</div>
-              </div>
-            </div>
+          <div
+            className="relative w-full max-w-sm rounded-3xl border p-6 shadow-[0_24px_80px_rgba(0,149,246,0.28)] flex flex-col items-center text-center gap-4 overflow-hidden"
+            style={{
+              backgroundColor: 'rgba(13, 18, 28, 0.98)',
+              borderColor: 'rgba(56, 189, 248, 0.45)',
+              color: '#ffffff',
+            }}
+          >
             <button
               type="button"
               onClick={() => {
@@ -705,38 +835,54 @@ function NanogramRouter() {
                 setAppUpdate(null);
               }}
               aria-label="Dismiss update and keep current version"
-              className="w-7 h-7 rounded-full hover:bg-white/10 text-white/65 flex items-center justify-center shrink-0"
+              className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full hover:bg-white/10 text-white/70 flex items-center justify-center"
             >
               <X className="w-4 h-4" />
             </button>
-          </div>
-          {appUpdate.message && (
-            <p className="text-xs text-white/80 leading-relaxed">{appUpdate.message}</p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                try {
-                  localStorage.setItem('ng_dismissed_update_version', appUpdate.version);
-                } catch {
-                  // ignore
-                }
-                setAppUpdate(null);
-              }}
-              className="px-3 py-1.5 rounded-full text-[11px] font-semibold text-white/70 hover:bg-white/10"
-            >
-              Later
-            </button>
-            <a
-              href={appUpdate.downloadUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full text-[11px] font-bold bg-[#0095f6] hover:bg-sky-500 text-white"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Update now
-            </a>
+
+            <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-400 via-[#0095f6] to-indigo-600 text-white flex items-center justify-center shadow-[0_0_32px_rgba(56,189,248,0.5)]">
+              <Download className="w-8 h-8" />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="inline-block px-3 py-1 rounded-full text-[11px] font-bold tracking-wide uppercase bg-sky-500/20 text-sky-300 border border-sky-400/35">
+                Version {appUpdate.version}
+              </span>
+              <h2 className="text-xl font-extrabold leading-tight tracking-tight">
+                New Nanogram Update Available
+              </h2>
+            </div>
+
+            <p className="text-sm text-white/85 leading-relaxed">
+              {appUpdate.message ||
+                'A new version of Nanogram is ready with fresh features, speed improvements, and bug fixes.'}
+            </p>
+
+            <div className="w-full flex flex-col gap-2.5 pt-1">
+              <a
+                href={appUpdate.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-2xl text-sm font-bold bg-gradient-to-r from-[#0095f6] to-sky-400 hover:brightness-110 text-white shadow-[0_8px_28px_rgba(0,149,246,0.45)] transition"
+              >
+                <Download className="w-4 h-4" />
+                Update Now
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  try {
+                    localStorage.setItem('ng_dismissed_update_version', appUpdate.version);
+                  } catch {
+                    // ignore
+                  }
+                  setAppUpdate(null);
+                }}
+                className="w-full py-2.5 rounded-2xl text-xs font-semibold text-white/65 hover:text-white hover:bg-white/10 transition"
+              >
+                Remind me later
+              </button>
+            </div>
           </div>
         </div>
       )}

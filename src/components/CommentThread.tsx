@@ -246,22 +246,31 @@ export function CommentThreadList({
                 </div>
               )}
 
-              {comment.mediaUrl && (
-                <a
-                  href={comment.mediaUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="mt-1.5 block max-w-[190px] rounded-xl overflow-hidden border ng-border bg-black/20"
-                >
-                  <img
-                    src={comment.mediaUrl}
-                    alt="Comment attachment"
-                    loading="lazy"
-                    decoding="async"
-                    className="w-full max-h-48 object-cover"
-                  />
-                </a>
-              )}
+              {comment.mediaUrl && (() => {
+                const isGifOrSticker = /giphy|tenor|\.gif(\?|$)/i.test(comment.mediaUrl);
+                return (
+                  <a
+                    href={comment.mediaUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={`mt-1.5 block max-w-[190px] rounded-xl overflow-hidden ${
+                      isGifOrSticker ? 'bg-transparent' : 'border ng-border bg-black/20'
+                    }`}
+                  >
+                    <img
+                      src={comment.mediaUrl}
+                      alt={isGifOrSticker ? 'GIF or sticker comment' : 'Comment attachment'}
+                      loading="lazy"
+                      decoding="async"
+                      className={
+                        isGifOrSticker
+                          ? 'w-full max-h-40 object-contain rounded-xl'
+                          : 'w-full max-h-48 object-cover'
+                      }
+                    />
+                  </a>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center gap-3 text-[11px] ng-muted mt-1">
                 <span className="font-mono-num">{formatRelativeTime(comment.createdAt)}</span>

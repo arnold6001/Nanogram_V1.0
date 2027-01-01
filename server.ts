@@ -7,19 +7,24 @@ import { PORT, ROOT_DIR, UPLOAD_SUBDIRS, UPLOADS_DIR, ensureDirectories } from '
 import { closeDbSafely, getDb } from './server/db.ts';
 import { recordActivityLog } from './server/logger.ts';
 import adminRoutes from './server/routes/admin.ts';
+import adsRoutes from './server/routes/ads.ts';
 import aiRoutes from './server/routes/ai.ts';
 import authRoutes from './server/routes/auth.ts';
+import badgesRoutes from './server/routes/badges.ts';
 import callRoutes from './server/routes/calls.ts';
 import cloudRoutes from './server/routes/cloud.ts';
 import featuresRoutes from './server/routes/features.ts';
 import friendsRoutes from './server/routes/friends.ts';
+import gamificationRoutes from './server/routes/gamification.ts';
 import gifsRoutes from './server/routes/gifs.ts';
 import groupRoutes from './server/routes/groups.ts';
 import messageRoutes from './server/routes/messages.ts';
+import monetizationRoutes from './server/routes/monetization.ts';
 import musicRoutes from './server/routes/music.ts';
 import notificationRoutes from './server/routes/notifications.ts';
+import realtimeRoutes from './server/realtime.ts';
 import socialRoutes from './server/routes/social.ts';
-import { ensureVapidConfigured } from './server/notifications.ts';
+import { createAndPushNotification, ensureVapidConfigured } from './server/notifications.ts';
 import { megaMediaRouter } from './server/megaStorage.ts';
 import { startAutoBackupScheduler } from './server/encryptedBackup.ts';
 import {
@@ -31,6 +36,7 @@ import {
 import pgApiRouter, { closePgApiPool, ensurePgApiMigrations } from './server/pgApi.ts';
 import { requireAuth } from './server/middleware.ts';
 import {
+  flushCloudSqlSync,
   getCloudSqlSnapshotSummary,
   readMediaBlobFromCloudSql,
   restoreNanogramFromCloudSql,
@@ -112,15 +118,57 @@ async function startServer() {
     }
   });
 
-  // Static media uploads (no directory listing, strict nosniff)
+  // Static media uploads (no directory listing, strict nosniff, proper audio MIME for voice notes)
   app.use(
     '/uploads',
     express.static(UPLOADS_DIR, {
       dotfiles: 'ignore',
       index: false,
       maxAge: '7d',
-      setHeaders: (res) => {
+      setHeaders: (res, filePath) => {
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Accept-Ranges', 'bytes');
+        const ext = path.extname(filePath).toLowerCase();
+        const isMessagesVoice =
+          filePath.includes(`${path.sep}messages${path.sep}`) &&
+          path.basename(filePath).startsWith('voice-message');
+        if (ext === '.webm' && isMessagesVoice) {
+          res.setHeader('Content-Type', 'audio/webm');
+        } else if (ext === '.webm') {
+          res.setHeader('Content-Type', 'video/webm');
+        } else if (ext === '.mp4' || ext === '.m4v') {
+          res.setHeader('Content-Type', 'video/mp4');
+        } else if (ext === '.mov') {
+          res.setHeader('Content-Type', 'video/quicktime');
+        } else if (ext === '.mkv') {
+          res.setHeader('Content-Type', 'video/x-matroska');
+        } else if (ext === '.3gp') {
+          res.setHeader('Content-Type', 'video/3gpp');
+        } else if (ext === '.3g2') {
+          res.setHeader('Content-Type', 'video/3gpp2');
+        } else if (ext === '.avi') {
+          res.setHeader('Content-Type', 'video/x-msvideo');
+        } else if (ext === '.ogv') {
+          res.setHeader('Content-Type', 'video/ogg');
+        } else if (ext === '.ts') {
+          res.setHeader('Content-Type', 'video/mp2t');
+        } else if (ext === '.heic') {
+          res.setHeader('Content-Type', 'image/heic');
+        } else if (ext === '.heif') {
+          res.setHeader('Content-Type', 'image/heif');
+        } else if (ext === '.avif') {
+          res.setHeader('Content-Type', 'image/avif');
+        } else if (ext === '.m4a') {
+          res.setHeader('Content-Type', 'audio/mp4');
+        } else if (ext === '.ogg') {
+          res.setHeader('Content-Type', 'audio/ogg');
+        } else if (ext === '.aac') {
+          res.setHeader('Content-Type', 'audio/aac');
+        } else if (ext === '.mp3') {
+          res.setHeader('Content-Type', 'audio/mpeg');
+        } else if (ext === '.wav') {
+          res.setHeader('Content-Type', 'audio/wav');
+        }
       },
     })
   );
@@ -293,10 +341,63 @@ async function startServer() {
   app.use('/api/v2', pgApiRouter);
   app.use('/api/media/mega', megaMediaRouter);
   app.use('/api/auth', authRoutes);
+  app.use('/api/ads', adsRoutes);
+  app.use('/api/badges', badgesRoutes);
+  app.use('/api/monetization', monetizationRoutes);
   app.use('/api', cloudRoutes);
   app.use('/api', featuresRoutes);
+  app.use('/api', gamificationRoutes);
   app.use('/api', socialRoutes);
   app.use('/api/messages', messageRoutes);
+
+  // Alias endpoint for Whisper DM self-destruct countdown (5s after first hold-to-peek)
+  app.post('/api/dm/whisper/:msgId/opened', requireAuth, (req, res) => {
+    const authedUser = (req as express.Request & { user?: { id: number } }).user;
+    const msgId = Number(req.params.msgId);
+    if (!authedUser || !Number.isInteger(msgId) || msgId <= 0) {
+      res.status(400).json({ error: 'Invalid whisper message ID.' });
+      return;
+    }
+    const db = getDb();
+    const row = db
+      .prepare('SELECT id, sender_id, receiver_id, is_whisper, whisper_revealed_at, unsent_at FROM messages WHERE id = ?')
+      .get(msgId) as
+      | { id: number; sender_id: number; receiver_id: number; is_whisper: number; whisper_revealed_at: number | null; unsent_at: number | null }
+      | undefined;
+    if (
+      !row ||
+      row.unsent_at ||
+      row.is_whisper !== 1 ||
+      (row.sender_id !== authedUser.id && row.receiver_id !== authedUser.id)
+    ) {
+      res.status(404).json({ error: 'Whisper vanished.' });
+      return;
+    }
+    const now = Date.now();
+    const revealedAt = row.whisper_revealed_at ?? now;
+    const expiresAt = revealedAt + 5000;
+    db.prepare(`
+      UPDATE messages
+      SET whisper_revealed_at = COALESCE(whisper_revealed_at, ?),
+          read_at = COALESCE(read_at, ?)
+      WHERE id = ?
+    `).run(now, now, msgId);
+
+    // Permanently delete whisper content after 5-second viewing window
+    const delay = Math.max(250, expiresAt - now);
+    setTimeout(() => {
+      try {
+        const innerDb = getDb();
+        innerDb.prepare('DELETE FROM message_reactions WHERE message_id = ?').run(msgId);
+        innerDb.prepare('DELETE FROM messages WHERE id = ? AND is_whisper = 1').run(msgId);
+      } catch {
+        // ignore cleanup error
+      }
+    }, delay).unref();
+
+    res.json({ id: msgId, revealedAt, expiresAt, vanishAfterMs: 5000 });
+  });
+
   app.use('/api/groups', groupRoutes);
   app.use('/api/gifs', gifsRoutes);
   app.use('/api/friends', friendsRoutes);
@@ -304,6 +405,7 @@ async function startServer() {
   app.use('/api/ai', aiRoutes);
   app.use('/api/music', musicRoutes);
   app.use('/api/notifications', notificationRoutes);
+  app.use('/api/realtime', realtimeRoutes);
   app.get('/api/app-update', (_req, res) => {
     try {
       const db = getDb();
@@ -370,12 +472,61 @@ async function startServer() {
     console.log(`[Nanogram Server] Running on http://localhost:${PORT}`);
   });
 
+  // Periodic Time-Capsule Chronicle unlocker (every 60s)
+  const unlockTimer = setInterval(() => {
+    try {
+      const db = getDb();
+      const now = Date.now();
+      const due = db
+        .prepare(`
+          SELECT c.id, c.user_id, c.unlock_at, c.teaser_caption, u.username
+          FROM chronicles c
+          JOIN users u ON u.id = c.user_id
+          WHERE c.unlock_at IS NOT NULL AND c.unlock_at <= ? AND c.is_unlocked_notified = 0
+          LIMIT 25
+        `)
+        .all(now) as Array<{ id: number; user_id: number; unlock_at: number; teaser_caption: string; username: string }>;
+
+      for (const item of due) {
+        const newExpires = Math.max(now, item.unlock_at) + 24 * 60 * 60 * 1000;
+        db.prepare('UPDATE chronicles SET is_unlocked_notified = 1, expires_at = ? WHERE id = ?').run(
+          newExpires,
+          item.id
+        );
+        const subscribers = db
+          .prepare('SELECT user_id FROM chronicle_unlock_subscriptions WHERE chronicle_id = ?')
+          .all(item.id) as Array<{ user_id: number }>;
+        for (const sub of subscribers) {
+          createAndPushNotification({
+            recipientId: sub.user_id,
+            actorId: item.user_id,
+            type: 'system',
+            title: 'Time-Capsule Unlocked!',
+            body: `@${item.username}'s Time-Capsule Chronicle is now open to view${item.teaser_caption ? `: "${item.teaser_caption}"` : '.'}`,
+            targetUrl: `/profile/${encodeURIComponent(item.username)}`,
+          });
+        }
+        createAndPushNotification({
+          recipientId: item.user_id,
+          actorId: null,
+          type: 'system',
+          title: 'Your Time-Capsule Unlocked!',
+          body: 'Your scheduled Time-Capsule Chronicle is now live for 24 hours.',
+          targetUrl: `/profile/${encodeURIComponent(item.username)}`,
+        });
+      }
+    } catch {
+      // ignore scheduler tick error
+    }
+  }, 60_000);
+  unlockTimer.unref();
+
   let shuttingDown = false;
   const gracefulShutdown = () => {
     if (shuttingDown) return;
     shuttingDown = true;
     const finish = () => {
-      Promise.allSettled([closePostgresSafely(), closePgApiPool()]).finally(() => {
+      Promise.allSettled([flushCloudSqlSync(), closePostgresSafely(), closePgApiPool()]).finally(() => {
         closeDbSafely();
         process.exit(0);
       });

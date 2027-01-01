@@ -3,10 +3,13 @@ import {
   ArrowLeft,
   AtSign,
   BarChart2,
+  Check,
+  Flame,
   Heart,
   MessageCircle,
   RefreshCw,
   Send,
+  Share2,
   Trash2,
   X,
 } from 'lucide-react';
@@ -16,6 +19,7 @@ import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
+import { buildPublicUrl } from '../lib/appUrl';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import type { EchoItem, EchoPoll, EchoReplyItem } from '../types';
 
@@ -38,6 +42,8 @@ export function EchoesPage({ onNavigate }: EchoesPageProps) {
   const [posting, setPosting] = useState(false);
   const [error, setError] = useState('');
   const [filterTopic, setFilterTopic] = useState<string>('All');
+  const [sortMode, setSortMode] = useState<'latest' | 'popular'>('latest');
+  const [copiedEchoId, setCopiedEchoId] = useState<number | null>(null);
 
   // Replies state
   const [openRepliesId, setOpenRepliesId] = useState<number | null>(null);
@@ -194,11 +200,40 @@ export function EchoesPage({ onNavigate }: EchoesPageProps) {
     }
   };
 
-  const visibleEchoes = echoes.filter((e) => {
-    if (filterTopic !== 'All' && e.topic !== filterTopic) return false;
-    if (matchesHiddenWords(e.body)) return false;
-    return true;
-  });
+  const shareEcho = async (echo: EchoItem) => {
+    const url = buildPublicUrl('/echoes');
+    const text = `@${echo.author.username} on Nanogram Echoes: "${echo.body.slice(0, 140)}"`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `@${echo.author.username} on Nanogram Echoes`, text, url });
+        return;
+      } catch {
+        // cancelled or unsupported
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(`${text}\n${url}`);
+      setCopiedEchoId(echo.id);
+      window.setTimeout(() => setCopiedEchoId((cur) => (cur === echo.id ? null : cur)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const visibleEchoes = echoes
+    .filter((e) => {
+      if (filterTopic !== 'All' && e.topic !== filterTopic) return false;
+      if (matchesHiddenWords(e.body)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortMode === 'popular') {
+        const scoreA = a.likesCount * 2 + (a.repliesCount || 0) * 2 + (a.poll ? a.poll.votesA + a.poll.votesB : 0);
+        const scoreB = b.likesCount * 2 + (b.repliesCount || 0) * 2 + (b.poll ? b.poll.votesA + b.poll.votesB : 0);
+        if (scoreB !== scoreA) return scoreB - scoreA;
+      }
+      return b.createdAt - a.createdAt;
+    });
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-5 lg:py-8 space-y-5">
@@ -341,20 +376,35 @@ export function EchoesPage({ onNavigate }: EchoesPageProps) {
         </div>
       )}
 
-      {/* Topic Filter */}
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-        {['All', ...ECHO_TOPICS].map((t) => (
-          <button
-            key={t}
-            type="button"
-            onClick={() => setFilterTopic(t)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors min-h-[36px] ${
-              filterTopic === t ? 'bg-[var(--ng-accent)] text-[var(--ng-accent-fg)]' : 'ng-surface-alt ng-muted'
-            }`}
-          >
-            {t}
-          </button>
-        ))}
+      {/* Topic Filter & Sort Toggle */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1">
+          {['All', ...ECHO_TOPICS].map((t) => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setFilterTopic(t)}
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors min-h-[36px] ${
+                filterTopic === t ? 'bg-[var(--ng-accent)] text-[var(--ng-accent-fg)]' : 'ng-surface-alt ng-muted'
+              }`}
+            >
+              {t}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => setSortMode((m) => (m === 'latest' ? 'popular' : 'latest'))}
+          title={sortMode === 'popular' ? 'Sorted by Top & Most Voted' : 'Sorted by Latest'}
+          className={`px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 border min-h-[36px] transition-colors ${
+            sortMode === 'popular'
+              ? 'ng-btn-primary border-transparent'
+              : 'ng-surface ng-border ng-muted'
+          }`}
+        >
+          <Flame className="w-3.5 h-3.5" />
+          <span>{sortMode === 'popular' ? 'Popular' : 'Latest'}</span>
+        </button>
       </div>
 
       {/* Echoes Feed */}
@@ -489,6 +539,23 @@ export function EchoesPage({ onNavigate }: EchoesPageProps) {
                       <MessageCircle className="w-4 h-4" />
                       <span className="font-mono-num">{formatCount(echo.repliesCount || 0)}</span>
                       <span>Reply</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void shareEcho(echo)}
+                      className="inline-flex items-center gap-1.5 text-xs font-medium min-h-[32px] ng-muted hover:opacity-80 ml-auto"
+                    >
+                      {copiedEchoId === echo.id ? (
+                        <>
+                          <Check className="w-4 h-4 text-emerald-500" />
+                          <span className="text-emerald-500 font-semibold">Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Share2 className="w-4 h-4" />
+                          <span>Share</span>
+                        </>
+                      )}
                     </button>
                   </div>
 

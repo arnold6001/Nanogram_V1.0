@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { getDb } from '../db.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { emitRealtimeEvent } from '../realtime.ts';
 
 const router = Router();
 
@@ -160,14 +161,26 @@ router.post('/start', requireAuth, (req: AuthedRequest, res) => {
 
   if (!isAiPeer) {
     activeCalls.set(callId, session);
-    createAndPushNotification({
-      recipientId: callee.id,
-      actorId: caller.id,
-      type: 'message',
-      title: `Incoming ${kind === 'video' ? 'video' : 'voice'} call`,
-      body: `Tap to answer ${kind === 'video' ? 'video' : 'voice'} call from @${caller.username}`,
-      targetUrl: `/messages?peer=${caller.id}`,
-    });
+    const calleePref = db
+      .prepare('SELECT mute_calls FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?')
+      .get(callee.id, caller.id) as { mute_calls: number } | undefined;
+    if (calleePref?.mute_calls !== 1) {
+      emitRealtimeEvent([callee.id], 'call:incoming', { call: session });
+      createAndPushNotification({
+        recipientId: callee.id,
+        actorId: caller.id,
+        type: 'message',
+        title: `Incoming ${kind === 'video' ? 'video' : 'voice'} call`,
+        body: `${caller.display_name || caller.username} (@${caller.username}) is calling you`,
+        targetUrl: `/messages?peer=${caller.id}&callId=${callId}`,
+        isCall: true,
+        callId,
+        buttons: [
+          { id: 'answer', text: 'Answer' },
+          { id: 'decline', text: 'Decline' },
+        ],
+      });
+    }
   }
 
   res.status(201).json({ call: session, isAiPeer });
@@ -176,6 +189,7 @@ router.post('/start', requireAuth, (req: AuthedRequest, res) => {
 // GET /api/calls/incoming — poll for incoming ringing calls for the signed-in user
 router.get('/incoming', requireAuth, (req: AuthedRequest, res) => {
   pruneCalls();
+  const db = getDb();
   const viewerId = req.user!.id;
   const now = Date.now();
   let newest: CallSession | null = null;
@@ -185,6 +199,10 @@ router.get('/incoming', requireAuth, (req: AuthedRequest, res) => {
       session.status === 'ringing' &&
       now - session.createdAt <= RING_TIMEOUT_MS
     ) {
+      const pref = db
+        .prepare('SELECT mute_calls FROM dm_thread_prefs WHERE owner_user_id = ? AND peer_id = ?')
+        .get(viewerId, session.callerId) as { mute_calls: number } | undefined;
+      if (pref?.mute_calls === 1) continue;
       if (!newest || session.createdAt > newest.createdAt) {
         newest = session;
       }

@@ -6,14 +6,15 @@ import { EnableNotificationsBanner } from '../components/EnableNotificationsBann
 import { NotesBar } from '../components/NotesBar';
 import { PostCard } from '../components/PostCard';
 import { RightRail } from '../components/RightRail';
+import { SponsoredAdCard } from '../components/SponsoredAdCard';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import {
-  isDataSaverEnabled,
   loadFeedSnapshot,
   saveFeedSnapshot,
 } from '../lib/offlineCache';
-import type { ChronicleGroup, ChronicleItem, PostItem } from '../types';
+import { subscribeRealtime } from '../lib/realtime';
+import type { AdItem, ChronicleGroup, ChronicleItem, PostItem } from '../types';
 
 interface FeedPageProps {
   refreshKey: number;
@@ -26,16 +27,19 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
   const { preferences, matchesHiddenWords, t } = usePreferences();
   const [posts, setPosts] = useState<PostItem[]>([]);
   const [chronicles, setChronicles] = useState<ChronicleGroup[]>([]);
+  const [postAds, setPostAds] = useState<AdItem[]>([]);
+  const [postAdFreq, setPostAdFreq] = useState(5);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [activeChronicleIdx, setActiveChronicleIdx] = useState<number | null>(null);
+  const [activeChronicleItemIdx, setActiveChronicleItemIdx] = useState<number>(0);
+  const deepLinkedChronicleRef = useRef<number | null>(null);
   const [followingOnly, setFollowingOnly] = useState(false);
   const [mediaFilter, setMediaFilter] = useState<'all' | 'image' | 'video' | 'music' | 'poll' | 'saved'>('all');
   const [feedSort, setFeedSort] = useState<'latest' | 'trending' | 'discussed'>('latest');
   const [pullDistance, setPullDistance] = useState(0);
   const [showingCached, setShowingCached] = useState(false);
   const [showBackToTop, setShowBackToTop] = useState(false);
-  const [dataSaver] = useState(() => isDataSaverEnabled());
   const touchStartYRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -53,12 +57,53 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
       setLoading(true);
     }
     try {
-      const [postRes, chronRes] = await Promise.all([
+      const [postRes, chronRes, postAdsRes, chronAdsRes] = await Promise.all([
         apiRequest<{ posts: PostItem[] }>(`/api/posts${followingOnly ? '?feed=following' : ''}`),
         apiRequest<{ groups: ChronicleGroup[] }>('/api/chronicles'),
+        apiRequest<{ ads: AdItem[]; frequencyEvery: number }>('/api/ads/feed?placement=post').catch(() => ({ ads: [] as AdItem[], frequencyEvery: 5 })),
+        apiRequest<{ ads: AdItem[] }>('/api/ads/feed?placement=chronicle').catch(() => ({ ads: [] as AdItem[] })),
       ]);
       setPosts(postRes.posts);
-      setChronicles(chronRes.groups);
+      setPostAds(postAdsRes.ads);
+      setPostAdFreq(Math.max(2, postAdsRes.frequencyEvery || 5));
+
+      const sponsoredChronicleGroups: ChronicleGroup[] = chronAdsRes.ads.map((ad) => ({
+        user: {
+          id: ad.advertiser.id,
+          username: ad.advertiser.username,
+          displayName: ad.advertiser.displayName,
+          avatarUrl: ad.advertiser.avatarUrl,
+          hasBadge: ad.advertiser.hasBadge,
+        },
+        isSponsored: true,
+        adId: ad.id,
+        adTargetUrl: ad.targetUrl,
+        adCtaLabel: ad.ctaLabel,
+        items: [
+          {
+            id: -ad.id,
+            caption: ad.caption,
+            mediaUrl: ad.mediaUrl,
+            mediaKind: ad.mediaKind,
+            expiresAt: ad.endsAt || Date.now() + 86_400_000,
+            createdAt: ad.createdAt,
+            hasViewed: false,
+            isSponsored: true,
+            adId: ad.id,
+            adTargetUrl: ad.targetUrl,
+            adCtaLabel: ad.ctaLabel,
+          },
+        ],
+      }));
+      const mergedChronicles =
+        sponsoredChronicleGroups.length > 0 && chronRes.groups.length >= 2
+          ? [
+              ...chronRes.groups.slice(0, 2),
+              ...sponsoredChronicleGroups,
+              ...chronRes.groups.slice(2),
+            ]
+          : [...chronRes.groups, ...sponsoredChronicleGroups];
+      setChronicles(mergedChronicles);
       setShowingCached(false);
       if (!followingOnly) {
         saveFeedSnapshot(postRes.posts, chronRes.groups);
@@ -79,6 +124,60 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
   useEffect(() => {
     void loadFeed(false);
   }, [loadFeed, refreshKey]);
+
+  useEffect(() => {
+    if (chronicles.length === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const rawId = Number(params.get('chronicle'));
+    if (!Number.isFinite(rawId) || rawId <= 0 || deepLinkedChronicleRef.current === rawId) return;
+    for (let gIdx = 0; gIdx < chronicles.length; gIdx++) {
+      const iIdx = chronicles[gIdx].items.findIndex((item) => item.id === rawId);
+      if (iIdx >= 0) {
+        deepLinkedChronicleRef.current = rawId;
+        setActiveChronicleItemIdx(iIdx);
+        setActiveChronicleIdx(gIdx);
+        params.delete('chronicle');
+        const nextSearch = params.toString();
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`
+        );
+        break;
+      }
+    }
+  }, [chronicles]);
+
+  useEffect(() => {
+    const unsub = subscribeRealtime<{ chronicleId: number; viewsCount: number }>(
+      'chronicle:viewed',
+      (payload) => {
+        if (!payload?.chronicleId) return;
+        setChronicles((prev) =>
+          prev.map((group) => ({
+            ...group,
+            items: group.items.map((item) =>
+              item.id === payload.chronicleId
+                ? { ...item, viewsCount: payload.viewsCount }
+                : item
+            ),
+          }))
+        );
+      }
+    );
+    return unsub;
+  }, []);
+
+  const openChronicleGroup = useCallback(
+    (groupIdx: number) => {
+      const targetGroup = chronicles[groupIdx];
+      if (!targetGroup) return;
+      const firstUnviewed = targetGroup.items.findIndex((item) => !item.hasViewed);
+      setActiveChronicleItemIdx(firstUnviewed >= 0 ? firstUnviewed : 0);
+      setActiveChronicleIdx(groupIdx);
+    },
+    [chronicles]
+  );
 
   const triggerRefresh = useCallback(() => {
     if (refreshing || loading) return;
@@ -186,13 +285,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
           </button>
         </div>
 
-        {(showingCached || dataSaver) && (
+        {showingCached && (
           <div className="px-3.5 py-2 rounded-xl border ng-border ng-surface-alt text-[11px] font-medium ng-muted flex items-center justify-between gap-2">
-            <span>
-              {showingCached
-                ? t('feed.zeroDataBanner')
-                : t('feed.dataSaverBanner')}
-            </span>
+            <span>{t('feed.zeroDataBanner')}</span>
           </div>
         )}
 
@@ -205,7 +300,7 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
 
         <ChronicleBar
           groups={chronicles}
-          onOpenGroup={(idx) => setActiveChronicleIdx(idx)}
+          onOpenGroup={openChronicleGroup}
           onAddChronicle={() => onOpenCreate('chronicle')}
         />
 
@@ -326,22 +421,37 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
 
           return (
             <div className="space-y-5">
-              {visiblePosts.map((post) => {
+              {visiblePosts.map((post, idx) => {
                 const chronIdx = chronicles.findIndex(
-                  (g) => !g.sharedThread && g.user.id === post.author.id && g.items.length > 0
+                  (g) => !g.sharedThread && !g.isSponsored && g.user.id === post.author.id && g.items.length > 0
                 );
+                const shouldShowAd =
+                  postAds.length > 0 &&
+                  mediaFilter === 'all' &&
+                  (idx + 1) % postAdFreq === 0;
+                const adToShow = shouldShowAd
+                  ? postAds[Math.floor(idx / postAdFreq) % postAds.length]
+                  : null;
                 return (
-                  <PostCard
-                    key={post.id}
-                    post={post}
-                    onNavigate={onNavigate}
-                    onUpdate={handleUpdatePost}
-                    onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
-                    hasActiveChronicle={chronIdx >= 0}
-                    onOpenChronicle={
-                      chronIdx >= 0 ? () => setActiveChronicleIdx(chronIdx) : undefined
-                    }
-                  />
+                  <div key={post.id} className="space-y-5">
+                    <PostCard
+                      post={post}
+                      onNavigate={onNavigate}
+                      onUpdate={handleUpdatePost}
+                      onDelete={(postId) => setPosts((prev) => prev.filter((item) => item.id !== postId))}
+                      hasActiveChronicle={chronIdx >= 0}
+                      onOpenChronicle={
+                        chronIdx >= 0 ? () => openChronicleGroup(chronIdx) : undefined
+                      }
+                    />
+                    {adToShow && (
+                      <SponsoredAdCard
+                        ad={adToShow}
+                        variant="post"
+                        onNavigate={onNavigate}
+                      />
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -355,7 +465,11 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
         <ChronicleViewer
           groups={chronicles}
           initialGroupIndex={activeChronicleIdx}
-          onClose={() => setActiveChronicleIdx(null)}
+          initialItemIndex={activeChronicleItemIdx}
+          onClose={() => {
+            setActiveChronicleIdx(null);
+            setActiveChronicleItemIdx(0);
+          }}
           onNavigateProfile={(username) => onNavigate(`/profile/${username}`)}
           onNavigateTag={(tag) => onNavigate(`/search/tag/${encodeURIComponent(tag)}`)}
           onAddChronicle={() => onOpenCreate('chronicle')}
@@ -363,9 +477,9 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
             onNavigate(`/messages?username=${encodeURIComponent(username)}`)
           }
           onUpdateItem={(userId: number, itemId: number, patch: Partial<ChronicleItem>) => {
-            setChronicles((prev) =>
-              prev.map((group) =>
-                group.user.id !== userId
+            setChronicles((prev) => {
+              const next = prev.map((group) =>
+                group.user.id !== userId && !group.items.some((item) => item.id === itemId)
                   ? group
                   : {
                       ...group,
@@ -373,8 +487,15 @@ export function FeedPage({ refreshKey, onRefresh, onNavigate, onOpenCreate }: Fe
                         item.id === itemId ? { ...item, ...patch } : item
                       ),
                     }
-              )
-            );
+              );
+              if (!followingOnly && posts.length > 0) {
+                saveFeedSnapshot(
+                  posts,
+                  next.filter((g) => !g.isSponsored)
+                );
+              }
+              return next;
+            });
           }}
           onDeleteItem={(userId: number, itemId: number) => {
             setChronicles((prev) =>

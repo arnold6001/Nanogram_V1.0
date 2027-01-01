@@ -96,11 +96,11 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
       s.role AS session_role,
       s.expires_at,
       u.id, u.username, u.email, u.phone_number, u.display_name, u.bio, u.avatar_url,
-      u.role, u.is_verified, u.is_banned, u.is_private, u.show_activity, u.has_badge, u.theme_preference, u.profile_accent, u.created_at
+      u.role, u.is_verified, u.is_banned, u.is_private, u.show_activity, u.has_badge, u.badge_expires_at, u.theme_preference, u.profile_accent, u.created_at
     FROM sessions s
     JOIN users u ON u.id = s.user_id
     WHERE s.token_hash = ?
-  `).get(tokenHash) as (AuthUser & { session_role: 'user' | 'admin'; expires_at: number }) | undefined;
+  `).get(tokenHash) as (AuthUser & { session_role: 'user' | 'admin'; expires_at: number; badge_expires_at?: number | null }) | undefined;
 
   if (!row || row.expires_at < Date.now()) {
     res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
@@ -117,6 +117,17 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     return;
   }
 
+  let effectiveHasBadge = row.has_badge || 0;
+  if (
+    row.role !== 'admin' &&
+    effectiveHasBadge === 1 &&
+    row.badge_expires_at &&
+    row.badge_expires_at <= Date.now()
+  ) {
+    db.prepare('UPDATE users SET has_badge = 0, badge_expires_at = NULL WHERE id = ?').run(row.id);
+    effectiveHasBadge = 0;
+  }
+
   req.user = {
     id: row.id,
     username: row.username,
@@ -130,7 +141,7 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
     is_banned: row.is_banned,
     is_private: row.is_private || 0,
     show_activity: row.show_activity === 0 ? 0 : 1,
-    has_badge: row.has_badge || 0,
+    has_badge: effectiveHasBadge,
     theme_preference: row.theme_preference,
     profile_accent: row.profile_accent || 'default',
     created_at: row.created_at,

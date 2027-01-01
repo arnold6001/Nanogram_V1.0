@@ -219,9 +219,10 @@ export function ChronicleAlsoShareSheet({
         method: 'POST',
         body: {
           receiverId: target.id,
+          sharedChronicleId: chronicleId,
           body: caption
             ? `Shared a new Chronicle: "${caption.slice(0, 140)}"`
-            : 'Shared a new 24h Chronicle with you — tap my profile ring to view!',
+            : 'Shared a new 24h Chronicle with you!',
         },
       });
       setSentIds((prev) => [...prev, target.id]);

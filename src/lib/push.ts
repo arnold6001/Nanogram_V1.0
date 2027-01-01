@@ -47,6 +47,9 @@ interface MedianOneSignalBridge {
     set?: (params: { externalId: string }) => void | Promise<unknown>;
     remove?: () => void | Promise<unknown>;
   };
+  tags?: {
+    setTags?: (tags: Record<string, string>) => void | Promise<unknown>;
+  };
   onesignalInfo?: (params?: { callback?: (data: MedianOneSignalInfoPayload) => void }) =>
     | Promise<MedianOneSignalInfoPayload | null>
     | MedianOneSignalInfoPayload
@@ -55,6 +58,19 @@ interface MedianOneSignalBridge {
     | Promise<MedianOneSignalInfoPayload | null>
     | MedianOneSignalInfoPayload
     | void;
+}
+
+interface OneSignalWebSdk {
+  init: (opts: { appId: string; allowLocalhostAsSecureOrigin?: boolean; notifyButton?: { enable: boolean } }) => Promise<void>;
+  login: (externalId: string) => Promise<void>;
+  logout: () => Promise<void>;
+  User?: {
+    addTag?: (key: string, value: string) => void;
+    PushSubscription?: {
+      optedIn?: boolean;
+      optIn?: () => Promise<void>;
+    };
+  };
 }
 
 interface MedianGlobal {
@@ -73,9 +89,14 @@ type PushWindow = Window & {
   median_library_ready?: () => void;
   gonative_library_ready?: () => void;
   __ngMedianOsInfo?: MedianOneSignalInfoPayload | null;
+  OneSignalDeferred?: Array<(os: OneSignalWebSdk) => void>;
+  OneSignal?: OneSignalWebSdk;
 };
 
+const ONESIGNAL_PUBLIC_APP_ID = 'd0e6e090-5122-4ed3-a4e1-e897273d0b32';
+let webOneSignalInitStarted = false;
 let lastKnownUserId: number | null = null;
+let lastKnownUsername: string | null = null;
 let bridgeHooksInstalled = false;
 
 function getMedianBridge(): MedianGlobal | null {
@@ -141,7 +162,7 @@ function installMedianBridgeHooks(): void {
 
 installMedianBridgeHooks();
 
-function applyMedianExternalId(userId: number | null): void {
+function applyMedianExternalId(userId: number | null, username?: string | null): void {
   const os = getMedianBridge()?.onesignal;
   if (!os) return;
   try {
@@ -152,6 +173,11 @@ function applyMedianExternalId(userId: number | null): void {
       } else if (typeof os.externalUserId?.set === 'function') {
         void os.externalUserId.set({ externalId: id });
       }
+      if (typeof os.tags?.setTags === 'function') {
+        const tags: Record<string, string> = { user_id: id };
+        if (username) tags.username = username;
+        void os.tags.setTags(tags);
+      }
     } else if (typeof os.logout === 'function') {
       void os.logout();
     } else if (typeof os.externalUserId?.remove === 'function') {
@@ -160,6 +186,52 @@ function applyMedianExternalId(userId: number | null): void {
   } catch {
     // ignore bridge errors in older APK shells
   }
+}
+
+function ensureWebOneSignalLoaded(userId: number | null, username?: string | null): void {
+  if (typeof window === 'undefined' || isMedianApp()) return;
+  const win = window as PushWindow;
+  if (!webOneSignalInitStarted) {
+    webOneSignalInitStarted = true;
+    win.OneSignalDeferred = win.OneSignalDeferred || [];
+    win.OneSignalDeferred.push(async (OneSignal: OneSignalWebSdk) => {
+      try {
+        await OneSignal.init({
+          appId: ONESIGNAL_PUBLIC_APP_ID,
+          allowLocalhostAsSecureOrigin: false,
+          notifyButton: { enable: false },
+        });
+        if (lastKnownUserId && Number.isInteger(lastKnownUserId) && lastKnownUserId > 0) {
+          await OneSignal.login(String(lastKnownUserId));
+          OneSignal.User?.addTag?.('user_id', String(lastKnownUserId));
+          if (lastKnownUsername) OneSignal.User?.addTag?.('username', lastKnownUsername);
+        }
+      } catch {
+        // ignore OneSignal Web SDK init errors on restricted browsers/iframes
+      }
+    });
+    const script = document.createElement('script');
+    script.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+    script.defer = true;
+    script.async = true;
+    document.head.appendChild(script);
+    return;
+  }
+
+  win.OneSignalDeferred = win.OneSignalDeferred || [];
+  win.OneSignalDeferred.push(async (OneSignal: OneSignalWebSdk) => {
+    try {
+      if (userId && Number.isInteger(userId) && userId > 0) {
+        await OneSignal.login(String(userId));
+        OneSignal.User?.addTag?.('user_id', String(userId));
+        if (username) OneSignal.User?.addTag?.('username', username);
+      } else {
+        await OneSignal.logout();
+      }
+    } catch {
+      // ignore
+    }
+  });
 }
 
 async function readMedianOneSignalInfo(): Promise<MedianOneSignalInfoPayload | null> {
@@ -237,36 +309,42 @@ export function openPushPermissionModal(): void {
   }
 }
 
-export function syncMedianPushIdentity(userId: number | null): void {
+export function syncMedianPushIdentity(userId: number | null, username?: string | null): void {
   installMedianBridgeHooks();
   lastKnownUserId = userId;
-  applyMedianExternalId(userId);
-  if (typeof window !== 'undefined' && userId) {
-    // Also grant privacy consent and ensure push subscription opts in when bridge becomes ready
-    const attemptSync = () => {
-      if (lastKnownUserId !== userId) return;
-      const os = getMedianBridge()?.onesignal;
-      if (!os) return;
-      try {
-        if (typeof os.userPrivacyConsent?.grant === 'function') {
-          void os.userPrivacyConsent.grant();
+  lastKnownUsername = username || null;
+  if (isMedianApp()) {
+    applyMedianExternalId(userId, username);
+    if (typeof window !== 'undefined' && userId) {
+      const attemptSync = () => {
+        if (lastKnownUserId !== userId) return;
+        const os = getMedianBridge()?.onesignal;
+        if (!os) return;
+        try {
+          if (typeof os.userPrivacyConsent?.grant === 'function') {
+            void os.userPrivacyConsent.grant();
+          }
+        } catch {
+          // ignore optional bridge method
         }
-      } catch {
-        // ignore optional bridge method
-      }
-      applyMedianExternalId(userId);
-      try {
-        if (os.Notifications?.permission && typeof os.User?.pushSubscription?.optIn === 'function') {
-          void os.User.pushSubscription.optIn();
+        applyMedianExternalId(userId, lastKnownUsername);
+        try {
+          if (os.Notifications?.permission && typeof os.User?.pushSubscription?.optIn === 'function') {
+            void os.User.pushSubscription.optIn();
+          }
+        } catch {
+          // ignore optional bridge method
         }
-      } catch {
-        // ignore optional bridge method
+      };
+      for (const delay of [500, 2000, 5000]) {
+        window.setTimeout(attemptSync, delay);
       }
-    };
-    for (const delay of [500, 2000, 5000]) {
-      window.setTimeout(attemptSync, delay);
     }
+    return;
   }
+
+  // Regular web browsers: load & sync OneSignal Web SDK v16 (never inside Median)
+  ensureWebOneSignalLoaded(userId, username);
 }
 
 export async function requestMedianNativePushPermission(

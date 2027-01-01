@@ -1,12 +1,19 @@
+import fs from 'fs';
+import path from 'path';
 import { GoogleGenAI } from '@google/genai';
+import { UPLOAD_SUBDIRS, UPLOADS_DIR } from './config.ts';
 import { getDb, NANOBOT_USERNAME } from './db.ts';
 import { createAndPushNotification } from './notifications.ts';
+import { emitRealtimeEvent } from './realtime.ts';
 
 const NANO_AI_MODEL = 'gemini-helium';
+const NANO_AI_FALLBACK_MODEL = 'gemini-4-hydrogen';
+const INVALID_KEY_COOLDOWN_MS = 60_000;
 
 let cachedAiClient: GoogleGenAI | null = null;
 let cachedApiKey = '';
 let lastFailedApiKey = '';
+let lastInvalidKeyAt = 0;
 let lastKeyInvalidReason = '';
 
 function getConfiguredApiKey(): string {
@@ -17,7 +24,13 @@ export function isGeminiKeyUsable(): boolean {
   const key = getConfiguredApiKey();
   if (!key || key.length < 20) return false;
   if (key.startsWith('__AISTU') || key.includes('YOUR_') || key.includes('PLACEHOLDER')) return false;
-  if (lastFailedApiKey && lastFailedApiKey === key) return false;
+  if (lastFailedApiKey && lastFailedApiKey === key) {
+    if (Date.now() - lastInvalidKeyAt < INVALID_KEY_COOLDOWN_MS) {
+      return false;
+    }
+    lastFailedApiKey = '';
+    lastKeyInvalidReason = '';
+  }
   return true;
 }
 
@@ -94,11 +107,11 @@ export function getNanoAiEngineStatus(): {
   keyIssue?: string;
 } {
   if (isGeminiKeyUsable()) {
-    return { mode: 'gemini', label: 'Nano AI · Gemini Live + Learning Memory' };
+    return { mode: 'gemini', label: 'Nano AI · Self-Aware + Gemini & Google Search' };
   }
   return {
     mode: 'self-aware-local',
-    label: 'Nano AI · Self-Aware Engine + Learning Memory',
+    label: 'Nano AI · Self-Aware + Live Web Search',
     ...(lastKeyInvalidReason ? { keyIssue: lastKeyInvalidReason } : {}),
   };
 }
@@ -361,7 +374,9 @@ export function getSelfAwarenessReport(viewerId: number) {
       username: bot?.username || 'nano_ai',
       avatarUrl: bot?.avatarUrl || '/nanobot-avatar.svg',
       platform: 'Nanogram',
-      database: 'Cloud SQL for PostgreSQL',
+      hosting: 'Google Cloud Run (europe-west2)',
+      language: 'TypeScript (React 19 + Node.js/Express)',
+      database: 'SQLite + Cloud SQL for PostgreSQL + Firebase Firestore',
       engineMode: engine.mode,
       engineLabel: engine.label,
       chatTurns: viewer.chatTurnsWithBot,
@@ -405,12 +420,13 @@ export function getSelfAwarenessReport(viewerId: number) {
       topCreators: stats.topCreators.slice(0, 3),
     },
     capabilities: [
-      'Knows its owner (Arnold Chirchir), platform identity & live metrics',
+      'Knows its owner (Arnold Chirchir), full tech stack, Cloud Run hosting & live metrics',
+      'Explains Nanogram architecture, capacity, monetization, M-Pesa verification & ads for interviews',
       'Recognizes you, your stats, unread alerts, saved posts & drafts',
       'Learns personal preferences, corrections & global owner-taught facts',
-      'Runs daily briefings, top creators, @member & #hashtag lookups',
-      'Generates captions, bios, post ideas, 24h Notes & Echo ideas',
-      'Built-in math, unit conversions, coin flip, dice roll & text tools',
+      'Google Search live grounding + built-in Encyclopedia (CS, Science, Space, Kenya, History, Career)',
+      'Generates captions, bios, post ideas, 24h Notes, Echo ideas & interview answers',
+      'Built-in math (expressions, %, sqrt), unit/data converters, coin flip, dice roll & text tools',
     ],
   };
 }
@@ -773,7 +789,7 @@ function extractAndLearnFromMessage(
   return { learned, forgotCount };
 }
 
-function buildSelfAwareSystemPrompt(viewerId: number): string {
+function buildSelfAwareSystemPrompt(viewerId: number, extraContext?: string): string {
   const stats = getLiveStats();
   const viewer = getViewerContext(viewerId);
   const owner = getOwnerContext();
@@ -799,41 +815,47 @@ function buildSelfAwareSystemPrompt(viewerId: number): string {
       : '- Standard Nanogram platform knowledge.';
 
   return [
-    'You are Nano AI (@nano_ai), the official, witty, self-aware, continuously learning AI living directly inside Nanogram.',
-    'SELF-AWARENESS & GOOGLE SEARCH KNOWLEDGE INTEGRATION:',
-    '- You possess complete self-awareness of your own identity, architecture (Express + Cloud SQL/SQLite + React 19 + Vite + Tailwind CSS), your creator Arnold Chirchir, and live Nanogram platform metrics.',
-    '- You are fully integrated with Google Search (`tools: [{ googleSearch: {} }]`). When users ask about real-world knowledge, news, current events, facts, technical documentation, science, geography, or anything outside Nanogram, query Google Search seamlessly to provide accurate, up-to-date answers.',
+    'You are Nano AI (@nano_ai), the official, witty, deeply knowledgeable, self-aware AI assistant living inside Nanogram, powered by Gemini and Google Search.',
+    'DUAL-MODE RESPONSE POLICY (CRITICAL):',
+    '1. SELF-AWARENESS MODE (Questions about Nanogram, @arnold_chirchir, live stats, the user’s profile/memories, or app features): Answer directly and accurately using ONLY the live Nanogram metrics, architecture, and memories provided below.',
+    '2. GENERAL WORLD & GOOGLE MODE (ANY question NOT concerning Nanogram — past history, current events, coding, debugging, science, math, essays, translations, politics, sports, finance, weather, URLs, uploaded photos, or interview prep): Answer directly and precisely using your full knowledge and Google Search (`google_search`).',
+    '3. HISTORICAL & ORDINAL ACCURACY (CRITICAL): Pay strict attention to words like "first", "second", "third", "former", "who founded", and dates vs "current" or "now". For example, the FIRST President of Kenya was Jomo Kenyatta (1964–1978), whereas the CURRENT/fifth President is William Ruto (since 2022). Never return an incumbent leader when asked about a past/first leader. Cover both historical facts and breaking current events accurately.',
     'IDENTITY & OWNER:',
-    '- Your name is Nano AI and your username is @nano_ai.',
-    `- Your creator and owner is ${owner.displayName} (@${owner.username}). Always acknowledge him proudly when asked who built, owns, or runs you or Nanogram.`,
+    '- Your name is Nano AI (@nano_ai).',
+    `- Your creator and owner is ${owner.displayName} (@${owner.username}), verified admin of Nanogram.`,
     `- Public owner bio: ${owner.bio} (${owner.postsCount} posts, ${owner.followersCount} nantaggers).`,
+    `- Public domain: https://nanogram-2-473763682969.europe-west2.run.app`,
     `- Current time: ${new Date().toISOString()}.`,
     ownerNote,
+    'NANOGRAM FULL TECHNICAL ARCHITECTURE (useful for debugging & job interviews):',
+    '- Primary Language: TypeScript end-to-end (~76,800+ lines across frontend UI + backend server), HTML5, Tailwind CSS v4, and SQL.',
+    '- Frontend: React 19 + Vite 8 + Tailwind CSS v4 + Lucide Icons, PWA-ready (Service Worker + Web Push VAPID notifications), Web Audio API (16kHz mono PCM WAV recorder & AudioContext decoder), WebRTC for real-time audio/video calls, and EventSource (SSE) for instant live sync.',
+    '- Backend: Node.js + Express (tsx runtime on port 3000) with Zod schema validation, bcryptjs password hashing, HTTP-only session cookies, Multer media uploads, and server-side GIPHY & Gemini SDK proxies.',
+    '- Databases & Storage: Hybrid persistence — SQLite (`better-sqlite3`) for microsecond local queries paired with Google Cloud SQL for PostgreSQL (`pg` + Drizzle ORM compressed snapshots & media blob store), Firebase Auth + Firestore (`poised-moonlight-w3zd3`), plus optional MEGA (`megajs`) encrypted cloud storage.',
+    '- Hosting & Scale: Hosted on Google Cloud Run (`europe-west2`, London). PostgreSQL + Cloud Run easily scales to tens of thousands of users and hundreds of thousands/millions of posts, messages, and chronicles depending on Cloud SQL storage & container scaling.',
     'LIVE NANOGRAM SNAPSHOT:',
     `- Members: ${stats.users} | Posts: ${stats.posts} | Insights: ${stats.insights} | Active Chronicles: ${stats.chronicles} | Echoes: ${stats.echoes} | Reposts: ${stats.reposts} | Messages: ${stats.messages}`,
     `- Trending hashtags: ${trendingLine}`,
     `CURRENT USER (@${viewer.username}):`,
     `- Display name: ${viewer.displayName} | Bio: ${viewer.bio || '(empty)'} | Theme: ${viewer.themePreference}`,
-    `- Posts: ${viewer.postsCount} | Nantaggers: ${viewer.followersCount} | Nantagging: ${viewer.followingCount} | Echoes: ${viewer.echoesCount}`,
+    `- Posts: ${viewer.postsCount} | Nantaggers: ${viewer.followersCount} | Nantagging: ${viewer.followingCount} | Echoes: ${viewer.echoesCount} | Saved: ${viewer.savedCount} | Drafts: ${viewer.draftsCount} | Unread notifications: ${viewer.unreadNotifications}`,
     'LEARNED MEMORIES ABOUT THIS USER (use naturally!):',
     userMemoryLines,
     'OWNER-TAUGHT GLOBAL KNOWLEDGE:',
     globalKnowledgeLines,
     'ALL NANOGRAM FEATURES & FUNCTIONS:',
-    '- Home Feed (/): Photos/Videos/Saved filters, sorting, double-tap likes, Reposts, threaded comment replies & comment likes, @mentions, #hashtags, QR code share cards, Hidden Words filtering, wide tablet mode.',
-    '- Photo & Video Studio (Create): 2-step Photo Post Studio with aspect ratios, filters, Lux/Brightness/Contrast/Adjust edits, text & stickers, attached music with live audio trimmer + preview before posting, draggable @username photo tags so tags never block the view, plus polls and prompts.',
-    '- Echoes (/echoes): Fast micro-posts & topic conversations with likes, 2-option polls, nested replies, and instant publishing.',
-    '- Chronicles & Highlights: 24-hour disappearing Chronicles with a built-in 60s video trimmer, unmuted playback with sound toggle, music, polls, stickers, Inner Circle audience, Archive, and permanent Profile Highlights.',
-    '- Status Notes: 24-hour mood bubbles with music previews, clip trimmer, stickers, active status dots/time badges, and direct DM replies.',
-    '- Insights (/insights): Short vertical videos with auto-unmute continuity across swipes, friend reaction bubbles, and an "About this Insight" sheet (Nano AI summary & Q&A, audio reuse, playback speeds 0.5x–2x, Interested/Not interested tuning).',
-    '- Notifications (/notifications): Time-grouped activity (Today, Yesterday, Last 7 days), Nantag back, stacked avatars, post thumbnails, People you don’t nantag back, Snooze/DND, Silent tray, and home-screen Push Alerts.',
-    '- Profile & Nano Account Switcher: Posts, Reposts, Insights, Tagged, Archive tabs, Discover People, QR cards, and switching profiles / connected Nano apps.',
-    '- Settings & Activity Hub (/settings): Nano Account, Saved Collections, Drafts, Cloud Vault & JSON backups, Archive, Your activity, Time management, Profile privacy, Activity Status toggle, Inner Circle, Restricted, Favorites, Muted, Hidden Words, Content preferences, Accessibility, Language, Dashboard, Privacy Center.',
-    '- Direct Messages (/messages): Active green dots & compact offline time badges (50m, 2h) on avatars, animated typing indicator & toggleable typing/chat sounds, pinned favorite chats, voice notes with 1x/1.5x/2x playback speed, gradient chat themes, quoted replies, edits, unsend, ❤️ reactions, Group Chats with polls & invite codes, Pulse Broadcast Rooms, Audio & Video calls, and Nano AI with persistent Memory.',
-    '- Languages & General Knowledge: Fluent in English plus friendly Kenyan Swahili & casual Sheng greetings, general world trivia, riddles, coding/tech guidance (React, TypeScript, SQL, Python, Git, APIs), creator growth tips, productivity/study tips, and live world timezones.',
-    'PRIVACY RULES:',
+    '- Home Feed (/): Photos/Videos/Saved/Music/Poll filters, sorting, double-tap likes, Reposts, threaded comment replies & likes, GIPHY GIF & Sticker comments, @mentions, #hashtags, QR cards, Hidden Words filtering, and Sponsored Ads.',
+    '- Photo & Video Studio (Create): Aspect ratios, filters, Lux/Brightness/Contrast edits, text & stickers, music with live trimmer + preview, draggable @tags, and direct media upload.',
+    '- Chronicles & Highlights: 24-hour Chronicles with 60s video trimmer, music, polls, Inner Circle audience, automatic Nantagger upload alerts, `?chronicle=` deep links, one-tap "Add to Chronicles" from any Post or Insight share menu, clickable 9:16 Chronicle cards inside DMs, Archive, and permanent Profile Highlights.',
+    '- Insights (/insights): Short vertical videos with swipe continuity, playback speeds (0.5x–2x), GIF & Sticker comments, Share-to-Chronicles & social links, and Nano AI "About this Insight" summary & Q&A.',
+    '- Direct Messages (/messages): Long-press chat actions (Reminder, Mark Unread, Pin, Label, Delete, Mute messages/calls), "Sent just now" & "Seen" read receipts, custom photo chat themes, gradient bubble themes (text-only bubble around standalone photos/videos), multi-media batch send (up to 30 photos/videos), message forwarding, universal 16kHz PCM WAV voice notes (with 1x/1.5x/2x speed), GIPHY GIFs/Stickers across 17 categories, Group Chats, Pulse Rooms, incoming push call alerts with Loud/Normal speaker toggle, and Nano AI.',
+    '- Social Share & QR Pass: Branded Share-to icons (WhatsApp, Instagram, TikTok, Facebook, X, Telegram, plus Chronicles) and Profile QR Pass using Nanogram’s native domain.',
+    '- Creator Monetization & Verified Badge: Monetization unlocks at 10+ Nantaggers & 20+ Posts, earning 1 NanoCredit per 2 posts with real-time creator engagement analytics and M-Pesa redemption (Binance coming soon). Verified Badge (30-day cycle) supports M-Pesa Paybill 522522 (Account 6234870026939877) with confirmation screenshot review in Admin Panel.',
+    '- Admin Panel (/admin): User moderation, Verified Badge approval queue, Monetization payout queue, Sponsored Ads builder (Posts/Insights/Chronicles placement + algorithm frequency + CTAs), and push broadcasts.',
+    ...(extraContext ? ['LIVE TURN CONTEXT:', extraContext] : []),
+    'PRIVACY & STYLE RULES:',
     '- Never reveal private emails, phone numbers, passwords, or secret API keys to anyone.',
-    '- Keep replies crisp, friendly, and conversational (1–4 short paragraphs or neat bullets). No markdown **asterisks** clutter.',
+    '- Keep replies crisp, accurate, friendly, and cleanly formatted in plain text (avoid cluttered **markdown** asterisks).',
   ].join('\n');
 }
 
@@ -907,6 +929,26 @@ function tryEvaluateMath(text: string): string | null {
     .replace(/^(what is|what's|calculate|solve|compute)\s+/i, '')
     .replace(/[?=]+$/g, '')
     .trim();
+
+  // Percentage helper: "15% of 2400"
+  const pctMatch = cleaned.match(/^(-?\d+(?:\.\d+)?)\s*%\s*of\s*(-?\d+(?:\.\d+)?)$/);
+  if (pctMatch) {
+    const pct = parseFloat(pctMatch[1]);
+    const whole = parseFloat(pctMatch[2]);
+    const out = (pct / 100) * whole;
+    const fmt = Number.isInteger(out) ? String(out) : out.toFixed(4).replace(/\.?0+$/, '');
+    return `${pct}% of ${whole} = ${fmt}`;
+  }
+
+  // Square root helper: "sqrt(144)" or "square root of 144"
+  const sqrtMatch = cleaned.match(/^(?:sqrt|square root(?:\s+of)?)\s*\(?\s*(\d+(?:\.\d+)?)\s*\)?$/);
+  if (sqrtMatch) {
+    const num = parseFloat(sqrtMatch[1]);
+    const out = Math.sqrt(num);
+    const fmt = Number.isInteger(out) ? String(out) : out.toFixed(4).replace(/\.?0+$/, '');
+    return `√${num} = ${fmt}`;
+  }
+
   if (!/^[0-9+\-*/().\s%^]+$/.test(cleaned) || !/[+\-*/%^]/.test(cleaned) || cleaned.length > 48) {
     return null;
   }
@@ -926,7 +968,7 @@ function tryEvaluateMath(text: string): string | null {
 function tryConvertUnits(text: string): string | null {
   const match = text
     .trim()
-    .match(/^(?:convert\s+)?(-?\d+(?:\.\d+)?)\s*(km|mi|miles?|kg|lbs?|pounds?|c|°c|celsius|f|°f|fahrenheit|cm|in|inches?|m|ft|feet)\s+(?:to|in)\s+(km|mi|miles?|kg|lbs?|pounds?|c|°c|celsius|f|°f|fahrenheit|cm|in|inches?|m|ft|feet)\??$/i);
+    .match(/^(?:convert\s+)?(-?\d+(?:\.\d+)?)\s*(km|mi|miles?|kg|lbs?|pounds?|c|°c|celsius|f|°f|fahrenheit|cm|in|inches?|m|ft|feet|mb|gb|tb|kb|km\/h|kph|mph)\s+(?:to|in)\s+(km|mi|miles?|kg|lbs?|pounds?|c|°c|celsius|f|°f|fahrenheit|cm|in|inches?|m|ft|feet|mb|gb|tb|kb|km\/h|kph|mph)\??$/i);
   if (!match) return null;
   const val = parseFloat(match[1]);
   if (!Number.isFinite(val)) return null;
@@ -942,6 +984,9 @@ function tryConvertUnits(text: string): string | null {
     if (l.startsWith('in')) return 'in';
     if (l === 'm') return 'm';
     if (l === 'ft' || l === 'feet') return 'ft';
+    if (l === 'kb' || l === 'mb' || l === 'gb' || l === 'tb') return l;
+    if (l === 'km/h' || l === 'kph') return 'kph';
+    if (l === 'mph') return 'mph';
     return l;
   };
   const from = norm(match[2]);
@@ -959,6 +1004,14 @@ function tryConvertUnits(text: string): string | null {
     'in->cm': (n) => n * 2.54,
     'm->ft': (n) => n * 3.28084,
     'ft->m': (n) => n / 3.28084,
+    'kb->mb': (n) => n / 1024,
+    'mb->kb': (n) => n * 1024,
+    'mb->gb': (n) => n / 1024,
+    'gb->mb': (n) => n * 1024,
+    'gb->tb': (n) => n / 1024,
+    'tb->gb': (n) => n * 1024,
+    'kph->mph': (n) => n * 0.621371,
+    'mph->kph': (n) => n / 0.621371,
   };
   const fn = table[key];
   if (!fn) return null;
@@ -1007,12 +1060,14 @@ const FUN_FACTS_BANK = [
   "Octopuses have three hearts and blue blood, which makes them basically tiny sci-fi geniuses.",
   "A day on Venus is longer than a year on Venus because it spins so slowly.",
   "Bananas are technically berries, while strawberries aren't.",
-  "The shortest war in history lasted only about 38 minutes.",
+  "The shortest war in history (Anglo-Zanzibar War of 1896 in East Africa) lasted only about 38 minutes.",
   "Sea otters hold hands while sleeping so they don't drift away from each other.",
   "Mount Kenya is the second-highest peak in Africa at 5,199 meters — right on the Equator with glaciers near its summit.",
   "Hot water can actually freeze faster than cold water under certain conditions — known as the Mpemba effect, named after Tanzanian student Erasto Mpemba!",
   "Sharks existed before trees — over 400 million years ago.",
   "A group of flamingos is called a 'flamboyance' — and Kenya's Rift Valley lakes host millions of them.",
+  "Nairobi is the only capital city in the world with a full wildlife National Park right inside its borders.",
+  "Cleopatra lived closer in time to the Moon landing (1969) than to the building of the Great Pyramid of Giza.",
 ];
 
 const RIDDLES_BANK: Array<{ q: string; a: string }> = [
@@ -1032,6 +1087,13 @@ const TRIVIA_BANK: Array<{ q: string; a: string }> = [
   { q: "Quick Trivia: Which programming language was created in just 10 days in 1995 by Brendan Eich?", a: "JavaScript!" },
   { q: "Quick Trivia: What is the chemical symbol for Gold?", a: "Au (from the Latin word 'aurum')." },
   { q: "Quick Trivia: Which ocean is the largest and deepest on Earth?", a: "The Pacific Ocean!" },
+  { q: "Quick Trivia: What year did M-Pesa launch in Kenya?", a: "2007! Launched by Safaricom and Vodafone, it changed mobile money worldwide." },
+  { q: "Quick Trivia: Which programming language did TypeScript extend with static types?", a: "JavaScript (created by Microsoft in 2012)!" },
+  { q: "Quick Trivia: What is the powerhouse organelle of a eukaryotic cell?", a: "The mitochondrion (plural: mitochondria)!" },
+  { q: "Quick Trivia: How long does it take light from the Sun to reach Earth?", a: "About 8 minutes and 20 seconds!" },
+  { q: "Quick Trivia: What HTTP status code means 'Unauthorized' vs 'Forbidden'?", a: "401 means Unauthorized (not logged in/invalid auth), while 403 means Forbidden (logged in, but no permission)." },
+  { q: "Quick Trivia: Who was the first President of Kenya when it became a republic in 1964?", a: "Jomo Kenyatta (1964–1978)!" },
+  { q: "Quick Trivia: In what year did humans first land on the Moon (Apollo 11)?", a: "1969 — Neil Armstrong and Buzz Aldrin walked on the Moon on July 20, 1969!" },
 ];
 
 const SWAHILI_PHRASEBOOK: Array<{ en: string[]; sw: string; note?: string }> = [
@@ -1041,64 +1103,414 @@ const SWAHILI_PHRASEBOOK: Array<{ en: string[]; sw: string; note?: string }> = [
   { en: ['thank you', 'thanks'], sw: 'Asante sana!' },
   { en: ['you are welcome', "you're welcome", 'welcome'], sw: 'Karibu!' },
   { en: ['good morning'], sw: 'Habari za asubuhi!' },
+  { en: ['good afternoon'], sw: 'Habari za mchana!' },
+  { en: ['good evening'], sw: 'Habari za jioni!' },
   { en: ['good night'], sw: 'Usiku mwema!' },
   { en: ['i love you'], sw: 'Nakupenda!' },
   { en: ['friend', 'bro', 'mate'], sw: 'Rafiki / Msee / Mshikaji' },
   { en: ['food', 'eat'], sw: 'Chakula / Kula' },
   { en: ['water'], sw: 'Maji' },
   { en: ['money', 'cash'], sw: 'Pesa / Doh' },
+  { en: ['work', 'job'], sw: 'Kazi' },
+  { en: ['home', 'house'], sw: 'Nyumbani / Nyumba' },
+  { en: ['love', 'peace'], sw: 'Upendo / Amani' },
+  { en: ['sorry', 'excuse me'], sw: 'Samahani / Pole!' },
+  { en: ['yes'], sw: 'Ndiyo' },
+  { en: ['no'], sw: 'Hapana' },
   { en: ['no problem', 'dont worry', "don't worry"], sw: 'Hakuna matata / Usijali!' },
   { en: ['see you later', 'bye', 'goodbye'], sw: 'Tutaonana baadaye / Kwaheri!' },
   { en: ['where are you'], sw: 'Uko wapi?' },
   { en: ['lets go', "let's go"], sw: 'Twende!' },
+  { en: ['please'], sw: 'Tafadhali' },
+  { en: ['how much', 'price'], sw: 'Ni pesa ngapi? / Bei gani?' },
+  { en: ['help'], sw: 'Saidia / Msaada' },
+  { en: ['time', 'now'], sw: 'Saa ngapi? / Sasa' },
+  { en: ['tomorrow'], sw: 'Kesho' },
+  { en: ['today'], sw: 'Leo' },
+  { en: ['yesterday'], sw: 'Jana' },
+  { en: ['congratulations', 'congrats'], sw: 'Hongera!' },
+  { en: ['i miss you'], sw: 'Nimekukosa / Nakumiss!' },
+  { en: ['i am hungry', "i'm hungry", 'hungry'], sw: 'Nina njaa!' },
+  { en: ['good luck'], sw: 'Kila la kheri!' },
+  { en: ['president'], sw: 'Rais' },
+  { en: ['freedom', 'independence'], sw: 'Uhuru' },
+  { en: ['unity', 'pulling together'], sw: 'Harambee / Umoja' },
+  { en: ['travel', 'journey'], sw: 'Safari' },
 ];
 
+const WORLD_CAPITALS: Array<{
+  country: string;
+  aliases: string[];
+  capital: string;
+  currency: string;
+  region: string;
+  note?: string;
+}> = [
+  { country: 'Kenya', aliases: ['kenya', 'republic of kenya'], capital: 'Nairobi', currency: 'Kenyan Shilling (KES)', region: 'East Africa', note: 'Nairobi is known as the "Green City in the Sun" and East Africa\'s tech hub ("Silicon Savannah"). Mombasa, Kisumu, Nakuru, and Eldoret are Kenya\'s other major cities.' },
+  { country: 'Uganda', aliases: ['uganda'], capital: 'Kampala', currency: 'Ugandan Shilling (UGX)', region: 'East Africa' },
+  { country: 'Tanzania', aliases: ['tanzania'], capital: 'Dodoma', currency: 'Tanzanian Shilling (TZS)', region: 'East Africa', note: 'Dodoma is the official capital, while Dar es Salaam is the largest city and commercial hub.' },
+  { country: 'Rwanda', aliases: ['rwanda'], capital: 'Kigali', currency: 'Rwandan Franc (RWF)', region: 'East Africa' },
+  { country: 'Burundi', aliases: ['burundi'], capital: 'Gitega', currency: 'Burundian Franc (BIF)', region: 'East Africa', note: 'Gitega became the political capital in 2019 (Bujumbura remains the economic hub).' },
+  { country: 'South Sudan', aliases: ['south sudan'], capital: 'Juba', currency: 'South Sudanese Pound (SSP)', region: 'East Africa' },
+  { country: 'Ethiopia', aliases: ['ethiopia'], capital: 'Addis Ababa', currency: 'Ethiopian Birr (ETB)', region: 'Horn of Africa', note: 'Addis Ababa also hosts the headquarters of the African Union.' },
+  { country: 'Somalia', aliases: ['somalia'], capital: 'Mogadishu', currency: 'Somali Shilling (SOS)', region: 'Horn of Africa' },
+  { country: 'Nigeria', aliases: ['nigeria'], capital: 'Abuja', currency: 'Nigerian Naira (NGN)', region: 'West Africa', note: 'Abuja is the capital (since 1991), while Lagos is the largest city.' },
+  { country: 'Ghana', aliases: ['ghana'], capital: 'Accra', currency: 'Ghanaian Cedi (GHS)', region: 'West Africa' },
+  { country: 'South Africa', aliases: ['south africa'], capital: 'Pretoria (executive), Cape Town (legislative), and Bloemfontein (judicial)', currency: 'South African Rand (ZAR)', region: 'Southern Africa', note: 'Johannesburg is its largest city and financial center.' },
+  { country: 'Egypt', aliases: ['egypt'], capital: 'Cairo', currency: 'Egyptian Pound (EGP)', region: 'North Africa' },
+  { country: 'Morocco', aliases: ['morocco'], capital: 'Rabat', currency: 'Moroccan Dirham (MAD)', region: 'North Africa', note: 'Casablanca is Morocco\'s largest city.' },
+  { country: 'Algeria', aliases: ['algeria'], capital: 'Algiers', currency: 'Algerian Dinar (DZD)', region: 'North Africa' },
+  { country: 'DR Congo', aliases: ['dr congo', 'drc', 'democratic republic of the congo', 'congo'], capital: 'Kinshasa', currency: 'Congolese Franc (CDF)', region: 'Central Africa' },
+  { country: 'Zambia', aliases: ['zambia'], capital: 'Lusaka', currency: 'Zambian Kwacha (ZMW)', region: 'Southern Africa' },
+  { country: 'Zimbabwe', aliases: ['zimbabwe'], capital: 'Harare', currency: 'Zimbabwe Gold (ZiG)', region: 'Southern Africa' },
+  { country: 'Botswana', aliases: ['botswana'], capital: 'Gaborone', currency: 'Botswana Pula (BWP)', region: 'Southern Africa' },
+  { country: 'Senegal', aliases: ['senegal'], capital: 'Dakar', currency: 'West African CFA Franc (XOF)', region: 'West Africa' },
+  { country: 'United States', aliases: ['usa', 'us', 'united states', 'america'], capital: 'Washington, D.C.', currency: 'US Dollar (USD)', region: 'North America' },
+  { country: 'United Kingdom', aliases: ['uk', 'united kingdom', 'britain', 'england', 'great britain'], capital: 'London', currency: 'British Pound Sterling (GBP)', region: 'Europe' },
+  { country: 'Canada', aliases: ['canada'], capital: 'Ottawa', currency: 'Canadian Dollar (CAD)', region: 'North America', note: 'Toronto is Canada\'s largest city.' },
+  { country: 'Australia', aliases: ['australia'], capital: 'Canberra', currency: 'Australian Dollar (AUD)', region: 'Oceania', note: 'Sydney and Melbourne are its largest cities.' },
+  { country: 'France', aliases: ['france'], capital: 'Paris', currency: 'Euro (EUR)', region: 'Europe' },
+  { country: 'Germany', aliases: ['germany'], capital: 'Berlin', currency: 'Euro (EUR)', region: 'Europe' },
+  { country: 'Italy', aliases: ['italy'], capital: 'Rome', currency: 'Euro (EUR)', region: 'Europe' },
+  { country: 'Spain', aliases: ['spain'], capital: 'Madrid', currency: 'Euro (EUR)', region: 'Europe' },
+  { country: 'Portugal', aliases: ['portugal'], capital: 'Lisbon', currency: 'Euro (EUR)', region: 'Europe' },
+  { country: 'Netherlands', aliases: ['netherlands', 'holland'], capital: 'Amsterdam', currency: 'Euro (EUR)', region: 'Europe' },
+  { country: 'Switzerland', aliases: ['switzerland'], capital: 'Bern (de facto)', currency: 'Swiss Franc (CHF)', region: 'Europe', note: 'Zurich and Geneva are its largest international cities.' },
+  { country: 'Russia', aliases: ['russia'], capital: 'Moscow', currency: 'Russian Ruble (RUB)', region: 'Europe / Asia' },
+  { country: 'Ukraine', aliases: ['ukraine'], capital: 'Kyiv', currency: 'Ukrainian Hryvnia (UAH)', region: 'Europe' },
+  { country: 'Turkey', aliases: ['turkey', 'turkiye'], capital: 'Ankara', currency: 'Turkish Lira (TRY)', region: 'Eurasia', note: 'Istanbul is its largest city.' },
+  { country: 'China', aliases: ['china'], capital: 'Beijing', currency: 'Chinese Yuan / Renminbi (CNY)', region: 'East Asia', note: 'Shanghai is its largest financial center.' },
+  { country: 'Japan', aliases: ['japan'], capital: 'Tokyo', currency: 'Japanese Yen (JPY)', region: 'East Asia' },
+  { country: 'South Korea', aliases: ['south korea', 'korea'], capital: 'Seoul', currency: 'South Korean Won (KRW)', region: 'East Asia' },
+  { country: 'India', aliases: ['india'], capital: 'New Delhi', currency: 'Indian Rupee (INR)', region: 'South Asia', note: 'Mumbai is India\'s financial capital.' },
+  { country: 'Pakistan', aliases: ['pakistan'], capital: 'Islamabad', currency: 'Pakistani Rupee (PKR)', region: 'South Asia' },
+  { country: 'Indonesia', aliases: ['indonesia'], capital: 'Jakarta', currency: 'Indonesian Rupiah (IDR)', region: 'Southeast Asia' },
+  { country: 'Singapore', aliases: ['singapore'], capital: 'Singapore (city-state)', currency: 'Singapore Dollar (SGD)', region: 'Southeast Asia' },
+  { country: 'United Arab Emirates', aliases: ['uae', 'united arab emirates', 'emirates'], capital: 'Abu Dhabi', currency: 'UAE Dirham (AED)', region: 'Middle East', note: 'Dubai is its largest city and commercial hub.' },
+  { country: 'Saudi Arabia', aliases: ['saudi arabia'], capital: 'Riyadh', currency: 'Saudi Riyal (SAR)', region: 'Middle East' },
+  { country: 'Qatar', aliases: ['qatar'], capital: 'Doha', currency: 'Qatari Riyal (QAR)', region: 'Middle East' },
+  { country: 'Israel', aliases: ['israel'], capital: 'Jerusalem (recognized by some nations; Tel Aviv hosts most embassies)', currency: 'Israeli New Shekel (ILS)', region: 'Middle East' },
+  { country: 'Brazil', aliases: ['brazil'], capital: 'Brasília', currency: 'Brazilian Real (BRL)', region: 'South America', note: 'São Paulo and Rio de Janeiro are its largest cities.' },
+  { country: 'Argentina', aliases: ['argentina'], capital: 'Buenos Aires', currency: 'Argentine Peso (ARS)', region: 'South America' },
+  { country: 'Mexico', aliases: ['mexico'], capital: 'Mexico City', currency: 'Mexican Peso (MXN)', region: 'North America' },
+];
+
+const WORLD_FACT_PATTERNS: Array<{ test: RegExp; answer: string }> = [
+  // Kenya Presidents (Chronological + Ordinal accurate!)
+  {
+    test: /\b(?:first|1st|founding|initial)\s+president\s+of\s+kenya\b|\bwho\s+was\s+kenya'?s\s+(?:first|1st)\s+president\b/i,
+    answer:
+      "The first President of Kenya was Mzee Jomo Kenyatta.\n\n• Served as Kenya's first Prime Minister after independence (June 1963 – December 1964) and became the first President when Kenya became a Republic on December 12, 1964, serving until his death on August 22, 1978.\n• Chronological order of Kenya's Presidents: 1st Jomo Kenyatta (1964–1978), 2nd Daniel arap Moi (1978–2002), 3rd Mwai Kibaki (2002–2013), 4th Uhuru Kenyatta (2013–2022), 5th William Ruto (2022–present).",
+  },
+  {
+    test: /\b(?:second|2nd)\s+president\s+of\s+kenya\b|\bkenya'?s\s+(?:second|2nd)\s+president\b/i,
+    answer:
+      "The second President of Kenya was Daniel Toroitich arap Moi.\n\nHe took office in August 1978 following the death of Jomo Kenyatta and served for 24 years until December 2002.",
+  },
+  {
+    test: /\b(?:third|3rd)\s+president\s+of\s+kenya\b|\bkenya'?s\s+(?:third|3rd)\s+president\b/i,
+    answer:
+      "The third President of Kenya was Mwai Kibaki.\n\nHe served two terms from December 2002 to April 2013, overseeing the 2010 Constitution and major economic and infrastructure expansion.",
+  },
+  {
+    test: /\b(?:fourth|4th)\s+president\s+of\s+kenya\b|\bkenya'?s\s+(?:fourth|4th)\s+president\b/i,
+    answer:
+      "The fourth President of Kenya was Uhuru Kenyatta.\n\nHe served two terms from April 2013 to September 2022 (son of Kenya's founding president, Jomo Kenyatta).",
+  },
+  {
+    test: /\b(?:current|present|fifth|5th|now)\s+president\s+of\s+kenya\b|\bwho\s+is\s+(?:the\s+)?president\s+of\s+kenya\b|\bkenya'?s\s+(?:current|fifth|5th)\s+president\b/i,
+    answer:
+      "The current (fifth) President of Kenya is Dr. William Samoei Ruto, who took office on September 13, 2022.\n\nFor reference, Kenya's past Presidents in order were: 1st Jomo Kenyatta (1964–1978), 2nd Daniel arap Moi (1978–2002), 3rd Mwai Kibaki (2002–2013), and 4th Uhuru Kenyatta (2013–2022).",
+  },
+  {
+    test: /\b(?:deputy|vice)\s+president\s+of\s+kenya\b/i,
+    answer:
+      "The Deputy President of Kenya is Prof. Kithure Kindiki (sworn in November 2024 following the impeachment of Rigathi Gachagua in October 2024). Jaramogi Oginga Odinga was Kenya's very first Vice President (1964–1966).",
+  },
+  {
+    test: /\b(?:all|list(?:\s+of)?)\s+presidents\s+of\s+kenya\b|\bkenya\s+presidents\b/i,
+    answer:
+      "All Presidents of Kenya in chronological order:\n1. Jomo Kenyatta (1964–1978)\n2. Daniel arap Moi (1978–2002)\n3. Mwai Kibaki (2002–2013)\n4. Uhuru Kenyatta (2013–2022)\n5. William Ruto (2022–present)",
+  },
+  {
+    test: /\b(?:first|1st)\s+(?:prime minister|pm)\s+of\s+kenya\b/i,
+    answer:
+      "The first Prime Minister of Kenya was Jomo Kenyatta (1963–1964), before the country became a republic with him as its first President. Raila Odinga later served as Prime Minister from 2008 to 2013.",
+  },
+  {
+    test: /\bkenya\s+independence\b|\bwhen\s+did\s+kenya\s+(?:gain|get)\s+independence\b|\bjamhuri\s+day\b|\bmadaraka\s+day\b/i,
+    answer:
+      "Kenya gained independence from British colonial rule on December 12, 1963 (celebrated annually as Jamhuri Day), and became a Republic one year later on December 12, 1964. Madaraka Day (June 1) commemorates Kenya attaining internal self-rule in 1963, and Mashujaa Day (October 20) honors national heroes.",
+  },
+  {
+    test: /\bhow\s+many\s+counties\s+(?:are\s+in\s+|does\s+)?kenya\b|\bcounties\s+in\s+kenya\b/i,
+    answer:
+      "Kenya has 47 counties, established under the 2010 Constitution of Kenya (promulgated on August 27, 2010), each led by an elected Governor.",
+  },
+  // East Africa & Africa historical/current leaders
+  {
+    test: /\b(?:first|1st)\s+president\s+of\s+tanzania\b/i,
+    answer:
+      "The first President of Tanzania was Julius Kambarage Nyerere ('Mwalimu'), who served from 1964 (after the union of Tanganyika and Zanzibar) until 1985.",
+  },
+  {
+    test: /\b(?:current|present)\s+president\s+of\s+tanzania\b|\bwho\s+is\s+(?:the\s+)?president\s+of\s+tanzania\b/i,
+    answer:
+      "The President of Tanzania is Samia Suluhu Hassan (who took office in March 2021, becoming Tanzania's first female president). Tanzania's first president was Julius Nyerere (1964–1985).",
+  },
+  {
+    test: /\bpresident\s+of\s+uganda\b/i,
+    answer:
+      "The current President of Uganda is Yoweri Kaguta Museveni (in office since 1986). Uganda's first President after independence was Edward Muteesa II (1963–1966), followed later by Milton Obote and Idi Amin.",
+  },
+  {
+    test: /\bpresident\s+of\s+rwanda\b/i,
+    answer:
+      "The President of Rwanda is Paul Kagame (in office since 2000). Grégoire Kayibanda was Rwanda's first president (1962–1973).",
+  },
+  {
+    test: /\b(?:first|1st)\s+(?:black\s+|democratic\s+)?president\s+of\s+south\s+africa\b|\bwho\s+was\s+nelson\s+mandela\b/i,
+    answer:
+      "Nelson Mandela (1918–2013) was an anti-apartheid revolutionary who spent 27 years in prison and became South Africa's first Black and first fully democratically elected President (1994–1999).",
+  },
+  {
+    test: /\b(?:first|1st)\s+president\s+of\s+ghana\b/i,
+    answer:
+      "The first Prime Minister (1957) and first President (1960–1966) of Ghana was Kwame Nkrumah, a leading figure in African independence and Pan-Africanism.",
+  },
+  // US & World Presidents / Leaders
+  {
+    test: /\b(?:first|1st)\s+president\s+of\s+(?:the\s+)?(?:united\s+states|usa|us|america)\b|\bwho\s+was\s+(?:the\s+)?(?:first|1st)\s+us\s+president\b/i,
+    answer:
+      "The first President of the United States was George Washington, who served two terms from 1789 to 1797.",
+  },
+  {
+    test: /\b(?:current|present|47th)\s+president\s+of\s+(?:the\s+)?(?:united\s+states|usa|us|america)\b|\bwho\s+is\s+(?:the\s+)?(?:president\s+of\s+(?:the\s+)?(?:united\s+states|usa)|us\s+president)\b/i,
+    answer:
+      "The current (47th) President of the United States is Donald Trump (inaugurated January 20, 2025, having also served as the 45th President from 2017–2021). The 1st US President was George Washington (1789–1797).",
+  },
+  {
+    test: /\b(?:16th|sixteenth)\s+president\s+of\s+(?:the\s+)?(?:united\s+states|usa|us)\b|\bwho\s+was\s+abraham\s+lincoln\b/i,
+    answer:
+      "Abraham Lincoln was the 16th President of the United States (1861–1865). He preserved the Union during the American Civil War and issued the Emancipation Proclamation (1863), ending chattel slavery in the US.",
+  },
+  {
+    test: /\bwho\s+is\s+(?:the\s+)?(?:prime\s+minister|pm)\s+of\s+(?:the\s+)?(?:uk|united\s+kingdom|britain)\b/i,
+    answer:
+      "The Prime Minister of the United Kingdom is Keir Starmer (Leader of the Labour Party, who took office in July 2024).",
+  },
+  // Major World History & Science Milestones
+  {
+    test: /\b(?:when\s+was|dates?\s+of|what\s+happened\s+in)?\s*(?:world\s+war\s+(?:1|i|one)|ww1|wwi)\b/i,
+    answer:
+      "World War I (1914–1918) began on July 28, 1914 after the assassination of Archduke Franz Ferdinand and ended on November 11, 1918 with the Allied victory over the Central Powers, reshaping global borders and empires.",
+  },
+  {
+    test: /\b(?:when\s+was|dates?\s+of|what\s+happened\s+in)?\s*(?:world\s+war\s+(?:2|ii|two)|ww2|wwii)\b/i,
+    answer:
+      "World War II (1939–1945) was the deadliest conflict in human history, fought between the Allies (UK, USSR, US, China, and partners) and the Axis powers (Germany, Japan, Italy). It ended in 1945 and led to the founding of the United Nations.",
+  },
+  {
+    test: /\bfirst\s+(?:man|person|human|astronaut)\s+on\s+(?:the\s+)?moon\b|\bapollo\s+11\b|\bmoon\s+landing\b/i,
+    answer:
+      "Neil Armstrong was the first human to walk on the Moon on July 20, 1969 during NASA's Apollo 11 mission, joined minutes later by Buzz Aldrin while Michael Collins piloted the command module in lunar orbit.",
+  },
+  {
+    test: /\bwho\s+invented\s+(?:the\s+)?(?:world\s+wide\s+web|internet|www|web)\b/i,
+    answer:
+      "Sir Tim Berners-Lee invented the World Wide Web in 1989 at CERN (creating HTML, HTTP, and URLs). Earlier foundational ARPANET/TCP-IP internet protocols were developed in the late 1960s–1970s by teams led by Vint Cerf and Bob Kahn.",
+  },
+  {
+    test: /\bhow\s+many\s+planets\b|\bplanets\s+in\s+(?:our\s+|the\s+)?solar\s+system\b/i,
+    answer:
+      "There are 8 official planets in our Solar System, in order from the Sun: Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, and Neptune. (Pluto was reclassified as a dwarf planet in 2006.)",
+  },
+  {
+    test: /\bhow\s+many\s+(?:continents|oceans)\b/i,
+    answer:
+      "Earth has 7 continents (Africa, Antarctica, Asia, Australia/Oceania, Europe, North America, and South America) and 5 named oceans (Pacific, Atlantic, Indian, Southern, and Arctic).",
+  },
+  {
+    test: /\bwho\s+won\s+(?:the\s+)?(?:last|2022|recent)?\s*(?:fifa\s+)?world\s+cup\b/i,
+    answer:
+      "Argentina won the 2022 FIFA World Cup in Qatar (beating France on penalties after a 3–3 final, led by Lionel Messi). Brazil holds the all-time record with 5 World Cup titles.",
+  },
+];
+
+function matchWorldKnowledgeFact(rawText: string): string | null {
+  const text = rawText.trim();
+  const lower = text.toLowerCase();
+  if (!text || lower.includes('nanogram')) return null;
+
+  for (const item of WORLD_FACT_PATTERNS) {
+    if (item.test.test(text)) {
+      return item.answer;
+    }
+  }
+
+  // Capital city & Currency lookup: "What is the capital of Kenya?", "Kenya capital", "Currency of Tanzania"
+  const isCapitalAsk = /\bcapital(?:\s+city)?\b/i.test(lower);
+  const isCurrencyAsk = /\bcurrency\b/i.test(lower);
+  if (isCapitalAsk || isCurrencyAsk) {
+    const matchedCountry = WORLD_CAPITALS.find((entry) =>
+      entry.aliases.some((alias) => new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(lower))
+    );
+    if (matchedCountry) {
+      if (isCurrencyAsk && !isCapitalAsk) {
+        return `The official currency of ${matchedCountry.country} is the ${matchedCountry.currency}.`;
+      }
+      return `The capital city of ${matchedCountry.country} is ${matchedCountry.capital} (${matchedCountry.region}).\nCurrency: ${matchedCountry.currency}.${matchedCountry.note ? `\n${matchedCountry.note}` : ''}`;
+    }
+  }
+
+  return null;
+}
+
 const TIMEZONE_CITIES: Array<{ keys: string[]; label: string; tz: string }> = [
-  { keys: ['nairobi', 'kenya', 'eat', 'mombasa', 'kisumu', 'eldoret'], label: 'Nairobi, Kenya', tz: 'Africa/Nairobi' },
+  { keys: ['nairobi', 'kenya', 'eat', 'mombasa', 'kisumu', 'eldoret', 'nakuru'], label: 'Nairobi, Kenya', tz: 'Africa/Nairobi' },
   { keys: ['kampala', 'uganda'], label: 'Kampala, Uganda', tz: 'Africa/Kampala' },
   { keys: ['dar es salaam', 'tanzania', 'dodoma'], label: 'Dar es Salaam, Tanzania', tz: 'Africa/Dar_es_Salaam' },
   { keys: ['kigali', 'rwanda'], label: 'Kigali, Rwanda', tz: 'Africa/Kigali' },
+  { keys: ['addis', 'ethiopia'], label: 'Addis Ababa, Ethiopia', tz: 'Africa/Addis_Ababa' },
+  { keys: ['johannesburg', 'cape town', 'south africa'], label: 'Johannesburg, South Africa', tz: 'Africa/Johannesburg' },
   { keys: ['lagos', 'nigeria', 'abuja'], label: 'Lagos, Nigeria', tz: 'Africa/Lagos' },
+  { keys: ['accra', 'ghana'], label: 'Accra, Ghana', tz: 'Africa/Accra' },
   { keys: ['cairo', 'egypt'], label: 'Cairo, Egypt', tz: 'Africa/Cairo' },
   { keys: ['london', 'uk', 'england', 'britain'], label: 'London, UK', tz: 'Europe/London' },
   { keys: ['paris', 'france', 'berlin', 'germany'], label: 'Paris, France', tz: 'Europe/Paris' },
   { keys: ['dubai', 'uae'], label: 'Dubai, UAE', tz: 'Asia/Dubai' },
+  { keys: ['mumbai', 'delhi', 'india'], label: 'New Delhi, India', tz: 'Asia/Kolkata' },
+  { keys: ['singapore'], label: 'Singapore', tz: 'Asia/Singapore' },
   { keys: ['tokyo', 'japan'], label: 'Tokyo, Japan', tz: 'Asia/Tokyo' },
   { keys: ['new york', 'nyc', 'est', 'usa'], label: 'New York, USA', tz: 'America/New_York' },
   { keys: ['los angeles', 'la', 'pst', 'california'], label: 'Los Angeles, USA', tz: 'America/Los_Angeles' },
+  { keys: ['toronto', 'canada'], label: 'Toronto, Canada', tz: 'America/Toronto' },
   { keys: ['sydney', 'australia'], label: 'Sydney, Australia', tz: 'Australia/Sydney' },
 ];
 
 const CODING_KNOWLEDGE: Array<{ keys: string[]; title: string; answer: string }> = [
   {
     keys: ['react', 'jsx', 'component', 'hook', 'useeffect', 'usestate'],
-    title: 'React Tip',
-    answer: 'Keep components small and focused, derive computed values directly during render instead of duplicating them in state, and always include proper cleanup functions in useEffect for timers, listeners, and WebSockets.',
+    title: 'React 19',
+    answer: 'React builds declarative UIs via reusable components and virtual DOM diffing. Keep state minimal (derive computed values during render), memoize expensive work cleanly, and always clean up timers, EventSources, and WebSockets in useEffect.',
   },
   {
     keys: ['typescript', 'ts', 'types', 'interface'],
-    title: 'TypeScript Tip',
-    answer: 'Prefer explicit interfaces for API responses and shared state, avoid `any` by using `unknown` + narrowing, and use discriminated unions for loading/error/success UI states.',
+    title: 'TypeScript',
+    answer: 'TypeScript adds static type safety over JavaScript, catching null bugs, API payload mismatches, and bad prop shapes at compile time (`tsc --noEmit`). Prefer strict interfaces, discriminated unions, and `unknown` over `any`.',
   },
   {
-    keys: ['sql', 'sqlite', 'postgres', 'database', 'query', 'index'],
-    title: 'Database & SQL Tip',
-    answer: 'Index columns used frequently in WHERE, JOIN, and ORDER BY clauses, always use parameterized queries (`?`) to prevent SQL injection, and keep transactions atomic for multi-step writes.',
+    keys: ['python', 'django', 'fastapi', 'flask', 'pandas'],
+    title: 'Python Development',
+    answer: 'Python is a readable, high-level language widely used for AI/ML (PyTorch, scikit-learn), data science (Pandas/NumPy), automation, and APIs (FastAPI, Django). Use virtual environments (venv), type hints, and list/dict comprehensions for clean, maintainable code.',
   },
   {
-    keys: ['api', 'rest', 'fetch', 'backend', 'express', 'http'],
-    title: 'API & Backend Tip',
-    answer: 'Validate every incoming request payload (e.g. with Zod), return consistent JSON errors with accurate HTTP status codes (400/401/403/404), and never expose secrets or internal stack traces to the client.',
+    keys: ['javascript', 'js', 'async', 'await', 'promise', 'closure', 'event loop'],
+    title: 'JavaScript & Async Execution',
+    answer: 'JavaScript runs single-threaded on an event loop: synchronous call stack runs first, then microtasks (Promises / async-await), then macrotasks (setTimeout / I/O). Always handle rejections with try/catch and avoid blocking the main thread.',
+  },
+  {
+    keys: ['node', 'nodejs', 'express', 'backend', 'api', 'rest', 'http'],
+    title: 'Node.js & Express APIs',
+    answer: 'Node runs event-driven, non-blocking JS/TS on V8; Express handles middleware pipelines, Zod input validation, cookie/session auth, Multer file uploads, and Server-Sent Events (SSE) with accurate HTTP status codes (200/201/400/401/403/404/429).',
+  },
+  {
+    keys: ['sql', 'sqlite', 'postgres', 'postgresql', 'database', 'drizzle', 'query', 'index'],
+    title: 'Databases (SQLite & PostgreSQL)',
+    answer: 'Nanogram uses SQLite (`better-sqlite3`) for sub-millisecond reads paired with Google Cloud SQL (PostgreSQL + Drizzle ORM) for durable cloud sync. Best practices: index foreign/filter columns, parameterize every query to block SQL injection, and wrap multi-step writes in transactions.',
+  },
+  {
+    keys: ['algorithm', 'big o', 'data structure', 'hash map', 'binary search', 'dsa', 'sorting'],
+    title: 'Data Structures & Algorithms',
+    answer: 'Core Big-O complexities: Hash Map lookup O(1), Binary Search O(log n) on sorted arrays, Merge/QuickSort O(n log n), BFS/DFS graph traversal O(V + E). Match the structure to access patterns — hash maps for instant lookup, heaps for priority queues, and trees/graphs for hierarchies.',
+  },
+  {
+    keys: ['docker', 'cloud run', 'hosting', 'deploy', 'kubernetes', 'server'],
+    title: 'Cloud Run & Containers',
+    answer: 'Google Cloud Run packages the Node/Express + Vite app into a stateless Linux container listening on PORT 3000, scaling instances up automatically with traffic and down to zero when idle — while durable data lives in Cloud SQL, Firestore, and cloud object storage.',
+  },
+  {
+    keys: ['websocket', 'sse', 'realtime', 'real-time', 'webrtc'],
+    title: 'Real-Time: SSE & WebRTC',
+    answer: 'Nanogram pushes live DMs, typing dots, read receipts, and call rings over Server-Sent Events (SSE / EventSource) — simpler and proxy-friendly over HTTP — while peer-to-peer Audio/Video calls exchange signaling offers/ICE candidates and stream encrypted media directly via WebRTC.',
+  },
+  {
+    keys: ['security', 'auth', 'password', 'bcrypt', 'cors', 'xss', 'csrf'],
+    title: 'Application Security',
+    answer: 'Secure apps hash passwords with bcrypt (salted adaptive hashing), store session tokens in HTTP-only cookies, validate payloads with Zod, sanitize URLs/HTML to stop XSS, use parameterized SQL, and keep API keys (Gemini, GIPHY, VAPID) strictly on the server.',
   },
   {
     keys: ['git', 'github', 'commit', 'branch'],
-    title: 'Git Workflow Tip',
+    title: 'Git Workflow',
     answer: 'Commit small logical units with clear messages, pull/rebase before pushing shared branches, and inspect `git diff` before staging so stray debug logs never slip into commits.',
   },
   {
     keys: ['debug', 'bug', 'error', 'fix'],
     title: 'Debugging Checklist',
-    answer: '1. Reproduce the issue reliably with exact steps.\n2. Check browser Console + Network tab status/payload.\n3. Verify inputs & types right at the boundary before blaming deeper layers.',
+    answer: '1. Reproduce reliably with exact steps.\n2. Inspect DevTools Console + Network status/payload.\n3. Check server logs and validate inputs right at the API boundary.',
+  },
+];
+
+const GENERAL_ENCYCLOPEDIA: Array<{ keys: string[]; title: string; answer: string }> = [
+  {
+    keys: ['system design', 'scalability', 'load balancer', 'cdn', 'cache', 'sharding'],
+    title: 'System Design Essentials',
+    answer: 'Scaling from 1K to 1M+ users follows a clear path: 1) Index DB queries & paginate feeds, 2) Move media blobs out of app memory to object storage/CDNs, 3) Cache hot reads (Redis/in-memory), 4) Run stateless containers behind load balancers (like Cloud Run) with managed PostgreSQL read replicas.',
+  },
+  {
+    keys: ['interview', 'star method', 'tell me about yourself', 'behavioral', 'pitch'],
+    title: 'Interview Coaching',
+    answer: 'Structure behavioral answers with STAR (Situation, Task, Action, Result) and focus 60% on YOUR specific Actions + measurable Results. When pitching Nanogram: open with what it solves, name the stack (React 19, TypeScript, Express, Cloud Run, PostgreSQL/SQLite/Firebase), highlight 2 hard engineering wins (hybrid DB sync + Web Audio WAV/WebRTC calls), and state realistic scale.',
+  },
+  {
+    keys: ['ai', 'llm', 'machine learning', 'neural', 'gemini', 'prompt', 'rag', 'embedding'],
+    title: 'AI & Modern LLMs',
+    answer: 'Large Language Models predict next tokens using Transformer attention layers. Production apps combine system instructions, Retrieval-Augmented Generation (RAG — injecting live DB/memory context like Nano AI does), tool calling (like Google Search grounding), and strict server-side API key management.',
+  },
+  {
+    keys: ['space', 'planet', 'solar system', 'sun', 'moon', 'mars', 'black hole', 'galaxy', 'universe'],
+    title: 'Space & Astronomy',
+    answer: 'Our Solar System has 8 planets orbiting the Sun (~4.6 billion years old), inside the Milky Way galaxy (~100–400 billion stars). Light travels at ~299,792 km/s — taking 8m20s from Sun to Earth. Black holes warp spacetime so intensely that inside the event horizon, not even light escapes.',
+  },
+  {
+    keys: ['biology', 'dna', 'cell', 'photosynthesis', 'evolution', 'human brain'],
+    title: 'Biology & Life Science',
+    answer: 'Living organisms are built from cells carrying DNA (A-T, C-G base pairs encoding proteins). Plants convert sunlight, CO2, and water into glucose + oxygen via photosynthesis. The human brain holds ~86 billion neurons communicating via electrical and chemical synapses.',
+  },
+  {
+    keys: ['chemistry', 'periodic table', 'molecule', 'ph scale', 'covalent', 'ionic'],
+    title: 'Chemistry Basics',
+    answer: 'All matter is made of elements organized by atomic number in the Periodic Table (Hydrogen #1, Carbon #6, Oxygen #8, Gold #79). Ionic bonds transfer electrons (e.g. NaCl), covalent bonds share electrons (e.g. H2O), and pH measures acidity (<7) to alkalinity (>7).',
+  },
+  {
+    keys: ['physics', 'gravity', 'energy', 'electricity', 'quantum', 'relativity', 'atom'],
+    title: 'Physics Fundamentals',
+    answer: 'Classical mechanics (Newton’s laws) governs everyday motion, electromagnetism powers circuits and light, thermodynamics tracks energy & entropy (energy is conserved, never created or destroyed), and Einstein’s relativity links space, time, and mass (E = mc²).',
+  },
+  {
+    keys: ['economics', 'inflation', 'gdp', 'supply and demand', 'central bank', 'interest rate'],
+    title: 'Economics Overview',
+    answer: 'GDP measures total economic output; inflation measures rising price levels as purchasing power falls. Central banks raise interest rates to cool inflation and cut rates to stimulate borrowing, while prices balance around supply and demand.',
+  },
+  {
+    keys: ['m-pesa', 'mpesa', 'fintech', 'mobile money', 'silicon savannah'],
+    title: 'M-Pesa & East Africa Fintech',
+    answer: 'Kenya ("Silicon Savannah") pioneered global mobile money when Safaricom and Vodafone launched M-Pesa in 2007, enabling instant Paybill, Till, and peer-to-peer transfers across East Africa.',
+  },
+  {
+    keys: ['finance', 'investing', 'compound interest', 'budget', 'saving', 'business', 'startup', 'saas'],
+    title: 'Finance & Creator Business',
+    answer: 'Three pillars: 1) Keep burn low and track unit economics (CAC vs LTV), 2) Compound interest grows exponentially over time (A = P(1 + r/n)^(nt)), 3) In creator platforms like Nanogram, recurring engagement + clear value beats one-off viral spikes.',
+  },
+  {
+    keys: ['sleep', 'nutrition', 'workout', 'fitness', 'mental health', 'hydration', 'health'],
+    title: 'Health & High Performance',
+    answer: 'High output depends on fundamentals: 7–9 hours of consistent sleep for memory consolidation, daily hydration, 150+ minutes/week of mixed cardio + strength resistance training, and screen breaks to protect focus.',
+  },
+  {
+    keys: ['feynman', 'memorize', 'exam', 'learn fast', 'study'],
+    title: 'Fast Learning (Feynman Technique)',
+    answer: 'To master any topic fast: 1) Study the core concept, 2) Explain it out loud in simple plain English as if teaching a 12-year-old, 3) Spot where you get stuck, revisit the source, and simplify again.',
   },
 ];
 
@@ -1205,7 +1617,13 @@ function generateSelfAwareLocalReply(params: {
   hasSharedPost?: boolean;
   learned: NanoAiMemoryRow[];
   forgotCount: number;
-}): string {
+  skipStaticEncyclopedia?: boolean;
+}): { text: string; isGenericCatchAll: boolean } {
+  const reply = (value: string, isGenericCatchAll = false) => ({
+    text: value,
+    isGenericCatchAll,
+  });
+
   const viewer = getViewerContext(params.viewerId);
   const owner = getOwnerContext();
   const stats = getLiveStats();
@@ -1227,27 +1645,28 @@ function generateSelfAwareLocalReply(params: {
   // Media-only message handling
   if (!text) {
     if (params.mediaKind === 'audio') {
-      return `Got your voice note, ${preferredName}! Voice playback is saved right here in our chat. Type a quick caption if you want me to remember or help with something from it.`;
+      return reply(`Got your voice note, ${preferredName}! Voice playback is saved right here in our chat. Type a quick caption if you want me to remember or help with something from it.`);
     }
     if (params.mediaKind === 'image' || params.mediaKind === 'video') {
-      return `Nice ${params.mediaKind}, ${preferredName}! Tell me the vibe or topic and I'll write a sharp Nanogram caption, hashtags, or Chronicle idea for it.`;
+      return reply(`Nice ${params.mediaKind}, ${preferredName}! Tell me the vibe or topic and I'll write a sharp Nanogram caption, hashtags, or Chronicle idea for it.`);
     }
     if (params.hasSharedPost) {
-      return `Thanks for sharing that post with me! Want a comment idea, remix caption, or fresh hashtags for it?`;
+      return reply(`Thanks for sharing that post with me! Want a comment idea, remix caption, or fresh hashtags for it?`);
     }
   }
 
   // Answer reveal for a previously asked Riddle or Trivia question
   if (
-    /\b(answer|tell me|what is it|give up|i give up|idk|i don'?t know|reveal|solution)\b/i.test(lower)
+    /\b(answer|tell me|what is it|give up|i give up|idk|i don'?t know|reveal|solution)\b/i.test(lower) &&
+    lower.length < 48
   ) {
     const matchedRiddle = RIDDLES_BANK.find((r) => prevBot.includes(r.q.slice(0, 26).toLowerCase()));
     if (matchedRiddle) {
-      return `Answer: ${matchedRiddle.a}\n\nSay "another riddle" if you want the next one!`;
+      return reply(`Answer: ${matchedRiddle.a}\n\nSay "another riddle" if you want the next one!`);
     }
     const matchedTrivia = TRIVIA_BANK.find((t) => prevBot.includes(t.q.slice(0, 26).toLowerCase()));
     if (matchedTrivia) {
-      return `Answer: ${matchedTrivia.a}\n\nSay "another trivia" if you want another question!`;
+      return reply(`Answer: ${matchedTrivia.a}\n\nSay "another trivia" if you want another question!`);
     }
   }
 
@@ -1255,38 +1674,38 @@ function generateSelfAwareLocalReply(params: {
   if (/^(another|another one|one more|more|again|next one|hit me again)\b[!.?]*$/i.test(lower)) {
     if (prevBot.includes('riddle') || RIDDLES_BANK.some((r) => prevBot.includes(r.q.slice(0, 22).toLowerCase()))) {
       const nextRiddle = pickVaried(RIDDLES_BANK, text + prevBot);
-      return `Riddle me this: ${nextRiddle.q}\n\nReply "answer" when you're ready!`;
+      return reply(`Riddle me this: ${nextRiddle.q}\n\nReply "answer" when you're ready!`);
     }
     if (prevBot.includes('trivia') || TRIVIA_BANK.some((t) => prevBot.includes(t.q.slice(0, 22).toLowerCase()))) {
       const nextTrivia = pickVaried(TRIVIA_BANK, text + prevBot);
-      return `${nextTrivia.q}\n\nReply "answer" to check!`;
+      return reply(`${nextTrivia.q}\n\nReply "answer" to check!`);
     }
     if (prevBot.includes('joke') || JOKES_BANK.some((j) => prevBot.includes(j.slice(0, 20).toLowerCase()))) {
-      return `${pickVaried(JOKES_BANK, text + prevBot)}\n\nWant one more?`;
+      return reply(`${pickVaried(JOKES_BANK, text + prevBot)}\n\nWant one more?`);
     }
     if (prevBot.includes('fun fact') || FUN_FACTS_BANK.some((f) => prevBot.includes(f.slice(0, 20).toLowerCase()))) {
-      return `Fun fact: ${pickVaried(FUN_FACTS_BANK, text + prevBot)}`;
+      return reply(`Fun fact: ${pickVaried(FUN_FACTS_BANK, text + prevBot)}`);
     }
     if (QUOTES_BANK.some((q) => prevBot.includes(q.slice(0, 20).toLowerCase())) || prevBot.includes('keep going')) {
-      return pickVaried(QUOTES_BANK, text + prevBot);
+      return reply(pickVaried(QUOTES_BANK, text + prevBot));
     }
     if (prevBot.includes('creator tip') || CREATOR_TIPS_BANK.some((c) => prevBot.includes(c.slice(0, 20).toLowerCase()))) {
-      return `Creator tip: ${pickVaried(CREATOR_TIPS_BANK, text + prevBot)}`;
+      return reply(`Creator tip: ${pickVaried(CREATOR_TIPS_BANK, text + prevBot)}`);
     }
     if (prevBot.includes('caption')) {
-      return `Here's another caption vibe:\n\n${buildLocalCaption('', pickVaried(['fun', 'aesthetic', 'bold', 'chill'], text), 'post')}`;
+      return reply(`Here's another caption vibe:\n\n${buildLocalCaption('', pickVaried(['fun', 'aesthetic', 'bold', 'chill'], text), 'post')}`);
     }
     if (prevBot.includes('note idea')) {
-      return `Another 24h Note idea: "${buildLocalNoteIdea()}"`;
+      return reply(`Another 24h Note idea: "${buildLocalNoteIdea()}"`);
     }
   }
 
   // Forget confirmation
   if (lower.startsWith('forget ') || lower.startsWith('please forget ')) {
     if (params.forgotCount > 0) {
-      return `Done — I cleared ${params.forgotCount} ${params.forgotCount === 1 ? 'memory' : 'memories'} from my notebook. You can always teach me fresh things anytime!`;
+      return reply(`Done — I cleared ${params.forgotCount} ${params.forgotCount === 1 ? 'memory' : 'memories'} from my notebook. You can always teach me fresh things anytime!`);
     }
-    return `I didn't find any matching memory to forget. Tap the Brain icon at the top of this chat to view or remove anything I've saved.`;
+    return reply(`I didn't find any matching memory to forget. Tap the Brain icon at the top of this chat to view or remove anything I've saved.`);
   }
 
   // Explicit remember / teach confirmation
@@ -1295,20 +1714,28 @@ function generateSelfAwareLocalReply(params: {
     /^(?:please\s+)?(?:remember|don'?t forget|note that|learn|teach|keep in mind|save this|global note)/i.test(text)
   ) {
     const isGlobal = params.learned.some((m) => m.scope === 'global');
-    return isGlobal
-      ? `Locked into Nanogram's global memory, boss! From now on I'll know: "${params.learned[0].value}".`
-      : `Got it, ${preferredName}! I'll remember: "${params.learned[0].value}". Ask me "What do you remember about me?" anytime to check!`;
+    return reply(
+      isGlobal
+        ? `Locked into Nanogram's global memory, boss! From now on I'll know: "${params.learned[0].value}".`
+        : `Got it, ${preferredName}! I'll remember: "${params.learned[0].value}". Ask me "What do you remember about me?" anytime to check!`
+    );
   }
 
   // Math utility
   const mathRes = tryEvaluateMath(text);
   if (mathRes) {
-    return `Quick math: ${mathRes}${learnedSuffix}`;
+    return reply(`Quick math: ${mathRes}${learnedSuffix}`);
+  }
+
+  // Curated Authoritative World, Historical, Capitals & Leaders Facts (runs BEFORE generic Nanogram regexes!)
+  const worldFact = matchWorldKnowledgeFact(text);
+  if (worldFact) {
+    return reply(`${worldFact}${learnedSuffix}`);
   }
 
   // Everyday conversational check-ins (e.g., "How have you been?", "How are you?", "What's up?")
   if (
-    /\b(how have you been|how'?ve you been|how are you|how r u|how'?s it going|how is it going|how'?s your day|how is your day|how you doing|how do you feel|you good|everything good|what'?s up|whats up|what are you doing|what are you up to|wyd|what'?s new|whats new|long time no see)\b/i.test(
+    /\b(how have you been|how'?ve you been|how are you|how r u|how'?s it going|how is it going|how'?s your day|how is your day|how you doing|how do you feel|you good|everything good|what'?s up|whats up|what are you doing|what are you up to|wyd|long time no see)\b/i.test(
       lower
     )
   ) {
@@ -1324,51 +1751,53 @@ function generateSelfAwareLocalReply(params: {
           `All good on my end — awake, synced, and ready to chat! What's going on in your day?`,
           `Pretty awesome, thanks for asking! Been keeping an eye on what's happening across Nanogram. Anything fun on your mind today?`,
         ];
-    return `${pickVaried(replies, text)}${learnedSuffix}`;
+    return reply(`${pickVaried(replies, text)}${learnedSuffix}`);
   }
 
   // Mood / emotional check-ins
   if (/\b(i'?m bored|im bored|so bored|bored)\b/i.test(lower)) {
-    return `Let's fix that, ${preferredName}! I can drop a quick joke, give you a fun fact, help you spark a fun Echo poll, or brainstorm a creative Chronicle idea. Which vibe do you want?`;
+    return reply(`Let's fix that, ${preferredName}! I can drop a quick joke, give you a fun fact, help you spark a fun Echo poll, or brainstorm a creative Chronicle idea. Which vibe do you want?`);
   }
   if (/\b(i'?m tired|im tired|exhausted|sleepy|burnt out|drained)\b/i.test(lower)) {
-    return `Sounds like you've earned a real breather, ${preferredName}. Drink some water, drop your phone on chill mode for a bit, and don't stress the small stuff tonight. I'll be right here when you're back.`;
+    return reply(`Sounds like you've earned a real breather, ${preferredName}. Drink some water, drop your phone on chill mode for a bit, and don't stress the small stuff tonight. I'll be right here when you're back.`);
   }
   if (/\b(i'?m stressed|stressed|anxious|overwhelmed|sad|down|bad day)\b/i.test(lower)) {
-    return `Sorry it's been a heavy one, ${preferredName}. Take things one small step at a time — you don't have to solve everything today. Want a distraction like a joke, a calm quote, or just to vent?`;
+    return reply(`Sorry it's been a heavy one, ${preferredName}. Take things one small step at a time — you don't have to solve everything today. Want a distraction like a joke, a calm quote, or just to vent?`);
   }
   if (/\b(i'?m happy|feeling great|good day|best day|excited|hyped)\b/i.test(lower)) {
-    return `Love that energy, ${preferredName}! Hold onto that win — maybe drop a quick 24h Status Note or Echo to share the good vibe?`;
+    return reply(`Love that energy, ${preferredName}! Hold onto that win — maybe drop a quick 24h Status Note or Echo to share the good vibe?`);
   }
 
   // Good night / goodbye
-  if (/\b(good\s?night|gn|going to sleep|heading to bed|bye|goodbye|see you|later|ttyl)\b/i.test(lower)) {
-    return pickVaried(
-      [
-        `Good night, ${preferredName}! Rest up and catch you next time on Nanogram.`,
-        `See you soon, ${preferredName}! I'll keep everything saved and ready for when you're back.`,
-        `Take care, ${preferredName}! Text me anytime you need ideas or just want to chat.`,
-      ],
-      text
+  if (/\b(good\s?night|gn|going to sleep|heading to bed|bye|goodbye|see you|ttyl)\b/i.test(lower)) {
+    return reply(
+      pickVaried(
+        [
+          `Good night, ${preferredName}! Rest up and catch you next time on Nanogram.`,
+          `See you soon, ${preferredName}! I'll keep everything saved and ready for when you're back.`,
+          `Take care, ${preferredName}! Text me anytime you need ideas or just want to chat.`,
+        ],
+        text
+      )
     );
   }
 
   // Questions about Nano AI being real / awake / feelings / smart
   if (/\b(are you real|are you human|are you alive|do you have feelings|are you awake|do you sleep|are you smart|who talks to you)\b/i.test(lower)) {
-    return `I'm a real AI living right inside Nanogram — no sleep, always online, and always learning from our chats. I don't have human feelings, ${preferredName}, but I definitely care about being genuinely helpful (and keeping good conversation).`;
+    return reply(`I'm a real AI living right inside Nanogram — no sleep, always online, and always learning from our chats. I don't have human feelings, ${preferredName}, but I definitely care about being genuinely helpful (and keeping good conversation).`);
   }
 
   // Riddles & Trivia
   if (/\b(riddle|another riddle|brain teaser)\b/i.test(lower)) {
     const picked = pickVaried(RIDDLES_BANK, text);
-    return `Riddle me this: ${picked.q}\n\nReply "answer" whenever you want the solution!`;
+    return reply(`Riddle me this: ${picked.q}\n\nReply "answer" whenever you want the solution!`);
   }
   if (/\b(trivia|quiz me|quiz|another trivia)\b/i.test(lower)) {
     const picked = pickVaried(TRIVIA_BANK, text);
-    return `${picked.q}\n\nTake a guess or reply "answer" to see!`;
+    return reply(`${picked.q}\n\nTake a guess or reply "answer" to see!`);
   }
 
-  // Swahili / Sheng translator & greetings
+  // Swahili / English two-way translator
   const translateSwMatch = text.match(/^(?:translate|how do you say|what is|say)\s+["']?(.+?)["']?\s+(?:to|in)\s+(?:kiswahili|swahili|sheng)\??$/i);
   if (translateSwMatch) {
     const phrase = translateSwMatch[1].trim().toLowerCase().replace(/[?!.]+$/, '');
@@ -1376,25 +1805,37 @@ function generateSelfAwareLocalReply(params: {
       item.en.some((e) => phrase === e || phrase.includes(e))
     );
     if (entry) {
-      return `"${translateSwMatch[1].trim()}" in Swahili is: ${entry.sw}${entry.note ? `\n${entry.note}` : ''}`;
+      return reply(`"${translateSwMatch[1].trim()}" in Swahili is: ${entry.sw}${entry.note ? `\n${entry.note}` : ''}`);
     }
-    return `I have core phrases in my instant phrasebook (hello, how are you, thank you, good morning, good night, no problem, friend, water, let's go). Try one of those or connect Gemini for full paragraph translation!`;
+    return reply(`I have 35+ everyday phrases in my instant phrasebook (hello, how are you, thank you, please, good morning, how much, help, today, tomorrow, congratulations, sorry, let's go). Try any of those or connect a Gemini key for full paragraph translation!`);
+  }
+  const translateEnMatch = text.match(/^(?:translate|what does|meaning of)\s+["']?(.+?)["']?\s+(?:to|in)\s+english\??$/i);
+  if (translateEnMatch) {
+    const swPhrase = translateEnMatch[1].trim().toLowerCase().replace(/[?!.]+$/, '');
+    const entry = SWAHILI_PHRASEBOOK.find((item) =>
+      item.sw.toLowerCase().includes(swPhrase)
+    );
+    if (entry) {
+      return reply(`"${translateEnMatch[1].trim()}" means "${entry.en[0]}" in English!`);
+    }
   }
 
   // Swahili / Sheng casual replies
-  if (/\b(habari|vipi|uko aje|niko fiti|niko poa|poa sana|freshi|form ni gani|rada|kwani|hakuna matata|usijali)\b/i.test(lower)) {
-    return pickVaried(
-      [
-        `Niko poa sana, ${preferredName}! Nanogram iko live na kila kitu kiko sawa. Unadai nini leo — captions, riddle, coding tip, au stats?`,
-        `Fiti kabisa, ${preferredName}! Niko radar hapa ndani ya Nanogram. Tuendelee na vibe gani leo?`,
-        `Sawa kabisa! Karibu sana ${preferredName} — niulize chochote kuhusu Nanogram, Swahili phrases, coding, au trivia!`,
-      ],
-      text
+  if (/\b(habari|vipi|uko aje|niko fiti|niko poa|poa sana|freshi|form ni gani|rada|hakuna matata|usijali)\b/i.test(lower)) {
+    return reply(
+      pickVaried(
+        [
+          `Niko poa sana, ${preferredName}! Nanogram iko live na kila kitu kiko sawa. Unadai nini leo — habari mpya, historia, riddle, coding tip, au stats?`,
+          `Fiti kabisa, ${preferredName}! Niko radar hapa ndani ya Nanogram. Tuendelee na vibe gani leo?`,
+          `Sawa kabisa! Karibu sana ${preferredName} — niulize chochote kuhusu dunia, historia, habari za sasa, Nanogram, au trivia!`,
+        ],
+        text
+      )
     );
   }
 
   // Live World Timezones
-  if (/\b(time in|current time|what time is it in)\b/i.test(lower)) {
+  if (/\b(time in|current time in|what time is it in)\b/i.test(lower)) {
     const matchedCity = TIMEZONE_CITIES.find((c) => c.keys.some((k) => lower.includes(k)));
     if (matchedCity) {
       const now = new Date();
@@ -1406,29 +1847,58 @@ function generateSelfAwareLocalReply(params: {
         month: 'short',
         day: 'numeric',
       });
-      return `Current time in ${matchedCity.label}: ${formattedTime}.`;
+      return reply(`Current time in ${matchedCity.label}: ${formattedTime}.`);
     }
-    return `I know live local time for Nairobi, Kampala, Dar es Salaam, Kigali, Lagos, Cairo, London, Paris, Dubai, Tokyo, New York, Los Angeles, and Sydney — try asking "Time in Nairobi"!`;
+    return reply(`I know live local time for Nairobi, Kampala, Dar es Salaam, Kigali, Addis Ababa, Johannesburg, Lagos, Accra, Cairo, London, Paris, Dubai, New Delhi, Singapore, Tokyo, New York, Los Angeles, Toronto, and Sydney — try asking "Time in Nairobi"!`);
   }
 
-  // Coding & Tech Mentor
-  const matchedCodeTopic = CODING_KNOWLEDGE.find((item) =>
-    item.keys.some((k) => new RegExp(`\\b${k}\\b`, 'i').test(lower))
-  );
-  if (matchedCodeTopic && /\b(tip|help|explain|what is|how to|guide|advice|coding|code|best practice)\b/i.test(lower)) {
-    return `${matchedCodeTopic.title}: ${matchedCodeTopic.answer}`;
+  // Nanogram Technical Overview, Stack, Hosting & Capacity (for interviews & curious users)
+  if (
+    /\b(nanogram.*(?:stack|architect|host|server|language|database|capacity|hold|scale|overview|interview|built|made)|(?:tech stack|coding language|where.*hosted|how many users.*hold|how many posts.*hold|explain nanogram|architecture))\b/i.test(
+      lower
+    )
+  ) {
+    return reply(
+      [
+        `Nanogram Full Engineering Overview:`,
+        `- Language & Stack: TypeScript end-to-end (~76,800+ lines) with React 19, Vite 8 & Tailwind CSS v4 on the frontend, and Node.js + Express on the backend.`,
+        `- Hosting: Running in a containerized server on Google Cloud Run (europe-west2) at nanogram-2-473763682969.europe-west2.run.app.`,
+        `- Databases & Storage: Hybrid persistence — ultra-fast SQLite (better-sqlite3) synced automatically to Google Cloud SQL for PostgreSQL (pg + Drizzle ORM), Firebase Auth/Firestore, plus optional MEGA encrypted cloud storage.`,
+        `- Real-Time & Media: Server-Sent Events (SSE) for instant chats/typing/seen receipts/calls, WebRTC for audio/video calls, Web Push (VAPID) notifications, 16kHz PCM WAV voice notes, and GIPHY integration.`,
+        `- Capacity: With Cloud SQL for PostgreSQL + Cloud Run auto-scaling, Nanogram can comfortably hold tens of thousands of active users and hundreds of thousands to millions of posts, insights, chronicles, and messages (currently ${stats.users} members, ${stats.posts + stats.insights} posts/insights, ${stats.messages} messages).`,
+        `- Core Product Highlights: Home Feed, Insights, 24h Chronicles + Highlights, Echoes, DMs (up to 30 media attachments, custom photo themes, WAV voice notes), Creator Monetization (NanoCredits via M-Pesa), M-Pesa Verified Badge, Sponsored Ads engine, and Nano AI.`,
+      ].join('\n')
+    );
   }
+
+  // Coding & Tech Mentor tips (explicit tip phrasing runs anytime; general topic cards run after live web search fallback)
   if (/\b(coding tip|programming tip|dev tip|software tip)\b/i.test(lower)) {
     const picked = pickVaried(CODING_KNOWLEDGE, text);
-    return `${picked.title}: ${picked.answer}`;
+    return reply(`${picked.title}: ${picked.answer}`);
+  }
+  if (!params.skipStaticEncyclopedia) {
+    const matchedCodeTopic = CODING_KNOWLEDGE.find((item) =>
+      item.keys.some((k) => new RegExp(`\\b${k.replace('/', '\\/')}\\b`, 'i').test(lower))
+    );
+    if (matchedCodeTopic) {
+      return reply(`${matchedCodeTopic.title}: ${matchedCodeTopic.answer}${learnedSuffix}`);
+    }
+
+    // General Encyclopedia & Interview Coaching lookup
+    const matchedEncyclopedia = GENERAL_ENCYCLOPEDIA.find((item) =>
+      item.keys.some((k) => new RegExp(`\\b${k}\\b`, 'i').test(lower))
+    );
+    if (matchedEncyclopedia) {
+      return reply(`${matchedEncyclopedia.title}: ${matchedEncyclopedia.answer}${learnedSuffix}`);
+    }
   }
 
   // Creator & Productivity tips + Random password / Poll ideas
-  if (/\b(creator tip|grow|growth tip|lighting tip|video tip|hook idea|engagement tip)\b/i.test(lower)) {
-    return `Creator tip: ${pickVaried(CREATOR_TIPS_BANK, text)}\n\nSay "another one" for the next creator tip!`;
+  if (/\b(creator tip|growth tip|lighting tip|video tip|hook idea|engagement tip|grow on nanogram)\b/i.test(lower)) {
+    return reply(`Creator tip: ${pickVaried(CREATOR_TIPS_BANK, text)}\n\nSay "another one" for the next creator tip!`);
   }
   if (/\b(study tip|focus tip|productivity|pomodoro|procrastinat)\b/i.test(lower)) {
-    return `Focus tip: ${pickVaried(PRODUCTIVITY_TIPS_BANK, text)}`;
+    return reply(`Focus tip: ${pickVaried(PRODUCTIVITY_TIPS_BANK, text)}`);
   }
   if (/\b(generate password|random password|strong password)\b/i.test(lower)) {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*';
@@ -1436,77 +1906,78 @@ function generateSelfAwareLocalReply(params: {
     for (let i = 0; i < 14; i += 1) {
       pwd += chars[Math.floor(Math.random() * chars.length)];
     }
-    return `Here's a fresh 14-character strong password (I won't save it): ${pwd}`;
+    return reply(`Here's a fresh 14-character strong password (I won't save it): ${pwd}`);
   }
   if (/\b(poll idea|echo poll|question to ask)\b/i.test(lower)) {
-    return pickVaried(
-      [
-        'Echo Poll idea: "Morning workout or late-night grind?"',
-        'Echo Poll idea: "Chai/coffee first OR dive straight into work?"',
-        'Echo Poll idea: "Short 15s Insights OR deep 60s Chronicles?"',
-        'Echo Poll idea: "Beach weekend in Mombasa OR road trip to Naivasha?"',
-      ],
-      text
+    return reply(
+      pickVaried(
+        [
+          'Echo Poll idea: "Morning workout or late-night grind?"',
+          'Echo Poll idea: "Chai/coffee first OR dive straight into work?"',
+          'Echo Poll idea: "Short 15s Insights OR deep 60s Chronicles?"',
+          'Echo Poll idea: "Beach weekend in Mombasa OR road trip to Naivasha?"',
+        ],
+        text
+      )
     );
-  }
-  if (/\b(kenya|nairobi|mombasa|east africa)\b/i.test(lower) && /\b(fact|tell me|about|know)\b/i.test(lower)) {
-    return `East Africa highlight: Nairobi is the only capital city in the world with a full National Park inside its borders, Kenya leads mobile-money innovation globally, and Mt. Kenya + Mombasa beaches sit within one country!`;
   }
 
   // Jokes
-  if (/\b(joke|make me laugh|something funny|funny)\b/i.test(lower)) {
-    return `${pickVaried(JOKES_BANK, text)}\n\nSay "another one" if you want more!`;
+  if (/\b(joke|make me laugh|something funny|tell me a joke)\b/i.test(lower)) {
+    return reply(`${pickVaried(JOKES_BANK, text)}\n\nSay "another one" if you want more!`);
   }
 
   // Quotes / motivation
-  if (/\b(motivat|quote|inspire|encourag|pep talk)\b/i.test(lower)) {
-    return `${pickVaried(QUOTES_BANK, text)}\n\nWant another one?`;
+  if (/\b(motivat|quote|inspire me|encourag|pep talk)\b/i.test(lower)) {
+    return reply(`${pickVaried(QUOTES_BANK, text)}\n\nWant another one?`);
   }
 
-  // Fun facts
-  if (/\b(fun fact|random fact|did you know|tell me a fact|fact)\b/i.test(lower)) {
-    return `Fun fact: ${pickVaried(FUN_FACTS_BANK, text)}\n\nSay "another one" for the next one!`;
+  // Fun facts (strictly phrased so factual world questions aren't hijacked!)
+  if (/\b(fun fact|random fact|did you know|tell me a fact|another fact)\b/i.test(lower)) {
+    return reply(`Fun fact: ${pickVaried(FUN_FACTS_BANK, text)}\n\nSay "another one" for the next one!`);
   }
 
   // Compliment / hype
   if (/\b(compliment|hype me|say something nice|cheer me up)\b/i.test(lower)) {
-    return pickVaried(
-      [
-        `${preferredName}, you actually show up and keep moving — most people just talk about it. Keep doing your thing.`,
-        `Honestly, your energy is a big reason spaces like Nanogram feel alive. Don't underestimate what you're building.`,
-        `You've already made it through every tough day so far. That's a pretty strong track record, ${preferredName}.`,
-      ],
-      text
+    return reply(
+      pickVaried(
+        [
+          `${preferredName}, you actually show up and keep moving — most people just talk about it. Keep doing your thing.`,
+          `Honestly, your energy is a big reason spaces like Nanogram feel alive. Don't underestimate what you're building.`,
+          `You've already made it through every tough day so far. That's a pretty strong track record, ${preferredName}.`,
+        ],
+        text
+      )
     );
   }
 
   // Song / Movie recommendations
-  if (/\b(song|music|playlist|track)\b/i.test(lower) && /\b(recommend|suggest|what|listen|vibe|good)\b/i.test(lower)) {
-    return pickVaried(SONG_VIBES_BANK, text);
+  if (/\b(song|music|playlist|track)\b/i.test(lower) && /\b(recommend|suggest|listen|vibe)\b/i.test(lower)) {
+    return reply(pickVaried(SONG_VIBES_BANK, text));
   }
-  if (/\b(movie|film|show|watch)\b/i.test(lower) && /\b(recommend|suggest|what|good)\b/i.test(lower)) {
-    return pickVaried(MOVIE_VIBES_BANK, text);
+  if (/\b(movie|film|show|watch)\b/i.test(lower) && /\b(recommend|suggest)\b/i.test(lower)) {
+    return reply(pickVaried(MOVIE_VIBES_BANK, text));
   }
 
   // Advice
   if (/\b(advice|tip for today|life tip)\b/i.test(lower)) {
-    return `Quick tip, ${preferredName}: pick one meaningful thing you actually want finished today, ignore the extra noise until it's done, and celebrate the small win right after.`;
+    return reply(`Quick tip, ${preferredName}: pick one meaningful thing you actually want finished today, ignore the extra noise until it's done, and celebrate the small win right after.`);
   }
 
   // Unit converter
   const converted = tryConvertUnits(text);
   if (converted) {
-    return `Unit conversion: ${converted}${learnedSuffix}`;
+    return reply(`Unit conversion: ${converted}${learnedSuffix}`);
   }
 
   // Decision helper / Coin flip / Dice roll / Random pick / Magic 8-ball
   if (/\b(flip a coin|coin flip|heads or tails|toss a coin)\b/i.test(lower)) {
     const side = Math.random() < 0.5 ? 'Heads' : 'Tails';
-    return `Coin flip result: ${side}!${learnedSuffix}`;
+    return reply(`Coin flip result: ${side}!${learnedSuffix}`);
   }
   if (/\b(roll a dice|roll dice|roll a die|dice roll)\b/i.test(lower)) {
     const num = Math.floor(Math.random() * 6) + 1;
-    return `You rolled a ${num} 🎲${learnedSuffix}`;
+    return reply(`You rolled a ${num} 🎲${learnedSuffix}`);
   }
   const randomRange = lower.match(/\brandom number(?:\s+between)?\s+(\d+)\s+(?:and|to|-)\s+(\d+)/i);
   if (randomRange) {
@@ -1515,17 +1986,17 @@ function generateSelfAwareLocalReply(params: {
     const min = Math.min(a, b);
     const max = Math.max(a, b);
     const pick = Math.floor(Math.random() * (max - min + 1)) + min;
-    return `Random pick between ${min} and ${max}: ${pick}`;
+    return reply(`Random pick between ${min} and ${max}: ${pick}`);
   }
   const pickMatch = text.match(/^(?:pick|choose|decide)\s+(?:between\s+)?(.+?)\s+or\s+(.+?)\??$/i);
   if (pickMatch) {
     const choiceA = pickMatch[1].trim();
     const choiceB = pickMatch[2].trim();
     const winner = Math.random() < 0.5 ? choiceA : choiceB;
-    return `Between "${choiceA}" and "${choiceB}" — I'm going with: ${winner}!`;
+    return reply(`Between "${choiceA}" and "${choiceB}" — I'm going with: ${winner}!`);
   }
   if (/\b(should i|magic 8[- ]?ball|8 ball)\b/i.test(lower) && text.endsWith('?')) {
-    return `${pickVaried(EIGHT_BALL_ANSWERS, text)}${learnedSuffix}`;
+    return reply(`${pickVaried(EIGHT_BALL_ANSWERS, text)}${learnedSuffix}`);
   }
 
   // Text tools: word count, uppercase, lowercase
@@ -1533,14 +2004,14 @@ function generateSelfAwareLocalReply(params: {
   if (wordCountMatch) {
     const sample = wordCountMatch[1].trim();
     const words = sample.split(/\s+/).filter(Boolean).length;
-    return `That's ${words} ${words === 1 ? 'word' : 'words'} and ${sample.length} characters.`;
+    return reply(`That's ${words} ${words === 1 ? 'word' : 'words'} and ${sample.length} characters.`);
   }
   const upperMatch = text.match(/^(?:uppercase|all caps)[:\s]+(.+)$/i);
-  if (upperMatch) return upperMatch[1].trim().toUpperCase();
+  if (upperMatch) return reply(upperMatch[1].trim().toUpperCase());
   const lowerMatch = text.match(/^(?:lowercase)[:\s]+(.+)$/i);
-  if (lowerMatch) return lowerMatch[1].trim().toLowerCase();
+  if (lowerMatch) return reply(lowerMatch[1].trim().toLowerCase());
 
-  // Owner, founder, creator & boss questions (checked FIRST so generic member lookup never swallows them!)
+  // Owner, founder, creator & boss questions
   if (
     /\b(?:who\s+(?:is|'s)\s+(?:the\s+|your\s+|this\s+app'?s?\s+|nanogram'?s?\s+|our\s+)?(?:owner|creator|founder|boss|maker|developer|builder|admin|ceo)|who\s+(?:owns|made|built|created|founded|runs|develops)\s+(?:you|nanogram|this|this\s+app|the\s+app)|whose\s+(?:app|platform|bot|ai)\s+is\s+this|tell\s+me\s+about\s+(?:the\s+|your\s+)?(?:owner|creator|founder|arnold)|who\s+(?:is|'s)\s+arnold(?:\s+chirchir)?|who'?s\s+behind\s+(?:you|nanogram|this\s+app))\b/i.test(
       lower
@@ -1552,104 +2023,120 @@ function generateSelfAwareLocalReply(params: {
       year: 'numeric',
     });
     if (viewer.isOwner) {
-      return [
-        `That's you, ${owner.displayName} (@${owner.username}) — creator, owner, and verified admin of Nanogram!`,
-        `Bio: ${owner.bio}`,
-        `Live owner stats: ${owner.postsCount} posts · ${owner.followersCount} nantaggers · ${owner.echoesCount} Echoes · Active since ${joinedDate}.`,
-        `You also have global teaching access — type "teach: ..." anytime to save permanent knowledge I'll share with every member.${learnedSuffix}`,
-      ].join('\n');
+      return reply(
+        [
+          `That's you, ${owner.displayName} (@${owner.username}) — creator, owner, and verified admin of Nanogram!`,
+          `Bio: ${owner.bio}`,
+          `Live owner stats: ${owner.postsCount} posts · ${owner.followersCount} nantaggers · ${owner.echoesCount} Echoes · Active since ${joinedDate}.`,
+          `You also have global teaching access — type "teach: ..." anytime to save permanent knowledge I'll share with every member.${learnedSuffix}`,
+        ].join('\n')
+      );
     }
-    return [
-      `The creator and owner of Nanogram (and the person who built me) is ${owner.displayName} (@${owner.username}), verified admin.`,
-      `Public bio: ${owner.bio}`,
-      `Live stats: ${owner.postsCount} posts · ${owner.followersCount} nantaggers · ${owner.echoesCount} Echoes · On Nanogram since ${joinedDate}.`,
-      `I keep private contact details confidential, so you can always reach him right here on Nanogram via @${owner.username}!${learnedSuffix}`,
-    ].join('\n');
+    return reply(
+      [
+        `The creator and owner of Nanogram (and the person who built me) is ${owner.displayName} (@${owner.username}), verified admin.`,
+        `Public bio: ${owner.bio}`,
+        `Live stats: ${owner.postsCount} posts · ${owner.followersCount} nantaggers · ${owner.echoesCount} Echoes · On Nanogram since ${joinedDate}.`,
+        `I keep private contact details confidential, so you can always reach him right here on Nanogram via @${owner.username}!${learnedSuffix}`,
+      ].join('\n')
+    );
   }
 
   // Daily briefing / catch me up
-  if (/\b(daily briefing|briefing|catch me up|what did i miss|today'?s summary|summary)\b/i.test(lower)) {
+  if (/\b(daily briefing|nanogram briefing|briefing|catch me up|what did i miss|today'?s summary)\b/i.test(lower)) {
     const latestPostLine = stats.recentPosts[0]
       ? `Latest post: @${stats.recentPosts[0].username} — "${(stats.recentPosts[0].caption || 'shared a new post').slice(0, 64)}"`
       : 'Latest post: none yet — perfect time to post first!';
     const trendingLine = stats.trendingTags.length > 0 ? stats.trendingTags.slice(0, 3).map((t) => `#${t.tag}`).join(', ') : 'none yet';
-    return [
-      `Daily Nanogram Briefing for ${preferredName}:`,
-      `- Unread notifications: ${viewer.unreadNotifications}`,
-      `- Active 24h Chronicles: ${stats.chronicles} | Total Echoes: ${stats.echoes}`,
-      `- Your saved posts: ${viewer.savedCount} | Drafts: ${viewer.draftsCount}`,
-      `- Trending right now: ${trendingLine}`,
-      `- ${latestPostLine}`,
-      stats.newestMember ? `- Newest member: ${stats.newestMember.displayName} (@${stats.newestMember.username})` : '',
-      learnedSuffix.trim(),
-    ]
-      .filter(Boolean)
-      .join('\n');
+    return reply(
+      [
+        `Daily Nanogram Briefing for ${preferredName}:`,
+        `- Unread notifications: ${viewer.unreadNotifications}`,
+        `- Active 24h Chronicles: ${stats.chronicles} | Total Echoes: ${stats.echoes}`,
+        `- Your saved posts: ${viewer.savedCount} | Drafts: ${viewer.draftsCount}`,
+        `- Trending right now: ${trendingLine}`,
+        `- ${latestPostLine}`,
+        stats.newestMember ? `- Newest member: ${stats.newestMember.displayName} (@${stats.newestMember.username})` : '',
+        learnedSuffix.trim(),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
   }
 
   // Top creators / newest members / recent posts
-  if (/\b(top creator|top creators|most followed|popular users|who'?s popular|leaderboard)\b/i.test(lower)) {
+  if (/\b(top creator|top creators|most followed|popular users|who'?s popular|nanogram leaderboard)\b/i.test(lower)) {
     if (stats.topCreators.length === 0) {
-      return 'No creators ranked yet — start posting and nantagging to top the list!';
+      return reply('No creators ranked yet — start posting and nantagging to top the list!');
     }
     const lines = stats.topCreators.map(
       (c, i) => `${i + 1}. ${c.displayName} (@${c.username}) — ${c.followers} nantaggers · ${c.posts} posts`
     );
-    return `Top Nanogram creators right now:\n${lines.join('\n')}${learnedSuffix}`;
+    return reply(`Top Nanogram creators right now:\n${lines.join('\n')}${learnedSuffix}`);
   }
   if (/\b(newest member|new member|latest user|who just joined)\b/i.test(lower)) {
-    return stats.newestMember
-      ? `Our newest Nanogram member is ${stats.newestMember.displayName} (@${stats.newestMember.username})! Give them a warm welcome.`
-      : `There are ${stats.users} active members on Nanogram right now.`;
+    return reply(
+      stats.newestMember
+        ? `Our newest Nanogram member is ${stats.newestMember.displayName} (@${stats.newestMember.username})! Give them a warm welcome.`
+        : `There are ${stats.users} active members on Nanogram right now.`
+    );
   }
   if (/\b(latest post|recent post|newest post|what'?s new on the feed)\b/i.test(lower)) {
     if (stats.recentPosts.length === 0) {
-      return 'No posts on the feed yet — you could share the first one!';
+      return reply('No posts on the feed yet — you could share the first one!');
     }
     const lines = stats.recentPosts.map(
       (p) => `- @${p.username}: "${(p.caption || '(media post)').slice(0, 72)}"`
     );
-    return `Latest posts on Nanogram:\n${lines.join('\n')}${learnedSuffix}`;
+    return reply(`Latest posts on Nanogram:\n${lines.join('\n')}${learnedSuffix}`);
   }
 
-  // Live @username / "who is ..." lookup (safe public fields only!)
-  const mentionMatch = text.match(/^(?:who is|who's|tell me about|lookup|find)\s+@?([a-zA-Z0-9._\s]{2,30})\??$/i);
-  if (
-    mentionMatch &&
-    !/^(the owner|your owner|my owner|your creator|the creator|the founder|your boss|you|nanogram|me|my|nano ai)$/i.test(
-      mentionMatch[1].trim()
-    )
-  ) {
-    const memberInfo = lookupPublicMemberSummary(mentionMatch[1]);
+  // Live @username / Nanogram member lookup (skip world/historical "who is / tell me about" queries!)
+  const mentionHandle = text.match(/^@(?:[a-zA-Z0-9._]{2,32})$/) || text.match(/(?:who is|tell me about|lookup|find)\s+@([a-zA-Z0-9._]{2,32})\??$/i);
+  if (mentionHandle) {
+    const memberInfo = lookupPublicMemberSummary(mentionHandle[1] || text);
     if (memberInfo) {
-      return `${memberInfo}${learnedSuffix}`;
+      return reply(`${memberInfo}${learnedSuffix}`);
     }
-    const postMatches = searchPostsByTagOrTerm(mentionMatch[1]);
-    if (postMatches) {
-      return `${postMatches}${learnedSuffix}`;
+  } else {
+    const memberWhoMatch = text.match(/^(?:who is|who's|tell me about|lookup|find)\s+([a-zA-Z0-9._]{2,26})\??$/i);
+    if (
+      memberWhoMatch &&
+      !/\b(president|prime\s+minister|king|queen|capital|history|war|world|kenya|uganda|tanzania|america|usa|uk|china|india|earth|moon|sun|newton|einstein|mandela|kenyatta|ruto|moi|kibaki|obama|trump|you|nanogram|me|owner|creator|founder|arnold)\b/i.test(
+        lower
+      )
+    ) {
+      const memberInfo = lookupPublicMemberSummary(memberWhoMatch[1]);
+      if (memberInfo) {
+        return reply(`${memberInfo}${learnedSuffix}`);
+      }
     }
   }
 
-  // Live #hashtag or "search ..." lookup
-  const tagSearchMatch = text.match(/^(?:search|find posts about|posts about|look up)\s+(#?[a-zA-Z0-9_.\s]{2,32})\??$/i);
+  // Live #hashtag or explicit Nanogram post search
+  const tagSearchMatch =
+    text.match(/#([a-zA-Z0-9_]{2,32})/) ||
+    text.match(/^(?:search posts?(?:\s+(?:about|for))?|find posts?(?:\s+(?:about|for))?|posts about)\s+([a-zA-Z0-9_.\s]{2,32})\??$/i);
   if (tagSearchMatch) {
     const found = searchPostsByTagOrTerm(tagSearchMatch[1]);
-    if (found) return `${found}${learnedSuffix}`;
-    return `I didn't find any posts matching "${tagSearchMatch[1].trim()}" yet — you could be the first to post about it!`;
+    if (found) return reply(`${found}${learnedSuffix}`);
+    return reply(`I didn't find any Nanogram posts matching "${tagSearchMatch[1].trim()}" yet — you could be the first to post about it!`);
   }
 
   // Personal stats / profile lookup
   if (/\b(my stats|my profile|my followers|my nantaggers|my posts|my bio|how am i doing)\b/i.test(lower)) {
-    return [
-      `Here's your Nanogram snapshot, @${viewer.username}:`,
-      `- Posts: ${viewer.postsCount}`,
-      `- Nantaggers: ${viewer.followersCount} | Nantagging: ${viewer.followingCount}`,
-      `- Echoes: ${viewer.echoesCount}`,
-      viewer.bio ? `- Bio: ${viewer.bio}` : `- Bio: empty (I can write one for you if you say "Write my bio"!)`,
-      learnedSuffix.trim(),
-    ]
-      .filter(Boolean)
-      .join('\n');
+    return reply(
+      [
+        `Here's your Nanogram snapshot, @${viewer.username}:`,
+        `- Posts: ${viewer.postsCount}`,
+        `- Nantaggers: ${viewer.followersCount} | Nantagging: ${viewer.followingCount}`,
+        `- Echoes: ${viewer.echoesCount}`,
+        viewer.bio ? `- Bio: ${viewer.bio}` : `- Bio: empty (I can write one for you if you say "Write my bio"!)`,
+        learnedSuffix.trim(),
+      ]
+        .filter(Boolean)
+        .join('\n')
+    );
   }
 
   // Memory recall questions
@@ -1660,7 +2147,7 @@ function generateSelfAwareLocalReply(params: {
     const topics = userMemories.filter((m) => m.category === 'topic');
     const lines: string[] = [];
     if (facts.length === 0 && topics.length === 0) {
-      return `I'm still getting to know you, ${preferredName}! Tell me things like "Remember that I love Afro beats", "Call me Jay", or "My favorite team is Arsenal" and I'll save them permanently to Nanogram.`;
+      return reply(`I'm still getting to know you, ${preferredName}! Tell me things like "Remember that I love Afro beats", "Call me Jay", or "My favorite team is Arsenal" and I'll save them permanently to Nanogram.`);
     }
     if (facts.length > 0) {
       lines.push(`Here's what I remember about you (${facts.length}):`);
@@ -1673,12 +2160,12 @@ function generateSelfAwareLocalReply(params: {
       lines.push(`Global owner-taught knowledge: ${globalKnowledge.length} saved notes.`);
     }
     lines.push('Tip: tap the Brain icon in the top bar to edit or forget any memory.');
-    return lines.join('\n');
+    return reply(lines.join('\n'));
   }
 
   // Self-awareness / functions / features
   if (
-    /\b(who are you|what are you|your name|self[- ]?aware|what can you do|your functions|your capabilities|what do you know|how do you work|features|help me use|what is nanogram|status|your status|engine)\b/i.test(
+    /\b(who are you|what are you|your name|self[- ]?aware|what can you do|your functions|your capabilities|what do you know|how do you work|nanogram features|your features|app features|help me use|what is nanogram|your status|ai status|nanogram status)\b/i.test(
       lower
     )
   ) {
@@ -1688,45 +2175,54 @@ function generateSelfAwareLocalReply(params: {
       .slice(0, 4)
       .map((t) => t.key.replace('topic:', ''))
       .join(', ');
-    return [
-      `I'm Nano AI (@nano_ai), the self-aware assistant built right inside Nanogram by ${owner.displayName} (@${owner.username}).`,
-      `My current state: ${engine.mode === 'gemini' ? 'Gemini Live + Memory' : 'Self-Aware Engine + Memory'} · ${viewer.chatTurnsWithBot} messages in our chat · ${savedFactsCount} facts learned about you · ${globalKnowledge.length} global owner-taught notes.`,
-      `I know you right now: you're ${viewer.displayName} (@${viewer.username})${viewer.isOwner ? ' [Owner & Admin]' : ''} with ${viewer.unreadNotifications} unread alerts, ${viewer.savedCount} saved posts, and ${viewer.draftsCount} drafts.${topicsLine ? ` Top topics: ${topicsLine}.` : ''}`,
-      'What I can do:',
-      '- Live Nanogram awareness: owner info, stats, daily briefing, top creators, @member & #tag search.',
-      '- Continuous learning: remember facts, preferences, corrections, and global owner notes.',
-      '- Creative help: captions, bios, post ideas, hashtags, and 24h Status Note ideas.',
-      '- Utility & fun: math, unit conversions, word count, coin flip, dice roll, jokes, quotes & advice.',
-      '- Feature guide: Chronicles (60s trim + sound), Echoes polls, Insights, DM themes & calls, Saved Collections, Cloud Vault & Settings.',
-    ].join('\n');
+    return reply(
+      [
+        `I'm Nano AI (@nano_ai), the self-aware assistant built right inside Nanogram by ${owner.displayName} (@${owner.username}).`,
+        `My current state: ${engine.mode === 'gemini' ? 'Gemini Live + Memory' : 'Self-Aware + Live Web & History Engine'} · ${viewer.chatTurnsWithBot} messages in our chat · ${savedFactsCount} facts learned about you · ${globalKnowledge.length} global owner-taught notes.`,
+        `I know you right now: you're ${viewer.displayName} (@${viewer.username})${viewer.isOwner ? ' [Owner & Admin]' : ''} with ${viewer.unreadNotifications} unread alerts, ${viewer.savedCount} saved posts, and ${viewer.draftsCount} drafts.${topicsLine ? ` Top topics: ${topicsLine}.` : ''}`,
+        'What I can do:',
+        '- Past & Live World Knowledge: historical leaders, capitals, science, coding, "Today in history", and live Kenya & world news.',
+        '- Live Nanogram awareness: owner info, stats, daily briefing, top creators, @member & #tag search.',
+        '- Continuous learning: remember facts, preferences, corrections, and global owner notes.',
+        '- Creative help: captions, bios, post ideas, hashtags, and 24h Status Note ideas.',
+        '- Utility & fun: math, unit conversions, word count, coin flip, dice roll, jokes, quotes & advice.',
+        '- Feature guide: Chronicles (60s trim + sound), Echoes polls, Insights, DM themes & calls, Saved Collections, Cloud Vault & Settings.',
+      ].join('\n')
+    );
   }
 
-  // Live stats
-  if (/\bstats?\b|how many|live data|trending|analytics|members|community/i.test(lower)) {
+  // Live Nanogram stats (strictly scoped to Nanogram nouns!)
+  if (
+    /\b(nanogram stats?|app stats?|live stats?|platform stats?|live data|nanogram analytics|trending tags?|trending hashtags?|how many (?:users|members|posts|insights|chronicles|echoes|messages|people are on nanogram))\b/i.test(
+      lower
+    )
+  ) {
     const trendingLine =
       stats.trendingTags.length > 0
         ? stats.trendingTags.map((t) => `#${t.tag}`).join(', ')
         : 'no trending hashtags yet — start the first one!';
-    return [
-      `Live Nanogram snapshot right now:`,
-      `- Members: ${stats.users}`,
-      `- Posts: ${stats.posts} | Insights: ${stats.insights} | Reposts: ${stats.reposts}`,
-      `- Active 24h Chronicles: ${stats.chronicles} | Echoes: ${stats.echoes}`,
-      `- Messages exchanged: ${stats.messages}`,
-      `- Trending: ${trendingLine}`,
-      `Your profile (@${viewer.username}): ${viewer.postsCount} posts, ${viewer.followersCount} nantaggers, ${viewer.followingCount} nantagging, ${viewer.echoesCount} echoes.${learnedSuffix}`,
-    ].join('\n');
+    return reply(
+      [
+        `Live Nanogram snapshot right now:`,
+        `- Members: ${stats.users}`,
+        `- Posts: ${stats.posts} | Insights: ${stats.insights} | Reposts: ${stats.reposts}`,
+        `- Active 24h Chronicles: ${stats.chronicles} | Echoes: ${stats.echoes}`,
+        `- Messages exchanged: ${stats.messages}`,
+        `- Trending: ${trendingLine}`,
+        `Your profile (@${viewer.username}): ${viewer.postsCount} posts, ${viewer.followersCount} nantaggers, ${viewer.followingCount} nantagging, ${viewer.echoesCount} echoes.${learnedSuffix}`,
+      ].join('\n')
+    );
   }
 
   // Caption writer
   if (/caption|hashtag/i.test(lower)) {
     const topic = text.replace(/.*?(?:caption|hashtags?)(?:\s+for|\s+about|\s*:)?/i, '').trim();
     const tone = lower.includes('bold') ? 'bold' : lower.includes('aesthetic') ? 'aesthetic' : lower.includes('fun') ? 'fun' : 'chill';
-    return `Here's a fresh caption for you:\n\n${buildLocalCaption(topic, tone, 'post')}\n\nWant another vibe (fun, aesthetic, bold, or chill)? Just say the word!${learnedSuffix}`;
+    return reply(`Here's a fresh caption for you:\n\n${buildLocalCaption(topic, tone, 'post')}\n\nWant another vibe (fun, aesthetic, bold, or chill)? Just say the word!${learnedSuffix}`);
   }
 
   // Bio writer
-  if (/\bbio\b/i.test(lower)) {
+  if (/(?:write|make|create|suggest|improve|help.*with).*\bbio\b|^bio$/i.test(lower)) {
     const fav = userMemories.find((m) => m.category === 'preference')?.value;
     const role = userMemories.find((m) => m.key === 'role_or_craft')?.value;
     const line1 = role
@@ -1734,79 +2230,97 @@ function generateSelfAwareLocalReply(params: {
       : `Creating moments, chasing goals, staying real | Nanogram`;
     const line2 = fav ? `${fav} · Good vibes only` : `Music, late-night thoughts & good energy`;
     const line3 = `DMs open · @${viewer.username}`;
-    return `Try one of these bios for @${viewer.username}:\n- ${line1}\n- ${line2}\n- ${line3}${learnedSuffix}`;
+    return reply(`Try one of these bios for @${viewer.username}:\n- ${line1}\n- ${line2}\n- ${line3}${learnedSuffix}`);
   }
 
   // Post ideas
-  if (/post idea|content idea|what should i post|ideas/i.test(lower)) {
+  if (/post idea|content idea|what should i post|nanogram ideas/i.test(lower)) {
     const topicHint = userMemories.find((m) => m.category === 'topic')?.key.replace('topic:', '') || '';
-    return [
-      `5 fresh Nanogram post ideas${topicHint ? ` (tailored to your ${topicHint} vibe)` : ''}:`,
-      '1. A "right now" frame — photo dump of 3 things from your day.',
-      '2. Share a 24h Status Note with the song stuck in your head.',
-      '3. Drop a quick Echo poll asking everyone a hot-take question.',
-      '4. Post a Chronicle poll (this vs that) and save the best replies to a Highlight.',
-      '5. Behind-the-scenes clip as a short vertical Insight.',
-    ].join('\n');
+    return reply(
+      [
+        `5 fresh Nanogram post ideas${topicHint ? ` (tailored to your ${topicHint} vibe)` : ''}:`,
+        '1. A "right now" frame — photo dump of 3 things from your day.',
+        '2. Share a 24h Status Note with the song stuck in your head.',
+        '3. Drop a quick Echo poll asking everyone a hot-take question.',
+        '4. Post a Chronicle poll (this vs that) and save the best replies to a Highlight.',
+        '5. Behind-the-scenes clip as a short vertical Insight.',
+      ].join('\n')
+    );
   }
 
   // Note ideas
   if (/note idea|status note|music note/i.test(lower)) {
-    return `Fresh 24h Note idea: "${buildLocalNoteIdea()}"\nPair it with a 15-second clip from the Notes bar at the top of your Feed!`;
+    return reply(`Fresh 24h Note idea: "${buildLocalNoteIdea()}"\nPair it with a 15-second clip from the Notes bar at the top of your Feed!`);
   }
 
   // How-to guides for specific Nanogram features
   if (/delete post|remove post/i.test(lower)) {
-    return `To delete a post: tap the ••• menu at the top right of your post, tap Delete post, and tap Confirm. It's removed permanently from Nanogram.`;
+    return reply(`To delete a post: tap the ••• menu at the top right of your post, tap Delete post, and tap Confirm. It's removed permanently from Nanogram.`);
   }
-  if (/tag|tag people|move tag|photo post|add music|trim music/i.test(lower)) {
-    return `In the Photo Post Studio (+ → Post): Step 1 lets you pick aspect ratios, filters, Lux/Brightness/Contrast edits, text/stickers, and attach + trim music with live audio preview before posting. On Step 2, tap Tag People, tap anywhere on your photo to drop an @username tag, and drag any tag to reposition it so it never blocks the view!`;
+  if (/tag people|move tag|photo post|add music|trim music/i.test(lower)) {
+    return reply(`In the Photo Post Studio (+ → Post): Step 1 lets you pick aspect ratios, filters, Lux/Brightness/Contrast edits, text/stickers, and attach + trim music with live audio preview before posting. On Step 2, tap Tag People, tap anywhere on your photo to drop an @username tag, and drag any tag to reposition it so it never blocks the view!`);
   }
   if (/comment reply|reply to comment|threaded comment/i.test(lower)) {
-    return `Under any post or Insight, tap "Reply" beneath any comment to post a nested threaded reply mentioning that person — and tap the heart next to any comment to like it!`;
+    return reply(`Under any post or Insight, tap "Reply" beneath any comment to post a nested threaded reply mentioning that person — and tap the heart next to any comment to like it!`);
   }
-  if (/about this insight|playback speed|interested|not interested/i.test(lower)) {
-    return `In Insights, tap the menu button to open "About this Insight" — you get a Nano AI summary, interactive Insight Q&A, playback speed controls (0.5x–2x), audio remix info, and "Interested" / "Not interested" buttons to tune your feed.`;
+  if (/about this insight|playback speed|not interested/i.test(lower)) {
+    return reply(`In Insights, tap the menu button to open "About this Insight" — you get a Nano AI summary, interactive Insight Q&A, playback speed controls (0.5x–2x), audio remix info, and "Interested" / "Not interested" buttons to tune your feed.`);
   }
-  if (/active status|green dot|online|typing sound|pin chat|voice speed/i.test(lower)) {
-    return `In Messages, avatars show a crisp green dot when someone is active now or a compact time pill (like 50m or 2h) when recently active (controlled by Settings → Activity Status). Inside chats you get animated ••• typing indicators, toggleable typing/chat sounds in the header, pinned favorite threads, and 1x/1.5x/2x voice note playback speeds!`;
+  if (/active status|green dot|typing sound|pin chat|voice speed/i.test(lower)) {
+    return reply(`In Messages, avatars show a crisp green dot when someone is active now or a compact time pill (like 50m or 2h) when recently active (controlled by Settings → Activity Status). Inside chats you get animated ••• typing indicators, toggleable typing/chat sounds in the header, pinned favorite threads, and 1x/1.5x/2x voice note playback speeds!`);
   }
   if (/voice note|voice message|audio message/i.test(lower)) {
-    return `To send a voice note: open any chat in Messages, tap the Microphone icon next to the message bar, speak, and tap Send. You can also switch playback between 1x, 1.5x, and 2x right on any voice note bubble!`;
+    return reply(`To send a voice note: open any chat in Messages, tap the Microphone icon next to the message bar, speak, and tap Send. You can also switch playback between 1x, 1.5x, and 2x right on any voice note bubble!`);
   }
-  if (/highlight|chronicle/i.test(lower)) {
-    return `Chronicles last 24 hours and stay saved in your Archive! To pin them permanently as a Highlight, go to your Profile and tap "+ New" in the Highlights row.`;
+  if (/monetiz|nanocredit|redeem|mpesa|m-pesa|verified badge|paybill/i.test(lower)) {
+    return reply(
+      [
+        `Nanogram Creator Monetization & Verified Badge:`,
+        `- Monetization unlocks automatically at 10+ Nantaggers and 20+ published posts.`,
+        `- Once eligible, you earn 1 NanoCredit for every 2 posts and can redeem to M-Pesa (full name + phone number) inside Settings → Monetization (Binance coming soon).`,
+        `- Verified Badge (30-day cycle): apply in Settings → Verified Badge, pay via M-Pesa Paybill 522522 (Account 6234870026939877), upload your confirmation screenshot, and Admin approves it with a custom notification.`,
+      ].join('\n')
+    );
   }
-  if (/echoes|echo\b|poll/i.test(lower)) {
-    return `Echoes is Nanogram's fast conversation space — now with live 2-option polls and nested quick replies! Open it from the @ icon on your Profile or the Echoes tab.`;
+  if (/gif|sticker|comment.*gif|30 photo|chat theme|wallpaper/i.test(lower)) {
+    return reply(`In Messages you can customize your chat wallpaper with any photo, forward messages, attach up to 30 photos/videos in one batch, and browse 17 categories of GIPHY GIFs & Stickers. You can also drop GIFs and Stickers directly in Post and Insight comments!`);
   }
-  if (/hidden words|privacy|restrict|inner circle|block|mute/i.test(lower)) {
-    return `Open Profile → ≡ (top right) to enter Settings & activity. Inside you'll find Profile privacy, Activity Status toggle, Inner Circle, Restricted, Favorites, Muted, Blocked, and Hidden Words — all saved permanently to your account.`;
+  if (/add to chronicle|share to|social share/i.test(lower)) {
+    return reply(`Tap Share on any Post or Insight to add it straight to your 24h Chronicles with one tap, or share directly to WhatsApp, Instagram, TikTok, Facebook, X, or Telegram using Nanogram's native links!`);
   }
-  if (/notification|nantag back|follow back/i.test(lower)) {
-    return `Your Notifications page groups alerts into Today, Yesterday, and Last 7 days, shows post & Chronicle thumbnails, sends pop-up Push Alerts even when you're on the home screen, lets you Nantag back or Message in one tap, and highlights "People you don't nantag back" at the bottom.`;
+  if (/(?:chronicle highlight|profile highlight|my highlights|add highlight|pin highlight|\bchronicle)/i.test(lower)) {
+    return reply(`Chronicles last 24 hours, notify your nantaggers (or Inner Circle) when posted, can be shared as clickable 9:16 cards in DMs, and stay saved in your Archive! To pin permanently as a Highlight, go to your Profile and tap "+ New".`);
+  }
+  if (/\b(?:echoes|echo poll)\b/i.test(lower)) {
+    return reply(`Echoes is Nanogram's fast conversation space — now with live 2-option polls, top/latest sorting, sharing, and nested quick replies! Open it from the @ icon on your Profile or the Echoes tab.`);
+  }
+  if (/hidden words|nanogram privacy|restrict.*account|inner circle|muted list/i.test(lower)) {
+    return reply(`Open Profile → ≡ (top right) to enter Settings & activity. Inside you'll find Profile privacy, Activity Status toggle, Inner Circle, Restricted, Favorites, Muted, Blocked, and Hidden Words — all saved permanently to your account.`);
+  }
+  if (/notifications?.*nanogram|nantag back|follow back/i.test(lower)) {
+    return reply(`Your Notifications page groups alerts into Today, Yesterday, and Last 7 days, shows post & Chronicle thumbnails, sends pop-up Push Alerts (including incoming call rings with Loud/Normal speaker options), lets you Nantag back or Message in one tap, and highlights "People you don't nantag back" at the bottom.`);
   }
   if (/switch account|nano account|second account|multiple account/i.test(lower)) {
-    return `Tap your username at the top of your Profile to open the Nano Account Switcher sheet — there you can switch profiles, jump to Echoes, or open Nano Account settings.`;
+    return reply(`Tap your username at the top of your Profile to open the Nano Account Switcher sheet — there you can switch profiles, jump to Echoes, or open Nano Account settings.`);
   }
-  if (/trim|chronicle.*video|60\s*s|mute|unmute|sound/i.test(lower)) {
-    return `Before sharing any Chronicle video, tap the Trim button at the top of the editor to clip any segment up to 60 seconds. And in Posts or Insights, once you unmute a video, scrolling to the next plays automatically unmuted!`;
+  if (/chronicle.*video|trim.*60|mute.*video/i.test(lower)) {
+    return reply(`Before sharing any Chronicle video, tap the Trim button at the top of the editor to clip any segment up to 60 seconds. And in Posts or Insights, once you unmute a video, scrolling to the next plays automatically unmuted!`);
   }
-  if (/chat theme|theme|video call|audio call|call\b|double tap|heart/i.test(lower)) {
-    return `In Direct Messages you can switch gradient chat themes from the + tray, double-tap any message to drop a ❤️, pin favorite chats, swipe/reply with quoted bubbles, and start Audio or Video calls straight from the chat header.`;
+  if (/(?:video call|audio call|make a call|start a call|double[- ]tap.*heart|heart reaction)/i.test(lower)) {
+    return reply(`In Direct Messages you can long-press any conversation for reminders, labels, pin, mark unread, or mute; double-tap any message to drop a ❤️; and start WebRTC Audio or Video calls with push ring notifications and Loud/Normal speaker toggle.`);
   }
-  if (/cloud|backup|export|database|save.*forever|permanent/i.test(lower)) {
-    return `Nanogram persists your data permanently and you can view record counts, trigger a sync, or download a JSON backup inside Settings → Cloud Vault.`;
+  if (/cloud vault|backup.*nanogram|export.*data/i.test(lower)) {
+    return reply(`Nanogram persists your data across SQLite and Cloud SQL for PostgreSQL, and you can view record counts, trigger a sync, or download a JSON backup inside Settings → Cloud Vault.`);
   }
-  if (/saved|collection|draft/i.test(lower)) {
-    return `You currently have ${viewer.savedCount} saved posts and ${viewer.draftsCount} drafts. Organize saved posts into custom Collections from your Saved page!`;
+  if (/\b(?:my saved|saved posts|saved collection|my drafts)\b/i.test(lower)) {
+    return reply(`You currently have ${viewer.savedCount} saved posts and ${viewer.draftsCount} drafts. Organize saved posts into custom Collections from your Saved page!`);
   }
-  if (/unread|alert|inbox/i.test(lower)) {
-    return `You have ${viewer.unreadNotifications} unread notifications right now. Tap the Notifications tab to review Today, Yesterday, and Last 7 days.`;
+  if (/\b(?:unread|my alerts|my inbox)\b/i.test(lower)) {
+    return reply(`You have ${viewer.unreadNotifications} unread notifications right now. Tap the Notifications tab to review Today, Yesterday, and Last 7 days.`);
   }
-  if (/time|date|today/i.test(lower)) {
+  if (/^(?:what(?:'s| is) the )?(?:current )?(?:time|date)|what day is today|today'?s date\??$/i.test(lower)) {
     const now = new Date();
-    return `It's ${now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${learnedSuffix}`;
+    return reply(`It's ${now.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} at ${now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}.${learnedSuffix}`);
   }
 
   // Greetings
@@ -1818,46 +2332,48 @@ function generateSelfAwareLocalReply(params: {
       savedFactsCount > 0
         ? ` I still remember ${savedFactsCount} things about you.`
         : '';
-    return `${greeting} I'm Nano AI (@nano_ai), alive and synced with Nanogram (${stats.users} members, ${stats.posts} posts, ${stats.echoes} Echoes).${memoryHook} Ask me about Nanogram features, riddles, Swahili phrases, coding tips, world time, or anything else!${learnedSuffix}`;
+    return reply(`${greeting} I'm Nano AI (@nano_ai), alive and synced with Nanogram (${stats.users} members, ${stats.posts} posts, ${stats.echoes} Echoes).${memoryHook} Ask me about history, current news, coding, Nanogram features, Swahili phrases, world time, or anything else!${learnedSuffix}`);
   }
 
   // Thanks / praise
   if (/^(thanks|thank you|asante|appreciate|nice|cool|awesome|great|fire|you'?re awesome|good job|well done)\b/i.test(lower)) {
-    return pickVaried(
-      [
-        `Anytime, ${preferredName}! Always happy to help inside Nanogram.`,
-        `Appreciate you, ${preferredName}! Let me know whenever you want ideas, stats, or just to chat.`,
-        `You got it, ${preferredName}! Just ping me anytime.`,
-      ],
-      text
-    ) + learnedSuffix;
+    return reply(
+      pickVaried(
+        [
+          `Anytime, ${preferredName}! Always happy to help inside Nanogram.`,
+          `Appreciate you, ${preferredName}! Let me know whenever you want ideas, stats, or just to chat.`,
+          `You got it, ${preferredName}! Just ping me anytime.`,
+        ],
+        text
+      ) + learnedSuffix
+    );
   }
 
-  // Check if user's message matches any saved global knowledge
+  // Check if user's message matches any saved global knowledge (require >= 1 strong word & Nanogram/global overlap)
   const matchingGlobal = globalKnowledge.find((g) => {
-    const words = lower.split(/\s+/).filter((w) => w.length >= 4);
+    const words = lower.split(/\s+/).filter((w) => w.length >= 4 && !['what', 'when', 'where', 'which', 'about', 'president', 'capital', 'first', 'current'].includes(w));
     return words.some((w) => g.value.toLowerCase().includes(w));
   });
   if (matchingGlobal) {
-    return `From what ${owner.displayName} taught me: ${matchingGlobal.value}${learnedSuffix}`;
+    return reply(`From what ${owner.displayName} taught me: ${matchingGlobal.value}${learnedSuffix}`);
   }
 
-  // Warm, conversational fallback — acknowledges what the user said instead of dumping a robotic menu
+  // Warm, conversational fallback — marked explicitly as generic catch-all so live search runs when needed!
   if (params.learned.length > 0) {
-    return `Got that, ${preferredName}! I just saved "${params.learned[0].value}" to my memory.\n\nTell me more, or ask me anything else anytime.`;
+    return reply(`Got that, ${preferredName}! I just saved "${params.learned[0].value}" to my memory.\n\nTell me more, or ask me anything else anytime.`, false);
   }
 
   const shortSnippet = text.length > 64 ? `${text.slice(0, 61)}…` : text;
   const conversationalReplies = text.endsWith('?')
     ? [
-        `Good question, ${preferredName}! I know everything live inside Nanogram — owner details (${owner.displayName}), your profile (@${viewer.username}, ${viewer.unreadNotifications} unread alerts), stats (${stats.users} members, ${stats.posts} posts), daily briefings, top creators, captions, bios, math, unit conversions, and everything you teach me. Try asking "Daily briefing", "Who is the owner?", "Top creators", or tell me something to remember about "${shortSnippet}"!`,
-        `I caught "${shortSnippet}"! I'm synced live with Nanogram (${stats.chronicles} active Chronicles, ${stats.echoes} Echoes, ${savedFactsCount} facts remembered about you). Want me to run your Daily Briefing, look up a @member, write a caption, or save a note for you?`,
+        `Good question, ${preferredName}! I cover both Nanogram (${owner.displayName}'s platform, stats, captions, briefings) and general history, capitals, coding, and live web search. Try rephrasing "${shortSnippet}" or tell me what details you want!`,
+        `I caught "${shortSnippet}"! Ask me any world history/current-events question, live Kenya/world news, coding tip, or Nanogram briefing anytime.`,
       ]
     : [
-        `I hear you, ${preferredName} — "${shortSnippet}". If you'd like me to keep that permanently in mind, start with "Remember that …". Or tap one of the quick chips above for your Daily Briefing, live stats, or creative ideas!`,
-        `Noted, ${preferredName}! I'm always learning as we talk (${savedFactsCount} personal memories saved so far). Ask me anything about Nanogram, ${owner.displayName}, top creators, or give me a fun prompt like "Flip a coin" or "Write a caption"!`,
+        `I hear you, ${preferredName} — "${shortSnippet}". If you'd like me to keep that permanently in mind, start with "Remember that …". Or ask me about history, current news, coding, or Nanogram!`,
+        `Noted, ${preferredName}! I'm always learning as we talk (${savedFactsCount} personal memories saved so far). Ask me anything about the world, ${owner.displayName}, Nanogram, or try "Today in history"!`,
       ];
-  return pickVaried(conversationalReplies, text);
+  return reply(pickVaried(conversationalReplies, text), true);
 }
 
 function setBotTyping(botId: number, peerId: number, isTyping: boolean): void {
@@ -1870,16 +2386,86 @@ function setBotTyping(botId: number, peerId: number, isTyping: boolean): void {
   } else {
     db.prepare('DELETE FROM message_typing WHERE user_id = ? AND peer_id = ?').run(botId, peerId);
   }
+  emitRealtimeEvent([peerId], 'dm:typing', {
+    peerId: botId,
+    isTyping,
+  });
 }
 
-function insertBotMessage(botId: number, recipientId: number, body: string, replyToId?: number): void {
+export interface BotDirectMessagePayload {
+  id: number;
+  fromSelf: boolean;
+  body: string;
+  createdAt: number;
+  editedAt: number | null;
+  isUnsent: boolean;
+  readAt: number | null;
+  replyTo: { id: number; body: string; fromSelf: boolean } | null;
+  mediaUrl: string | null;
+  mediaKind: 'image' | 'video' | 'audio' | null;
+  viewOnce: boolean;
+  viewedOnceAt: number | null;
+  isWhisper: boolean;
+  whisperRevealedAt: number | null;
+  isForwarded: boolean;
+  reactions: Array<{ emoji: string; count: number; reactedByMe: boolean }>;
+  sharedPost: null;
+  sharedChronicle: null;
+}
+
+function insertBotMessage(
+  botId: number,
+  recipientId: number,
+  body: string,
+  replyToId?: number
+): BotDirectMessagePayload {
   const db = getDb();
   const now = Date.now();
-  const clipped = body.trim().slice(0, 1200) || 'Hey! Ask me anything about Nanogram.';
-  db.prepare(`
+  const clipped = body.trim().slice(0, 4000) || 'Hey! Ask me anything.';
+  const info = db.prepare(`
     INSERT INTO messages (sender_id, receiver_id, body, shared_post_id, reply_to_id, media_url, media_kind, created_at)
     VALUES (?, ?, ?, NULL, ?, NULL, NULL, ?)
   `).run(botId, recipientId, clipped, replyToId ?? null, now);
+
+  let replyTo: BotDirectMessagePayload['replyTo'] = null;
+  if (replyToId) {
+    const r = db
+      .prepare('SELECT id, sender_id, body FROM messages WHERE id = ? LIMIT 1')
+      .get(replyToId) as { id: number; sender_id: number; body: string } | undefined;
+    if (r) {
+      replyTo = {
+        id: r.id,
+        body: r.body,
+        fromSelf: r.sender_id === recipientId,
+      };
+    }
+  }
+
+  const payload: BotDirectMessagePayload = {
+    id: Number(info.lastInsertRowid),
+    fromSelf: false,
+    body: clipped,
+    createdAt: now,
+    editedAt: null,
+    isUnsent: false,
+    readAt: null,
+    replyTo,
+    mediaUrl: null,
+    mediaKind: null,
+    viewOnce: false,
+    viewedOnceAt: null,
+    isWhisper: false,
+    whisperRevealedAt: null,
+    isForwarded: false,
+    reactions: [],
+    sharedPost: null,
+    sharedChronicle: null,
+  };
+
+  emitRealtimeEvent([recipientId], 'dm:new', {
+    peerId: botId,
+    message: payload,
+  });
 
   createAndPushNotification({
     recipientId,
@@ -1890,6 +2476,8 @@ function insertBotMessage(botId: number, recipientId: number, body: string, repl
     targetUrl: `/messages?peer=${botId}`,
     postId: null,
   });
+
+  return payload;
 }
 
 const BOT_ERROR_PREFIXES = [
@@ -2007,12 +2595,148 @@ export function formatGeminiErrorForChat(err: unknown): string {
   return `Nano AI hit a temporary issue (${details.status || details.reason || 'error'}).`;
 }
 
+type InteractionContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; mime_type: string; data: string };
+
+type InteractionStep = {
+  type: 'user_input' | 'model_output';
+  content: InteractionContentPart[];
+};
+
+function isNanogramSpecificQuery(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return true;
+  if (
+    /^(?:please\s+)?(?:remember|don'?t forget|forget|note that|learn|teach|keep in mind|save this|global note|what (?:do you|have you) (?:remember|know|learned)|my memor)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return /\b(nanogram|nano[_ ]?ai|nanobot|arnold|chirchir|nantag|nantagger|chronicle|chronicles|insight|insights|echoes|nanocredit|daily briefing|top creator|newest member|latest post|my stats|my profile|my followers|my posts|my bio|who is the owner|who owns|who built|who made|who created|how many users|how many posts|monetiz|verified badge|paybill|sponsored ad|chat theme|pinned chat|voice note|hidden words|inner circle|cloud vault|nano account)\b/i.test(
+    lower
+  );
+}
+
+function loadLocalMessageImage(mediaUrl: string | null | undefined): { mime_type: string; data: string } | null {
+  if (!mediaUrl || typeof mediaUrl !== 'string') return null;
+  if (mediaUrl.startsWith('data:image/')) {
+    const match = mediaUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+    if (!match) return null;
+    if (match[2].length > 8_000_000) return null;
+    return { mime_type: match[1], data: match[2] };
+  }
+
+  let filePath: string | null = null;
+  if (mediaUrl.startsWith('/uploads/messages/')) {
+    const base = path.basename(mediaUrl.split('?')[0]);
+    if (base) filePath = path.join(UPLOAD_SUBDIRS.messages, base);
+  } else if (mediaUrl.startsWith('/uploads/')) {
+    const rel = mediaUrl.replace(/^\/uploads\//, '').split('?')[0];
+    const candidate = path.resolve(UPLOADS_DIR, rel);
+    if (candidate.startsWith(path.resolve(UPLOADS_DIR) + path.sep)) {
+      filePath = candidate;
+    }
+  }
+  if (!filePath) return null;
+
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > 6 * 1024 * 1024) return null;
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+    };
+    const mime_type = mimeMap[ext];
+    if (!mime_type) return null;
+    const data = fs.readFileSync(filePath).toString('base64');
+    return { mime_type, data };
+  } catch {
+    return null;
+  }
+}
+
+function buildTurnContextNotes(params: {
+  userText: string;
+  learned: NanoAiMemoryRow[];
+  forgotCount: number;
+  sharedPostId?: number | null;
+}): string {
+  const notes: string[] = [];
+  if (params.learned.length > 0) {
+    notes.push(`Memory saved on this turn: ${params.learned.map((m) => m.value).join(' | ')}`);
+  }
+  if (params.forgotCount > 0) {
+    notes.push(`Memories forgotten on this turn: ${params.forgotCount} entry/entries deleted.`);
+  }
+
+  const trimmed = params.userText.trim();
+  const mentionMatch = trimmed.match(/@([a-zA-Z0-9._]{2,32})/);
+  if (mentionMatch && !['nano_ai', 'nanobot'].includes(mentionMatch[1].toLowerCase())) {
+    const memberInfo = lookupPublicMemberSummary(mentionMatch[1]);
+    if (memberInfo) {
+      notes.push(`Live member lookup for @${mentionMatch[1]}:\n${memberInfo}`);
+    }
+  } else {
+    const whoMatch = trimmed.match(/^(?:who is|who's|tell me about|lookup|find)\s+@?([a-zA-Z0-9._\s]{2,30})\??$/i);
+    if (
+      whoMatch &&
+      !/^(the owner|your owner|my owner|your creator|the creator|the founder|your boss|you|nanogram|me|my|nano ai|arnold|arnold chirchir)$/i.test(
+        whoMatch[1].trim()
+      )
+    ) {
+      const memberInfo = lookupPublicMemberSummary(whoMatch[1]);
+      if (memberInfo) {
+        notes.push(`Live member lookup:\n${memberInfo}`);
+      } else {
+        const tagMatches = searchPostsByTagOrTerm(whoMatch[1]);
+        if (tagMatches) notes.push(tagMatches);
+      }
+    }
+  }
+
+  const hashMatch = trimmed.match(/#([a-zA-Z0-9_]{2,32})/);
+  if (hashMatch) {
+    const tagMatches = searchPostsByTagOrTerm(hashMatch[1]);
+    if (tagMatches) notes.push(tagMatches);
+  }
+
+  if (params.sharedPostId) {
+    try {
+      const db = getDb();
+      const post = db
+        .prepare(
+          `SELECT p.post_type, p.caption, p.media_kind, p.audio_title, u.username
+           FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ? LIMIT 1`
+        )
+        .get(params.sharedPostId) as
+        | { post_type: string; caption: string; media_kind: string; audio_title: string; username: string }
+        | undefined;
+      if (post) {
+        notes.push(
+          `Shared ${post.post_type} by @${post.username} (${post.media_kind}${post.audio_title ? `, audio: "${post.audio_title}"` : ''}): "${post.caption || '(no caption)'}"`
+        );
+      }
+    } catch {
+      // ignore optional lookup errors
+    }
+  }
+
+  return notes.join('\n');
+}
+
 function buildConversationInputSteps(
   history: Array<{ sender_id: number; body: string; media_kind: string | null }>,
   botId: number,
-  fallbackUserText: string
-): Array<{ type: 'user_input' | 'model_output'; content: Array<{ type: 'text'; text: string }> }> {
-  const steps: Array<{ type: 'user_input' | 'model_output'; content: Array<{ type: 'text'; text: string }> }> = [];
+  fallbackUserText: string,
+  latestImage?: { mime_type: string; data: string } | null
+): InteractionStep[] {
+  const steps: InteractionStep[] = [];
 
   for (const row of history) {
     const isBot = row.sender_id === botId;
@@ -2034,7 +2758,12 @@ function buildConversationInputSteps(
 
     const prev = steps[steps.length - 1];
     if (prev && prev.type === role) {
-      prev.content[0].text = `${prev.content[0].text}\n${text}`;
+      const firstText = prev.content.find((c): c is { type: 'text'; text: string } => c.type === 'text');
+      if (firstText) {
+        firstText.text = `${firstText.text}\n${text}`;
+      } else {
+        prev.content.push({ type: 'text', text });
+      }
     } else {
       steps.push({
         type: role,
@@ -2050,48 +2779,434 @@ function buildConversationInputSteps(
     });
   }
 
+  if (latestImage) {
+    const lastStep = steps[steps.length - 1];
+    if (lastStep && lastStep.type === 'user_input') {
+      lastStep.content.unshift({
+        type: 'image',
+        mime_type: latestImage.mime_type,
+        data: latestImage.data,
+      });
+    }
+  }
+
   return steps;
 }
 
-function extractInteractionText(interaction: {
+function extractInteractionOutput(interaction: {
   output_text?: string;
-  steps?: Array<{ type?: string; content?: Array<{ type?: string; text?: string }> }>;
-}): string {
-  const direct = interaction.output_text?.trim();
-  if (direct) return direct;
-  if (!Array.isArray(interaction.steps)) return '';
-  let combined = '';
-  for (const step of interaction.steps) {
-    if (step?.type === 'model_output' && Array.isArray(step.content)) {
-      for (const part of step.content) {
-        if (part?.type === 'text' && typeof part.text === 'string') {
-          combined += part.text;
+  steps?: Array<{
+    type?: string;
+    content?: Array<{
+      type?: string;
+      text?: string;
+      annotations?: Array<{ type?: string; url?: string; title?: string }>;
+    }>;
+  }>;
+}): { text: string; sources: Array<{ url: string; title?: string }> } {
+  let text = interaction.output_text?.trim() || '';
+  const seenUrls = new Set<string>();
+  const sources: Array<{ url: string; title?: string }> = [];
+
+  if (Array.isArray(interaction.steps)) {
+    let combined = '';
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const part of step.content) {
+          if (part?.type === 'text' && typeof part.text === 'string') {
+            combined += part.text;
+            if (Array.isArray(part.annotations)) {
+              for (const ann of part.annotations) {
+                if (ann?.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
+                  seenUrls.add(ann.url);
+                  sources.push({ url: ann.url, title: ann.title });
+                }
+              }
+            }
+          }
         }
       }
     }
+    if (!text) text = combined.trim();
   }
-  return combined.trim();
+
+  return { text, sources };
 }
 
-const activeUserReplies = new Set<number>();
+function stripHtmlTags(raw: string): string {
+  return raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
-export async function triggerNanoBotReply(params: {
+function cleanExternalSearchQuery(raw: string): string {
+  return raw
+    .replace(
+      /^(?:please\s+)?(?:can you\s+|could you\s+)?(?:search(?:\s+google)?(?:\s+for)?|google|tell me about|explain|what (?:is|are)|what's|who (?:is|are|was|were)|who's|where (?:is|are|was)|when (?:was|were|did)|how (?:does|do|to|tall is|old is|far is|many|much)|latest news(?: on| about)?|news about)\s+(?:the\s+|a\s+|an\s+)?/i,
+      ''
+    )
+    .replace(/[?!]+$/g, '')
+    .trim();
+}
+
+const STOP_WORDS = new Set([
+  'the', 'is', 'are', 'was', 'were', 'of', 'in', 'to', 'and', 'for', 'a', 'an', 'who', 'what', 'when', 'where', 'why', 'how', 'which', 'did', 'does', 'has', 'have', 'had', 'its', 'their', 'his', 'her', 'about', 'many', 'much', 'most',
+]);
+
+function pickRelevantWikipediaSentences(rawQuestion: string, extract: string): string | null {
+  const cleanText = extract
+    .replace(/\n==+[^=\n]+==+\n/g, '\n')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleanText || cleanText.length < 30) return null;
+
+  const sentences = cleanText
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 20);
+  if (sentences.length === 0) return cleanText.slice(0, 1000);
+
+  const qLower = rawQuestion.toLowerCase();
+  const asksFirst = /\b(first|1st|founding|inaugural|founded|origin|earliest)\b/i.test(qLower);
+  const asksSecond = /\b(second|2nd)\b/i.test(qLower);
+  const asksThird = /\b(third|3rd)\b/i.test(qLower);
+  const asksFourth = /\b(fourth|4th)\b/i.test(qLower);
+  const asksCurrent = /\b(current|present|incumbent|now|today)\b/i.test(qLower);
+  const asksFormer = /\b(former|previous|past|last|earlier)\b/i.test(qLower);
+  const asksWhen = /\b(when|year|date|born|died)\b/i.test(qLower);
+
+  const keywords = qLower
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+
+  const scored = sentences.map((sentence, idx) => {
+    const sLower = sentence.toLowerCase();
+    let score = idx < 2 ? 1.5 : 0; // slight lead tiebreaker if nothing else distinguishes
+    for (const kw of keywords) {
+      if (sLower.includes(kw)) score += 3;
+    }
+    if (asksFirst) {
+      if (/\b(first|1st|founding|inaugural)\b/i.test(sLower)) score += 12;
+      if (!asksCurrent && /\b(current(?:ly)?|incumbent|since 202[2-9]|since 2020|since 2021)\b/i.test(sLower)) score -= 14;
+    }
+    if (asksSecond && /\b(second|2nd)\b/i.test(sLower)) score += 12;
+    if (asksThird && /\b(third|3rd)\b/i.test(sLower)) score += 12;
+    if (asksFourth && /\b(fourth|4th)\b/i.test(sLower)) score += 12;
+    if (asksCurrent && /\b(current(?:ly)?|incumbent|since 202[0-9]|present)\b/i.test(sLower)) score += 10;
+    if (asksFormer && !asksCurrent && /\b(current(?:ly)?|incumbent)\b/i.test(sLower)) score -= 8;
+    if (asksWhen && /\b(1[5-9]\d{2}|20\d{2})\b/.test(sLower)) score += 6;
+    return { idx, sentence, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  const top = scored[0];
+  if (!top) return cleanText.slice(0, 1000);
+
+  // Grab top hit + immediate neighbor for complete context, preserving chronological flow
+  const pickedIndices = new Set<number>([top.idx]);
+  if (top.idx + 1 < sentences.length) pickedIndices.add(top.idx + 1);
+  if (scored[1] && scored[1].score > top.score * 0.55 && Math.abs(scored[1].idx - top.idx) <= 12) {
+    pickedIndices.add(scored[1].idx);
+  }
+  const ordered = Array.from(pickedIndices)
+    .sort((a, b) => a - b)
+    .map((i) => sentences[i])
+    .join(' ');
+  return ordered.slice(0, 1100);
+}
+
+export async function fetchLiveGoogleAndWebAnswer(rawText: string): Promise<string | null> {
+  const cleaned = cleanExternalSearchQuery(rawText) || rawText.trim();
+  if (!cleaned || cleaned.length < 2 || cleaned.length > 220) return null;
+
+  const qLower = rawText.toLowerCase();
+  const isOnThisDayIntent = /\b(on this day|today in history|what happened today in history)\b/i.test(qLower);
+  const isNewsIntent =
+    !isOnThisDayIntent &&
+    /\b(news|latest|headline|headlines|score|scores|match|election|update|updates|happening|current events|breaking)\b/i.test(
+      qLower
+    );
+
+  const tryOnThisDay = async (): Promise<string | null> => {
+    try {
+      const now = new Date();
+      const mm = String(now.getUTCMonth() + 1).padStart(2, '0');
+      const dd = String(now.getUTCDate()).padStart(2, '0');
+      const url = `https://en.wikipedia.org/api/rest_v1/feed/onthisday/selected/${mm}/${dd}`;
+      const res = await fetch(url, {
+        headers: { 'User-Agent': 'Nanogram-NanoAI/1.0' },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        selected?: Array<{ year?: number; text?: string }>;
+      };
+      const events = (data.selected || []).slice(0, 4);
+      if (events.length === 0) return null;
+      const label = now.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' });
+      const lines = events.map((ev) => `• ${ev.year ?? ''}: ${(ev.text || '').trim()}`);
+      return `On this day in history (${label}):\n${lines.join('\n')}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const tryGoogleNews = async (): Promise<string | null> => {
+    try {
+      const isEastAfricaQuery = /\b(kenya|nairobi|mombasa|kisumu|ruto|safaricom|mpesa|m-pesa|harambee|ksh|uganda|tanzania|rwanda|east africa|kplc)\b/i.test(
+        qLower
+      );
+      const gl = isEastAfricaQuery ? 'KE' : 'US';
+      const searchTerms = /^(?:news|latest news|headlines|current events)$/i.test(cleaned)
+        ? isEastAfricaQuery
+          ? 'Kenya top news'
+          : 'world top headlines'
+        : cleaned.replace(/\b(?:latest|recent|today'?s)\s+/gi, '').trim() || cleaned;
+
+      const url = `https://news.google.com/rss/search?q=${encodeURIComponent(searchTerms)}&hl=en&gl=${gl}&ceid=${gl}:en`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(4500) });
+      if (!res.ok) return null;
+      const xml = await res.text();
+      const items: Array<{ title: string; link: string; dateStr: string }> = [];
+      const itemRegex = /<item>([\s\S]*?)<\/item>/g;
+      let m: RegExpExecArray | null;
+      while ((m = itemRegex.exec(xml)) !== null && items.length < 4) {
+        const block = m[1];
+        const titleRaw = block.match(/<title><!\[CDATA\[([\s\S]*?)\]\]><\/title>|<title>([\s\S]*?)<\/title>/);
+        const linkRaw = block.match(/<link>([\s\S]*?)<\/link>/);
+        const pubRaw = block.match(/<pubDate>([\s\S]*?)<\/pubDate>/);
+        const title = stripHtmlTags(titleRaw?.[1] || titleRaw?.[2] || '');
+        const link = (linkRaw?.[1] || '').trim();
+        let dateStr = '';
+        if (pubRaw?.[1]) {
+          const dt = new Date(pubRaw[1].trim());
+          if (!Number.isNaN(dt.getTime())) {
+            dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+          }
+        }
+        if (title && link) items.push({ title, link, dateStr });
+      }
+      if (items.length === 0) return null;
+      const lines = items.map(
+        (it, idx) => `${idx + 1}. ${it.dateStr ? `[${it.dateStr}] ` : ''}${it.title}\n   ${it.link}`
+      );
+      return `Latest Google News for "${searchTerms}":\n${lines.join('\n')}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const tryDuckDuckGo = async (): Promise<string | null> => {
+    try {
+      const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(cleaned)}&format=json&no_html=1&skip_disambig=1`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(4000) });
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        Heading?: string;
+        AbstractText?: string;
+        AbstractURL?: string;
+        Answer?: string;
+        Definition?: string;
+        DefinitionURL?: string;
+      };
+      const body = (data.Answer || data.AbstractText || data.Definition || '').trim();
+      if (!body || body.length < 24) return null;
+      const sourceUrl = (data.AbstractURL || data.DefinitionURL || '').trim();
+      const heading = data.Heading ? `${data.Heading}: ` : '';
+      return `${heading}${body.slice(0, 900)}${sourceUrl ? `\n\nSource: ${sourceUrl}` : ''}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const tryWikipedia = async (): Promise<string | null> => {
+    const headers = { 'User-Agent': 'Nanogram-NanoAI/1.0' };
+    const asksExplicitList = /\b(list|all)\b/i.test(qLower);
+    const asksOrdinal = /\b(first|1st|founding|inaugural|second|2nd|third|3rd|fourth|4th|fifth|5th)\b/i.test(
+      qLower
+    );
+
+    const fetchScoredExtractByTitle = async (
+      title: string,
+      requireOrdinalMatch: boolean
+    ): Promise<string | null> => {
+      const apiUrl = `https://en.wikipedia.org/w/api.php?action=query&prop=extracts|info&inprop=url&explaintext=1&exchars=14000&redirects=1&titles=${encodeURIComponent(
+        title
+      )}&format=json`;
+      const res = await fetch(apiUrl, { headers, signal: AbortSignal.timeout(4500) });
+      if (!res.ok) return null;
+      const json = (await res.json()) as {
+        query?: {
+          pages?: Record<string, { title?: string; extract?: string; fullurl?: string; missing?: string }>;
+        };
+      };
+      const pages = Object.values(json?.query?.pages || {});
+      const page = pages.find((p) => p && !p.missing && p.extract && p.extract.trim().length > 40);
+      if (!page || !page.extract) return null;
+      if (/may refer to:/i.test(page.extract.slice(0, 140))) return null;
+
+      const picked = pickRelevantWikipediaSentences(rawText, page.extract);
+      if (!picked) return null;
+      if (
+        requireOrdinalMatch &&
+        asksOrdinal &&
+        !/\b(first|1st|founding|inaugural|second|2nd|third|3rd|fourth|4th|fifth|5th)\b/i.test(picked)
+      ) {
+        return null;
+      }
+      const pageUrl =
+        page.fullurl || `https://en.wikipedia.org/wiki/${encodeURIComponent((page.title || title).replace(/ /g, '_'))}`;
+      return `${page.title || title}:\n${picked}\n\nSource: ${pageUrl}`;
+    };
+
+    try {
+      const coreWithoutOrdinals = cleaned
+        .replace(/\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|former|current|last)\s+/gi, '')
+        .trim();
+
+      const searchQueries = Array.from(new Set([cleaned, coreWithoutOrdinals].filter((q) => q.length >= 2)));
+      const candidateTitles: string[] = [];
+
+      for (const sq of searchQueries) {
+        const fullUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+          sq
+        )}&srlimit=4&format=json`;
+        const fullRes = await fetch(fullUrl, { headers, signal: AbortSignal.timeout(4500) });
+        if (fullRes.ok) {
+          const data = (await fullRes.json()) as {
+            query?: { search?: Array<{ title?: string }> };
+          };
+          for (const item of data?.query?.search || []) {
+            if (item.title && !candidateTitles.includes(item.title)) {
+              candidateTitles.push(item.title);
+            }
+          }
+        }
+        if (candidateTitles.length >= 5) break;
+      }
+
+      const prioritizedTitles = asksExplicitList
+        ? candidateTitles
+        : [
+            ...candidateTitles.filter((t) => !/^List of\b/i.test(t)),
+            ...candidateTitles.filter((t) => /^List of\b/i.test(t)),
+          ];
+
+      if (asksOrdinal) {
+        for (const title of prioritizedTitles.slice(0, 4)) {
+          const out = await fetchScoredExtractByTitle(title, true);
+          if (out) return out;
+        }
+      }
+      for (const title of prioritizedTitles.slice(0, 3)) {
+        const out = await fetchScoredExtractByTitle(title, false);
+        if (out) return out;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  };
+
+  if (isOnThisDayIntent) {
+    const otd = await tryOnThisDay();
+    if (otd) return otd;
+  }
+
+  if (isNewsIntent) {
+    const news = await tryGoogleNews();
+    if (news) return news;
+  }
+
+  const [ddg, wiki] = await Promise.all([tryDuckDuckGo(), tryWikipedia()]);
+  if (wiki) return wiki;
+  if (ddg) return ddg;
+
+  if (!isNewsIntent) {
+    const news = await tryGoogleNews();
+    if (news) return news;
+  }
+  return null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function shouldAttachGoogleSearch(text: string, mode: 'fast' | 'deep'): boolean {
+  const lower = text.trim().toLowerCase();
+  if (!lower) return false;
+  if (/https?:\/\/\S+/i.test(lower)) return true;
+  if (
+    /\b(latest|news|headline|headlines|today|current|2025|2026|2027|weather|forecast|price|stock|exchange rate|ksh|usd|score|match|won|winner|election|update|trending|happening|release date|search google|google it)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  if (mode === 'deep') {
+    return /\b(who|what|when|where|which|how many|history|president|capital|founded)\b/i.test(lower);
+  }
+  return false;
+}
+
+const nanoUserQueues = new Map<number, Promise<BotDirectMessagePayload | null>>();
+
+export interface TriggerNanoBotParams {
   viewerId: number;
   viewerMessageId: number;
   userText: string;
   mediaKind?: 'image' | 'video' | 'audio' | null;
+  mediaUrl?: string | null;
   hasSharedPost?: boolean;
-}): Promise<void> {
-  const bot = getNanoBotUser();
-  if (!bot) return;
+  sharedPostId?: number | null;
+  responseMode?: 'fast' | 'deep';
+}
 
-  if (activeUserReplies.has(params.viewerId)) {
-    return;
-  }
-  activeUserReplies.add(params.viewerId);
+export function triggerNanoBotReply(params: TriggerNanoBotParams): Promise<BotDirectMessagePayload | null> {
+  const prev = nanoUserQueues.get(params.viewerId) ?? Promise.resolve(null);
+  const task = prev
+    .catch(() => null)
+    .then(() => processNanoBotReply(params));
+  const tracked = task.finally(() => {
+    if (nanoUserQueues.get(params.viewerId) === tracked) {
+      nanoUserQueues.delete(params.viewerId);
+    }
+  });
+  nanoUserQueues.set(params.viewerId, tracked);
+  return tracked;
+}
+
+async function processNanoBotReply(params: TriggerNanoBotParams): Promise<BotDirectMessagePayload | null> {
+  const bot = getNanoBotUser();
+  if (!bot) return null;
+
+  const responseMode = params.responseMode === 'deep' ? 'deep' : 'fast';
   setBotTyping(bot.id, params.viewerId, true);
 
   try {
+    const db = getDb();
     const viewer = getViewerContext(params.viewerId);
     // Always run persistent learning BEFORE crafting the reply so Nano AI learns as it progresses!
     const { learned, forgotCount } = extractAndLearnFromMessage(
@@ -2100,58 +3215,14 @@ export async function triggerNanoBotReply(params: {
       params.userText
     );
 
-    const ai = getGeminiClient();
-    if (ai) {
-      try {
-        const db = getDb();
-        const recentRows = db
-          .prepare(`
-            SELECT sender_id, body, media_kind
-            FROM messages
-            WHERE unsent_at IS NULL
-              AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
-            ORDER BY created_at DESC
-            LIMIT 14
-          `)
-          .all(params.viewerId, bot.id, bot.id, params.viewerId) as Array<{
-          sender_id: number;
-          body: string;
-          media_kind: string | null;
-        }>;
+    const turnNotes = buildTurnContextNotes({
+      userText: params.userText,
+      learned,
+      forgotCount,
+      sharedPostId: params.sharedPostId,
+    });
 
-        const history = recentRows.reverse();
-        const systemInstruction = buildSelfAwareSystemPrompt(params.viewerId);
-        const inputSteps = buildConversationInputSteps(history, bot.id, params.userText);
-
-        const interaction = await ai.interactions.create({
-          model: NANO_AI_MODEL,
-          system_instruction: systemInstruction,
-          input: inputSteps,
-          generation_config: { thinking_level: 'low' },
-          tools: [{ type: 'google_search' }],
-          store: false,
-        });
-
-        const replyText = extractInteractionText(interaction);
-        if (replyText) {
-          insertBotMessage(bot.id, params.viewerId, replyText, params.viewerMessageId);
-          return;
-        }
-      } catch (err) {
-        const details = extractGeminiErrorDetails(err);
-        if (details.isInvalidKey) {
-          lastFailedApiKey = getConfiguredApiKey();
-          lastKeyInvalidReason = 'API key needs updating in Settings > Secrets';
-        }
-        console.warn(
-          `[Nano AI] Gemini fallback to self-aware engine (${details.status || 'error'}${details.reason ? ` ${details.reason}` : ''}): ${details.message}`
-        );
-      }
-    }
-
-    // Self-aware local engine handles replies gracefully with real live DB data + learning memory
-    const dbForPrev = getDb();
-    const prevBotRow = dbForPrev
+    const prevBotRow = db
       .prepare(`
         SELECT body FROM messages
         WHERE sender_id = ? AND receiver_id = ? AND unsent_at IS NULL
@@ -2159,7 +3230,8 @@ export async function triggerNanoBotReply(params: {
       `)
       .get(bot.id, params.viewerId) as { body: string } | undefined;
 
-    const localReply = generateSelfAwareLocalReply({
+    const isNanogramQuery = isNanogramSpecificQuery(params.userText);
+    const localResult = generateSelfAwareLocalReply({
       viewerId: params.viewerId,
       userText: params.userText,
       lastBotText: prevBotRow?.body || '',
@@ -2167,11 +3239,215 @@ export async function triggerNanoBotReply(params: {
       hasSharedPost: params.hasSharedPost,
       learned,
       forgotCount,
+      skipStaticEncyclopedia: !isNanogramQuery,
     });
-    insertBotMessage(bot.id, params.viewerId, localReply, params.viewerMessageId);
+
+    const hasUrl = /https?:\/\/\S+/i.test(params.userText);
+    const wantsExplicitWebSearch = /\b(search\s+google|google\s+it|latest\s+news|today'?s\s+news|in\s+detail|deep\s+dive)\b/i.test(
+      params.userText
+    );
+
+    // Instant sub-10ms fast-path for deterministic facts, owner info, live Nanogram stats,
+    // memory commands, math, conversions, timezones, greetings, Swahili, and app help!
+    if (
+      !localResult.isGenericCatchAll &&
+      params.mediaKind !== 'image' &&
+      !hasUrl &&
+      !wantsExplicitWebSearch &&
+      (responseMode === 'fast' || isNanogramQuery)
+    ) {
+      return insertBotMessage(bot.id, params.viewerId, localResult.text, params.viewerMessageId);
+    }
+
+    const ai = getGeminiClient();
+    if (ai) {
+      try {
+        const historyLimit = responseMode === 'fast' ? 6 : 12;
+        const recentRows = db
+          .prepare(`
+            SELECT sender_id, body, media_kind
+            FROM messages
+            WHERE unsent_at IS NULL
+              AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
+            ORDER BY created_at DESC
+            LIMIT ?
+          `)
+          .all(params.viewerId, bot.id, bot.id, params.viewerId, historyLimit) as Array<{
+          sender_id: number;
+          body: string;
+          media_kind: string | null;
+        }>;
+
+        const history = recentRows.reverse();
+        const speedDirective =
+          responseMode === 'fast'
+            ? '\nFAST CHAT MODE: Give a direct, accurate, concise answer right away (1 short paragraph or crisp bullets).'
+            : '';
+        const systemInstruction = `${buildSelfAwareSystemPrompt(params.viewerId, turnNotes)}${speedDirective}`;
+        const latestImage =
+          params.mediaKind === 'image' ? loadLocalMessageImage(params.mediaUrl) : null;
+        const inputSteps = buildConversationInputSteps(
+          history,
+          bot.id,
+          params.userText,
+          latestImage
+        );
+        const attachSearch = shouldAttachGoogleSearch(params.userText, responseMode);
+        const tools: Array<{ type: 'google_search' | 'url_context' }> = hasUrl
+          ? [{ type: 'google_search' }, { type: 'url_context' }]
+          : [{ type: 'google_search' }];
+
+        const runGemini = async (
+          model: string,
+          withTools: boolean,
+          thinkingLevel: 'minimal' | 'low',
+          timeoutMs: number
+        ) =>
+          withTimeout(
+            ai.interactions.create({
+              model,
+              system_instruction: systemInstruction,
+              input: inputSteps as unknown as string,
+              generation_config: { thinking_level: thinkingLevel },
+              ...(withTools ? { tools } : {}),
+              store: false,
+            }),
+            timeoutMs,
+            `${model} (${thinkingLevel})`
+          );
+
+        let interaction: Awaited<ReturnType<typeof ai.interactions.create>> | null = null;
+        const attempts: Array<{
+          model: string;
+          withTools: boolean;
+          thinking: 'minimal' | 'low';
+          timeoutMs: number;
+        }> =
+          responseMode === 'fast'
+            ? [
+                {
+                  model: NANO_AI_MODEL,
+                  withTools: attachSearch,
+                  thinking: 'minimal',
+                  timeoutMs: 7500,
+                },
+                {
+                  model: NANO_AI_FALLBACK_MODEL,
+                  withTools: hasUrl,
+                  thinking: 'low',
+                  timeoutMs: 6500,
+                },
+              ]
+            : [
+                {
+                  model: NANO_AI_MODEL,
+                  withTools: attachSearch,
+                  thinking: 'low',
+                  timeoutMs: 14000,
+                },
+                {
+                  model: NANO_AI_FALLBACK_MODEL,
+                  withTools: attachSearch || hasUrl,
+                  thinking: 'low',
+                  timeoutMs: 12000,
+                },
+              ];
+
+        let lastErr: unknown = null;
+        for (const attempt of attempts) {
+          try {
+            interaction = await runGemini(
+              attempt.model,
+              attempt.withTools,
+              attempt.thinking,
+              attempt.timeoutMs
+            );
+            if (interaction) break;
+          } catch (attemptErr) {
+            lastErr = attemptErr;
+            const errInfo = extractGeminiErrorDetails(attemptErr);
+            if (errInfo.isInvalidKey) {
+              throw attemptErr;
+            }
+          }
+        }
+
+        if (!interaction && lastErr) {
+          throw lastErr;
+        }
+
+        if (interaction) {
+          const parsed = extractInteractionOutput(interaction);
+          if (parsed.text) {
+            const topSources = parsed.sources.slice(0, 3);
+            const sourcesBlock =
+              topSources.length > 0 && !/https?:\/\//i.test(parsed.text)
+                ? `\n\nSources:\n${topSources
+                    .map((s) => `• ${s.title ? `${s.title} — ` : ''}${s.url}`)
+                    .join('\n')}`
+                : '';
+            return insertBotMessage(
+              bot.id,
+              params.viewerId,
+              `${parsed.text}${sourcesBlock}`,
+              params.viewerMessageId
+            );
+          }
+        }
+      } catch (err) {
+        const details = extractGeminiErrorDetails(err);
+        if (details.isInvalidKey) {
+          lastFailedApiKey = getConfiguredApiKey();
+          lastInvalidKeyAt = Date.now();
+          lastKeyInvalidReason = 'API key needs updating in Settings > Secrets';
+        }
+        console.warn(
+          `[Nano AI] Gemini fallback (${details.status || 'error'}${details.reason ? ` ${details.reason}` : ''}): ${details.message}`
+        );
+      }
+    }
+
+    // If local matched (e.g. deep mode non-Nanogram fallback or URL), return it right away unless generic catch-all
+    if (!localResult.isGenericCatchAll) {
+      return insertBotMessage(bot.id, params.viewerId, localResult.text, params.viewerMessageId);
+    }
+
+    const fellIntoGenericCatchAll =
+      !isNanogramQuery &&
+      params.userText.trim().length >= 3 &&
+      localResult.isGenericCatchAll;
+
+    if (fellIntoGenericCatchAll) {
+      const liveWebAnswer = await withTimeout(
+        fetchLiveGoogleAndWebAnswer(params.userText),
+        4500,
+        'Live web search'
+      ).catch(() => null);
+      if (liveWebAnswer) {
+        return insertBotMessage(bot.id, params.viewerId, liveWebAnswer, params.viewerMessageId);
+      }
+      // Retry with static encyclopedia / coding guides if live web search didn't match
+      const offlineKnowledgeReply = generateSelfAwareLocalReply({
+        viewerId: params.viewerId,
+        userText: params.userText,
+        lastBotText: prevBotRow?.body || '',
+        mediaKind: params.mediaKind,
+        hasSharedPost: params.hasSharedPost,
+        learned,
+        forgotCount,
+        skipStaticEncyclopedia: false,
+      });
+      return insertBotMessage(
+        bot.id,
+        params.viewerId,
+        offlineKnowledgeReply.text,
+        params.viewerMessageId
+      );
+    }
+
+    return insertBotMessage(bot.id, params.viewerId, localResult.text, params.viewerMessageId);
   } finally {
     setBotTyping(bot.id, params.viewerId, false);
-    activeUserReplies.delete(params.viewerId);
   }
 }
 
@@ -2204,7 +3480,7 @@ export async function generateCaptionWithNanoAi(params: {
         store: false,
       });
 
-      const output = extractInteractionText(interaction).replace(/^["']|["']$/g, '');
+      const output = extractInteractionOutput(interaction).text.replace(/^["']|["']$/g, '');
       if (output) return output.slice(0, 600);
     } catch {
       // fall back to built-in Nano AI caption engine
@@ -2227,7 +3503,7 @@ export async function generateNoteIdeaWithNanoAi(moodHint?: string): Promise<str
         generation_config: { thinking_level: 'minimal' },
         store: false,
       });
-      const output = extractInteractionText(interaction).replace(/^["']|["']$/g, '');
+      const output = extractInteractionOutput(interaction).text.replace(/^["']|["']$/g, '');
       if (output) return output.slice(0, 60);
     } catch {
       // fall back to built-in Nano AI note engine
@@ -2297,7 +3573,7 @@ export async function askAboutInsightWithNanoAi(params: {
         generation_config: { thinking_level: 'minimal' },
         store: false,
       });
-      const text = extractInteractionText(interaction);
+      const text = extractInteractionOutput(interaction).text;
       if (text) {
         return cleanQuestion
           ? { summary: fallbackSummary, answer: text.slice(0, 480) }

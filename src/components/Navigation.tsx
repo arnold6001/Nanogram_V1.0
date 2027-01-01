@@ -15,6 +15,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { Avatar } from './Avatar';
+import { NanogramLogo } from './NanogramLogo';
 
 interface NavigationProps {
   currentPath: string;
@@ -78,9 +79,7 @@ export function Navigation({
             className="px-3 flex items-center gap-2.5 text-left whitespace-nowrap shrink-0"
             style={{ color: 'var(--ng-text)' }}
           >
-            <span className="w-8 h-8 rounded-xl ng-ring-gradient flex items-center justify-center font-display text-base font-bold text-white shrink-0">
-              N
-            </span>
+            <NanogramLogo size={34} />
             <span className="font-display text-2xl font-bold tracking-tight">Nanogram</span>
           </button>
 
@@ -175,9 +174,7 @@ export function Navigation({
             className="flex items-center gap-2 whitespace-nowrap shrink-0"
             style={{ color: 'var(--ng-text)' }}
           >
-            <span className="w-7 h-7 rounded-lg ng-ring-gradient flex items-center justify-center font-display text-sm font-bold text-white">
-              N
-            </span>
+            <NanogramLogo size={28} />
             <span className="font-display text-xl font-bold tracking-tight">Nanogram</span>
           </button>
 

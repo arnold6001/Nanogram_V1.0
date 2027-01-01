@@ -364,7 +364,7 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
     .filter((c) => !noteUserIds.has(c.id))
     .slice(0, 12)
     .map((c) => {
-      const isBot = ['nano_ai', 'nanobot'].includes(c.username.toLowerCase());
+      const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(c.username.toLowerCase());
       const isOnline = isBot || (c.lastActiveAt > 0 && now - c.lastActiveAt < 120_000);
       return {
         id: c.id,
@@ -380,7 +380,7 @@ router.get('/notes', requireAuth, (req: AuthedRequest, res: Response) => {
   res.json({
     notes: filtered.map((r) => {
       const canSeeActivity = r.showActivity !== 0;
-      const isBot = ['nano_ai', 'nanobot'].includes(r.username.toLowerCase());
+      const isBot = ['nano_ai', 'nanobot', 'nanogram_official'].includes(r.username.toLowerCase());
       const isOnline = isBot || (canSeeActivity && r.lastActiveAt > 0 && now - r.lastActiveAt < 120_000);
       const lastActiveAt = isBot ? now : canSeeActivity && r.lastActiveAt > 0 ? r.lastActiveAt : null;
       return {

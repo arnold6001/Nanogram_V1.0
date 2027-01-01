@@ -38,6 +38,7 @@ const registerSchema = z.object({
   displayName: z.string().trim().min(1).max(60).optional(),
   email: z.string().trim().email().max(120),
   password: z.string().min(6, 'Password must be at least 6 characters.').max(128),
+  ref: z.string().trim().max(40).optional(),
 });
 
 const loginSchema = z.object({
@@ -66,7 +67,39 @@ const themeSchema = z.object({
 
 const googleAuthSchema = z.object({
   idToken: z.string().min(50, 'Missing Google sign-in token.').max(4096),
+  ref: z.string().trim().max(40).optional(),
 });
+
+function applyReferralReward(db: ReturnType<typeof getDb>, newUserId: number, rawRef?: string): void {
+  const cleanRef = sanitizeUsername(String(rawRef || ''));
+  if (!cleanRef || cleanRef.length < 3) return;
+  try {
+    const referrer = db
+      .prepare('SELECT id FROM users WHERE LOWER(username) = ? AND is_banned = 0 LIMIT 1')
+      .get(cleanRef) as { id: number } | undefined;
+    if (!referrer || referrer.id === newUserId) return;
+    const now = Date.now();
+    db.transaction(() => {
+      db.prepare('UPDATE users SET referred_by_user_id = ?, xp_points = xp_points + 50 WHERE id = ?').run(
+        referrer.id,
+        newUserId
+      );
+      db.prepare('UPDATE users SET xp_points = xp_points + 50 WHERE id = ?').run(referrer.id);
+      db.prepare('INSERT OR IGNORE INTO nantags (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(
+        newUserId,
+        referrer.id,
+        now
+      );
+      db.prepare('INSERT OR IGNORE INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)').run(
+        newUserId,
+        referrer.id,
+        now
+      );
+    })();
+  } catch {
+    // non-fatal referral bonus error
+  }
+}
 
 let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
 let cachedOAuthCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
@@ -553,6 +586,9 @@ router.post('/google', async (req, res) => {
     return;
   }
   const { user, isNewUser } = resolved;
+  if (isNewUser && parsed.data.ref) {
+    applyReferralReward(getDb(), user.id, parsed.data.ref);
+  }
 
   const session = createSession(user.id, 'user');
   setPersistentSessionCookie(req, res, session.token);
@@ -635,6 +671,9 @@ router.post('/register', (req, res) => {
   `).run(username, email, phoneNumber, displayName, displayName, passwordHash, now);
 
   const userId = Number(result.lastInsertRowid);
+  if (parsed.data.ref) {
+    applyReferralReward(db, userId, parsed.data.ref);
+  }
   const user = db.prepare(`
     SELECT id, username, email, phone_number, display_name, bio, avatar_url, role, is_verified, has_badge, is_private, show_activity, theme_preference, created_at
     FROM users WHERE id = ?

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="ocBg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0D1E" />
+      <stop offset="48%" stop-color="#131733" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+    <radialGradient id="ocGlow" cx="72%" cy="24%" r="65%">
+      <stop offset="0%" stop-color="#00D4FF" stop-opacity="0.55" />
+      <stop offset="55%" stop-color="#1D63FF" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#0B0D1E" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="ribbonLeft" x1="128" y1="112" x2="210" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#7EE8FF" />
+    </linearGradient>
+    <linearGradient id="ribbonDiag" x1="164" y1="120" x2="352" y2="392" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="42%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#1D63FF" />
+    </linearGradient>
+    <linearGradient id="ribbonRight" x1="312" y1="112" x2="384" y2="400" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+    <linearGradient id="rimStroke" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00E5FF" stop-opacity="0.7" />
+      <stop offset="50%" stop-color="#536DFE" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="#00D4FF" stop-opacity="0.55" />
+    </linearGradient>
+    <filter id="cyanSoft" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="12" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <rect x="8" y="8" width="496" height="496" rx="124" fill="url(#ocBg)" />
+  <rect x="8" y="8" width="496" height="496" rx="124" fill="url(#ocGlow)" />
+  <rect x="12" y="12" width="488" height="488" rx="120" stroke="url(#rimStroke)" stroke-width="8" />
+
+  <g filter="url(#cyanSoft)">
+    <rect x="128" y="114" width="66" height="284" rx="33" fill="url(#ribbonLeft)" fill-opacity="0.96" />
+    <rect x="318" y="114" width="66" height="284" rx="33" fill="url(#ribbonRight)" fill-opacity="0.92" />
+    <path
+      d="M142 128 C158 106 190 108 206 130 L370 352 C386 374 380 400 352 400 C334 400 322 390 310 374 L144 152 C132 136 132 138 142 128 Z"
+      fill="url(#ribbonDiag)"
+    />
+  </g>
+
+  <path
+    d="M150 132 C164 114 188 116 202 136 L354 342"
+    stroke="#FFFFFF"
+    stroke-opacity="0.72"
+    stroke-width="10"
+    stroke-linecap="round"
+  />
+  <circle cx="388" cy="116" r="14" fill="#00E5FF" fill-opacity="0.88" />
+</svg>

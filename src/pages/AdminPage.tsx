@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   Cloud,
+  Coins,
   Copy,
   Database,
   Download,
@@ -16,6 +17,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  Megaphone,
   RefreshCw,
   Rocket,
   Search,
@@ -27,6 +29,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
+import { AdminAdsTab } from '../components/AdminAdsTab';
 import { Avatar } from '../components/Avatar';
 import { MediaFrame } from '../components/MediaFrame';
 import { VerifiedBadge } from '../components/VerifiedBadge';
@@ -99,6 +102,44 @@ interface AdminChronicle {
   createdAt: number;
 }
 
+interface AdminBadgeRequest {
+  id: number;
+  userId: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  email: string;
+  phoneNumber: string;
+  hasBadge: boolean;
+  badgeExpiresAt: number | null;
+  paymentMethod: 'mpesa' | 'binance';
+  confirmationMessage: string;
+  screenshotUrl: string;
+  selectedCurrency?: string;
+  quotedAmount?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  adminNote: string;
+  createdAt: number;
+  reviewedAt: number | null;
+}
+
+interface AdminMonetizationRedemption {
+  id: number;
+  userId: number;
+  username: string;
+  displayName: string;
+  avatarUrl: string;
+  email: string;
+  creditsAmount: number;
+  paymentMethod: 'mpesa' | 'binance';
+  fullName: string;
+  phoneNumber: string;
+  status: 'pending' | 'paid' | 'rejected';
+  adminNote: string;
+  createdAt: number;
+  reviewedAt: number | null;
+}
+
 interface AdminPageProps {
   onNavigate: (path: string) => void;
 }
@@ -116,7 +157,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [authBusy, setAuthBusy] = useState(false);
 
   // Dashboard state
-  const [tab, setTab] = useState<'overview' | 'users' | 'reports' | 'resets' | 'content' | 'backup' | 'logs' | 'updates' | 'notify'>('overview');
+  const [tab, setTab] = useState<'overview' | 'users' | 'ads' | 'badges' | 'monetization' | 'reports' | 'resets' | 'content' | 'backup' | 'logs' | 'updates' | 'notify'>('overview');
 
   // Official Nanogram Notification Sender state
   const [notifyMode, setNotifyMode] = useState<'single' | 'multiple' | 'broadcast'>('single');
@@ -143,6 +184,15 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [logs, setLogs] = useState<AdminLogRow[]>([]);
   const [logCategory, setLogCategory] = useState('all');
   const [logLevel, setLogLevel] = useState('all');
+  const [badgeRequests, setBadgeRequests] = useState<AdminBadgeRequest[]>([]);
+  const [badgeNotes, setBadgeNotes] = useState<Record<number, string>>({});
+  const [badgeBusyId, setBadgeBusyId] = useState<number | null>(null);
+  const [badgeNotice, setBadgeNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+  const [previewScreenshot, setPreviewScreenshot] = useState<{ url: string; username: string } | null>(null);
+  const [redemptions, setRedemptions] = useState<AdminMonetizationRedemption[]>([]);
+  const [payoutNotes, setPayoutNotes] = useState<Record<number, string>>({});
+  const [payoutBusyId, setPayoutBusyId] = useState<number | null>(null);
+  const [payoutNotice, setPayoutNotice] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
 
   // Password reset modal state
   const [resetModalTarget, setResetModalTarget] = useState<{ id: number; username: string; email: string } | null>(null);
@@ -531,6 +581,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setUpdateNotice(null);
     try {
       const res = await apiRequest<{
+        notifiedCount?: number;
         update: {
           version: string;
           message: string;
@@ -556,7 +607,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       setUpdateNotice({
         type: 'ok',
         text: res.update.isPublished
-          ? `Published update v${res.update.version}. Users will see the update popup on login.`
+          ? `Published update v${res.update.version} and sent push notifications to ${res.notifiedCount ?? 0} users.`
           : 'Saved update draft (unpublished).',
       });
     } catch (err) {
@@ -611,7 +662,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const loadDashboard = useCallback(async () => {
     if (!getAdminToken()) return;
     try {
-      const [overviewRes, usersRes, resetsRes, contentRes, logsRes, reportsRes] = await Promise.all([
+      const [overviewRes, usersRes, resetsRes, contentRes, logsRes, reportsRes, badgesRes, payoutsRes] = await Promise.all([
         apiRequest<{
           stats: AdminStats;
           smtpConfigured: boolean;
@@ -631,6 +682,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           { useAdminToken: true }
         ),
         apiRequest<{ reports: AdminReport[] }>('/api/admin/reports', { useAdminToken: true }),
+        apiRequest<{ requests: AdminBadgeRequest[] }>('/api/badges/admin/requests', { useAdminToken: true }).catch(() => ({ requests: [] })),
+        apiRequest<{ redemptions: AdminMonetizationRedemption[] }>('/api/monetization/admin/redemptions', { useAdminToken: true }).catch(() => ({ redemptions: [] })),
       ]);
       setStats(overviewRes.stats);
       setSmtpConfigured(overviewRes.smtpConfigured);
@@ -642,11 +695,75 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       setPosts(contentRes.posts);
       setChronicles(contentRes.chronicles);
       setLogs(logsRes.logs);
+      setBadgeRequests(badgesRes.requests);
+      setRedemptions(payoutsRes.redemptions);
     } catch {
       setAdminToken(null);
       setAuthed(false);
     }
   }, [logCategory, logLevel]);
+
+  const handleReviewBadgeRequest = async (reqItem: AdminBadgeRequest, decision: 'approve' | 'reject') => {
+    setBadgeBusyId(reqItem.id);
+    setBadgeNotice(null);
+    try {
+      const note = (badgeNotes[reqItem.id] || '').trim();
+      await apiRequest(`/api/badges/admin/requests/${reqItem.id}/review`, {
+        method: 'PATCH',
+        useAdminToken: true,
+        body: { decision, adminNote: note },
+      });
+      setBadgeNotes((prev) => ({ ...prev, [reqItem.id]: '' }));
+      setBadgeNotice({
+        type: 'ok',
+        text:
+          decision === 'approve'
+            ? `Approved @${reqItem.username}'s verified badge for 30 days and notified them as Nanogram.`
+            : `Declined @${reqItem.username}'s badge request and notified them as Nanogram.`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      setBadgeNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not update badge request.' });
+    } finally {
+      setBadgeBusyId(null);
+    }
+  };
+
+  const handleReviewRedemption = async (item: AdminMonetizationRedemption, decision: 'paid' | 'reject') => {
+    setPayoutBusyId(item.id);
+    setPayoutNotice(null);
+    try {
+      const note = (payoutNotes[item.id] || '').trim();
+      await apiRequest(`/api/monetization/admin/redemptions/${item.id}/review`, {
+        method: 'PATCH',
+        useAdminToken: true,
+        body: { decision, adminNote: note },
+      });
+      setPayoutNotes((prev) => ({ ...prev, [item.id]: '' }));
+      setPayoutNotice({
+        type: 'ok',
+        text:
+          decision === 'paid'
+            ? `Marked @${item.username}'s ${item.creditsAmount} NanoCredit payout as paid and notified them as Nanogram.`
+            : `Declined @${item.username}'s payout and returned ${item.creditsAmount} NanoCredit${item.creditsAmount === 1 ? '' : 's'} to their balance.`,
+      });
+      await loadDashboard();
+    } catch (err) {
+      setPayoutNotice({ type: 'error', text: err instanceof Error ? err.message : 'Could not update payout request.' });
+    } finally {
+      setPayoutBusyId(null);
+    }
+  };
+
+  const jumpToNotifyUser = (userId: number, title: string, message: string) => {
+    setNotifyMode('single');
+    setNotifyTargetId(String(userId));
+    setNotifyCategory('account');
+    setNotifyTitle(title);
+    setNotifyMessage(message);
+    setNotifyNotice(null);
+    setTab('notify');
+  };
 
   const openResetModal = (target: { id: number; username: string; email: string }) => {
     setResetModalTarget(target);
@@ -1106,6 +1223,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             {[
               { id: 'overview' as const, label: 'Overview', icon: Shield, badge: 0 },
               { id: 'users' as const, label: 'Users', icon: Users, badge: 0 },
+              { id: 'ads' as const, label: 'Ads Manager', icon: Megaphone, badge: 0 },
+              { id: 'badges' as const, label: 'Verified Badges', icon: BadgeCheck, badge: badgeRequests.filter((r) => r.status === 'pending').length },
+              { id: 'monetization' as const, label: 'Monetization', icon: Coins, badge: redemptions.filter((r) => r.status === 'pending').length },
               { id: 'reports' as const, label: 'Reports', icon: Flag, badge: reports.filter((report) => report.status === 'open').length },
               { id: 'resets' as const, label: 'Reset Requests', icon: Mail, badge: stats?.pendingResets || 0 },
               { id: 'content' as const, label: 'Moderation', icon: Video, badge: 0 },
@@ -2636,7 +2756,375 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </div>
           </div>
         )}
+
+        {tab === 'badges' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h1 className="font-display text-2xl font-bold">Verified Badge Requests</h1>
+                <p className="text-sm ng-muted">
+                  Review M-Pesa confirmation messages and screenshots. Approving activates the blue badge for 30 days and sends a notification from <strong className="text-current">Nanogram</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDashboard()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold hover:opacity-85"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
+              </button>
+            </div>
+
+            {badgeNotice && (
+              <div
+                className="px-4 py-3 rounded-xl border text-sm font-medium"
+                style={{
+                  backgroundColor: badgeNotice.type === 'ok' ? 'var(--ng-ok-bg)' : 'var(--ng-danger-bg)',
+                  color: badgeNotice.type === 'ok' ? 'var(--ng-ok)' : 'var(--ng-danger)',
+                  borderColor: badgeNotice.type === 'ok' ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)',
+                }}
+              >
+                {badgeNotice.text}
+              </div>
+            )}
+
+            {badgeRequests.length === 0 ? (
+              <div className="ng-surface border ng-border rounded-2xl p-8 text-center text-sm ng-muted">
+                No verified badge purchase requests yet.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {badgeRequests.map((reqItem) => {
+                  const busy = badgeBusyId === reqItem.id;
+                  const statusColor =
+                    reqItem.status === 'approved'
+                      ? { bg: 'rgba(16,185,129,0.14)', fg: '#10B981', label: 'Approved' }
+                      : reqItem.status === 'rejected'
+                        ? { bg: 'rgba(239,68,68,0.14)', fg: '#EF4444', label: 'Declined' }
+                        : { bg: 'rgba(245,158,11,0.14)', fg: '#F59E0B', label: 'Pending' };
+
+                  return (
+                    <div key={reqItem.id} className="ng-surface border ng-border rounded-2xl p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Avatar src={reqItem.avatarUrl} name={reqItem.displayName} size="md" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-sm truncate">{reqItem.displayName}</span>
+                              {reqItem.hasBadge && <VerifiedBadge size="sm" />}
+                              <span className="text-xs ng-muted">@{reqItem.username}</span>
+                            </div>
+                            <div className="text-[11px] ng-muted mt-0.5">
+                              {reqItem.email}
+                              {reqItem.phoneNumber ? ` · ${reqItem.phoneNumber}` : ''}
+                              {' · '}
+                              {formatExactTimestamp(reqItem.createdAt)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          {(reqItem.quotedAmount || reqItem.selectedCurrency) && (
+                            <span
+                              className="text-[11px] font-semibold px-2.5 py-1 rounded-full font-mono-num border"
+                              style={{
+                                backgroundColor: 'rgba(0,212,255,0.12)',
+                                borderColor: 'rgba(0,212,255,0.32)',
+                                color: '#00D4FF',
+                              }}
+                              title="Quoted badge fee in user's selected currency"
+                            >
+                              {reqItem.quotedAmount || `$1.00 USD (${reqItem.selectedCurrency})`}
+                            </span>
+                          )}
+                          <span
+                            className="text-[11px] font-semibold px-2.5 py-1 rounded-full uppercase tracking-wide"
+                            style={{ backgroundColor: statusColor.bg, color: statusColor.fg }}
+                          >
+                            {statusColor.label}
+                          </span>
+                          <span className="text-[11px] ng-muted uppercase font-mono-num">
+                            {reqItem.paymentMethod}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-[1fr_200px] gap-4 items-start">
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-semibold uppercase tracking-wide ng-muted">
+                            M-Pesa confirmation message
+                          </div>
+                          <div className="p-3 rounded-xl ng-surface-alt border ng-border text-xs leading-relaxed whitespace-pre-wrap break-words">
+                            {reqItem.confirmationMessage}
+                          </div>
+                          {reqItem.adminNote && reqItem.status !== 'pending' && (
+                            <div className="text-xs ng-muted">
+                              Sent note: <span className="text-current">{reqItem.adminNote}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setPreviewScreenshot({ url: reqItem.screenshotUrl, username: reqItem.username })}
+                          className="group relative rounded-xl overflow-hidden border ng-border bg-black/20 aspect-[4/3] w-full flex items-center justify-center hover:opacity-95"
+                          title="Open full screenshot"
+                        >
+                          <img
+                            src={reqItem.screenshotUrl}
+                            alt={`M-Pesa screenshot from @${reqItem.username}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-black/70 text-white">
+                            View proof
+                          </span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center pt-1">
+                        <input
+                          type="text"
+                          value={badgeNotes[reqItem.id] || ''}
+                          onChange={(e) => setBadgeNotes((prev) => ({ ...prev, [reqItem.id]: e.target.value }))}
+                          placeholder="Optional message sent from Nanogram..."
+                          className="flex-1 h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          {reqItem.status !== 'approved' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleReviewBadgeRequest(reqItem, 'approve')}
+                              className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              {busy ? 'Saving...' : 'Approve (30 days)'}
+                            </button>
+                          )}
+                          {reqItem.status === 'pending' && (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleReviewBadgeRequest(reqItem, 'reject')}
+                              className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl text-xs font-semibold border ng-border hover:opacity-85 disabled:opacity-50"
+                              style={{ color: 'var(--ng-danger)' }}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                              Decline
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              jumpToNotifyUser(
+                                reqItem.userId,
+                                'Verified Badge Update',
+                                reqItem.status === 'approved'
+                                  ? 'Your verified badge payment has been confirmed. Your blue badge is now active for 30 days!'
+                                  : `Hi @${reqItem.username}, regarding your verified badge request: `
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl text-xs font-semibold border ng-border hover:opacity-85"
+                          >
+                            <Bell className="w-3.5 h-3.5" />
+                            Notify user
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'monetization' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h1 className="font-display text-2xl font-bold">Monetization Payouts</h1>
+                <p className="text-sm ng-muted">
+                  Review NanoCredits redemption requests. Credits are already deducted when a user submits. Marking a request paid sends a notification from <strong className="text-current">Nanogram</strong>; declining refunds their credits.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadDashboard()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border ng-border text-xs font-semibold hover:opacity-85"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh
+              </button>
+            </div>
+
+            {payoutNotice && (
+              <div
+                className="px-4 py-3 rounded-xl border text-sm font-medium"
+                style={{
+                  backgroundColor: payoutNotice.type === 'ok' ? 'var(--ng-ok-bg)' : 'var(--ng-danger-bg)',
+                  color: payoutNotice.type === 'ok' ? 'var(--ng-ok)' : 'var(--ng-danger)',
+                  borderColor: payoutNotice.type === 'ok' ? 'rgba(34,197,94,0.3)' : 'rgba(239,68,68,0.3)',
+                }}
+              >
+                {payoutNotice.text}
+              </div>
+            )}
+
+            {redemptions.length === 0 ? (
+              <div className="ng-surface border ng-border rounded-2xl p-8 text-center text-sm ng-muted">
+                No monetization redemption requests yet.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {redemptions.map((item) => {
+                  const busy = payoutBusyId === item.id;
+                  const statusColor =
+                    item.status === 'paid'
+                      ? { bg: 'rgba(16,185,129,0.14)', fg: '#10B981', label: 'Paid' }
+                      : item.status === 'rejected'
+                        ? { bg: 'rgba(239,68,68,0.14)', fg: '#EF4444', label: 'Refunded' }
+                        : { bg: 'rgba(245,158,11,0.14)', fg: '#F59E0B', label: 'Pending' };
+
+                  return (
+                    <div key={item.id} className="ng-surface border ng-border rounded-2xl p-4 sm:p-5 space-y-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Avatar src={item.avatarUrl} name={item.displayName} size="md" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-sm truncate">{item.displayName}</span>
+                              <span className="text-xs ng-muted">@{item.username}</span>
+                            </div>
+                            <div className="text-[11px] ng-muted mt-0.5">
+                              Requested {formatExactTimestamp(item.createdAt)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold font-mono-num">
+                            {item.creditsAmount} credit{item.creditsAmount === 1 ? '' : 's'}
+                          </span>
+                          <span
+                            className="text-[11px] font-semibold px-2.5 py-1 rounded-full uppercase tracking-wide"
+                            style={{ backgroundColor: statusColor.bg, color: statusColor.fg }}
+                          >
+                            {statusColor.label}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl ng-surface-alt border ng-border text-xs">
+                        <div>
+                          <div className="ng-muted text-[11px]">Method</div>
+                          <div className="font-semibold uppercase mt-0.5">{item.paymentMethod}</div>
+                        </div>
+                        <div>
+                          <div className="ng-muted text-[11px]">Full name</div>
+                          <div className="font-semibold mt-0.5">{item.fullName}</div>
+                        </div>
+                        <div>
+                          <div className="ng-muted text-[11px]">Phone number</div>
+                          <div className="font-semibold font-mono-num mt-0.5">{item.phoneNumber}</div>
+                        </div>
+                      </div>
+
+                      {item.adminNote && item.status !== 'pending' && (
+                        <div className="text-xs ng-muted">
+                          Sent note: <span className="text-current">{item.adminNote}</span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+                        <input
+                          type="text"
+                          value={payoutNotes[item.id] || ''}
+                          onChange={(e) => setPayoutNotes((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                          placeholder="You have been paid..."
+                          className="flex-1 h-10 px-3 rounded-xl border ng-border ng-surface-alt text-xs outline-none"
+                        />
+                        <div className="flex flex-wrap items-center gap-2">
+                          {item.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleReviewRedemption(item, 'paid')}
+                                className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                                {busy ? 'Saving...' : 'Mark Paid'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleReviewRedemption(item, 'reject')}
+                                className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl text-xs font-semibold border ng-border hover:opacity-85 disabled:opacity-50"
+                                style={{ color: 'var(--ng-danger)' }}
+                              >
+                                <X className="w-3.5 h-3.5" />
+                                Reject (refund)
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              jumpToNotifyUser(
+                                item.userId,
+                                'You Have Been Paid',
+                                `You have been paid for ${item.creditsAmount} NanoCredit${item.creditsAmount === 1 ? '' : 's'} via M-Pesa (${item.phoneNumber}). Thank you for creating on Nanogram!`
+                              )
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 h-10 rounded-xl text-xs font-semibold border ng-border hover:opacity-85"
+                          >
+                            <Bell className="w-3.5 h-3.5" />
+                            Notify user
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+        {tab === 'ads' && <AdminAdsTab />}
       </main>
+
+      {previewScreenshot && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewScreenshot(null)}
+        >
+          <div
+            className="relative max-w-2xl w-full ng-surface border ng-border rounded-2xl p-3 space-y-2"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-1">
+              <span className="text-xs font-semibold">
+                Payment proof from @{previewScreenshot.username}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewScreenshot(null)}
+                aria-label="Close screenshot preview"
+                className="p-1.5 rounded-lg ng-muted hover:opacity-80"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewScreenshot.url}
+              alt={`M-Pesa payment proof from @${previewScreenshot.username}`}
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-black"
+            />
+          </div>
+        </div>
+      )}
 
       {/* One-time Temporary Password Reset Modal */}
       {resetModalTarget && (

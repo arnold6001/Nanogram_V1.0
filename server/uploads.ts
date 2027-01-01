@@ -7,16 +7,55 @@ ensureDirectories();
 
 const IMAGE_MIME_EXT: Record<string, string> = {
   'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/pjpeg': '.jpg',
   'image/png': '.png',
+  'image/x-png': '.png',
   'image/webp': '.webp',
   'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+  'image/avif': '.avif',
 };
 
 const VIDEO_MIME_EXT: Record<string, string> = {
   'video/mp4': '.mp4',
+  'video/x-mp4': '.mp4',
+  'video/mpeg4': '.mp4',
+  'application/mp4': '.mp4',
   'video/webm': '.webm',
   'video/quicktime': '.mov',
+  'video/x-quicktime': '.mov',
+  'video/x-m4v': '.m4v',
+  'video/m4v': '.m4v',
+  'video/x-matroska': '.mkv',
+  'video/matroska': '.mkv',
+  'application/x-matroska': '.mkv',
+  'video/3gpp': '.3gp',
+  'video/3gpp2': '.3g2',
+  'video/x-msvideo': '.avi',
+  'video/avi': '.avi',
+  'video/msvideo': '.avi',
+  'video/ogg': '.ogv',
+  'video/mpeg': '.mpeg',
+  'video/mp2t': '.ts',
 };
+
+const IMAGE_EXT_SET = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif', '.avif']);
+const VIDEO_EXT_SET = new Set([
+  '.mp4',
+  '.webm',
+  '.mov',
+  '.m4v',
+  '.mkv',
+  '.3gp',
+  '.3g2',
+  '.avi',
+  '.ogv',
+  '.mpeg',
+  '.mpg',
+  '.ts',
+]);
 
 const AUDIO_MIME_EXT: Record<string, string> = {
   'audio/mp4': '.m4a',
@@ -44,6 +83,47 @@ function normalizeMime(rawMime: string): string {
   return String(rawMime || '').split(';', 1)[0].trim().toLowerCase();
 }
 
+function resolveAllowedExtension(
+  mime: string,
+  originalname: string,
+  allowedMimes: Record<string, string>,
+  options: { allowVideo: boolean; allowAudio: boolean; audioOnly: boolean }
+): string | null {
+  if (allowedMimes[mime]) return allowedMimes[mime];
+
+  const origExt = path.extname(originalname || '').toLowerCase();
+  const isGenericMime = !mime || mime === 'application/octet-stream' || mime === 'binary/octet-stream';
+
+  if (options.audioOnly) {
+    if (['.mp3', '.m4a', '.aac', '.ogg', '.wav', '.webm', '.flac'].includes(origExt)) {
+      return origExt;
+    }
+    return null;
+  }
+
+  if (options.allowAudio && (originalname || '').startsWith('voice-message')) {
+    return ['.wav', '.m4a', '.ogg', '.mp3', '.aac', '.webm'].includes(origExt) ? origExt : '.wav';
+  }
+
+  if (mime.startsWith('image/') || (isGenericMime && IMAGE_EXT_SET.has(origExt))) {
+    return IMAGE_EXT_SET.has(origExt) ? (origExt === '.jpeg' ? '.jpg' : origExt) : '.jpg';
+  }
+
+  if (options.allowVideo && (mime.startsWith('video/') || (isGenericMime && VIDEO_EXT_SET.has(origExt)))) {
+    return VIDEO_EXT_SET.has(origExt) ? origExt : '.mp4';
+  }
+
+  // Some mobile browsers tag video uploads with image/video extension mismatch or generic video/*
+  if (options.allowVideo && VIDEO_EXT_SET.has(origExt)) {
+    return origExt;
+  }
+  if (IMAGE_EXT_SET.has(origExt)) {
+    return origExt === '.jpeg' ? '.jpg' : origExt;
+  }
+
+  return null;
+}
+
 function createUploader(
   bucket: UploadBucket,
   allowVideo: boolean,
@@ -64,16 +144,11 @@ function createUploader(
     },
     filename: (_req, file, cb) => {
       const mime = normalizeMime(file.mimetype);
-      let ext = allowedMimes[mime];
-      if (!ext && (allowAudio || audioOnly) && (file.originalname || '').startsWith('voice-message')) {
-        ext = '.webm';
-      }
-      if (!ext && audioOnly) {
-        const origExt = path.extname(file.originalname || '').toLowerCase();
-        if (['.mp3', '.m4a', '.aac', '.ogg', '.wav', '.webm', '.flac'].includes(origExt)) {
-          ext = origExt;
-        }
-      }
+      const ext = resolveAllowedExtension(mime, file.originalname || '', allowedMimes, {
+        allowVideo,
+        allowAudio,
+        audioOnly,
+      });
       if (!ext) {
         cb(new Error('Unsupported file format'), '');
         return;
@@ -88,14 +163,12 @@ function createUploader(
     limits: { fileSize: maxBytes },
     fileFilter: (_req, file, cb) => {
       const mime = normalizeMime(file.mimetype);
-      const origExt = path.extname(file.originalname || '').toLowerCase();
-      const hasValidAudioExt =
-        audioOnly && ['.mp3', '.m4a', '.aac', '.ogg', '.wav', '.webm', '.flac'].includes(origExt);
-      if (
-        allowedMimes[mime] ||
-        hasValidAudioExt ||
-        (allowAudio && (mime === 'application/octet-stream' || !mime) && (file.originalname || '').startsWith('voice-message'))
-      ) {
+      const ext = resolveAllowedExtension(mime, file.originalname || '', allowedMimes, {
+        allowVideo,
+        allowAudio,
+        audioOnly,
+      });
+      if (ext) {
         cb(null, true);
       } else {
         cb(
@@ -103,9 +176,9 @@ function createUploader(
             audioOnly
               ? 'Only audio files (MP3, M4A, AAC, OGG, WAV, WEBM, FLAC) are allowed.'
               : allowAudio
-                ? 'Only images, videos (MP4/WEBM/MOV), and voice/audio files (WEBM/M4A/MP3/OGG/WAV/AAC) are allowed.'
+                ? 'Only images, videos (MP4/WEBM/MOV/MKV/M4V/3GP), and voice/audio files are allowed.'
                 : allowVideo
-                  ? 'Only JPG, PNG, WEBP, GIF images and MP4, WEBM, MOV videos are allowed.'
+                  ? 'Only images (JPG, PNG, WEBP, GIF, HEIC) and videos (MP4, MOV, WEBM, MKV, M4V, 3GP) are allowed.'
                   : 'Only JPG, PNG, WEBP, or GIF images are allowed.'
           )
         );
@@ -114,16 +187,22 @@ function createUploader(
   });
 }
 
-export const uploadAvatar = createUploader('avatars', false, 8 * 1024 * 1024);
-export const uploadMessageMedia = createUploader('messages', true, 50 * 1024 * 1024, true);
-export const uploadPostMedia = createUploader('posts', true, 50 * 1024 * 1024);
-export const uploadChronicleMedia = createUploader('chronicles', true, 40 * 1024 * 1024);
-export const uploadInsightMedia = createUploader('insights', true, 80 * 1024 * 1024);
-export const uploadAudioTrack = createUploader('audio', false, 20 * 1024 * 1024, true, true);
+export const uploadAvatar = createUploader('avatars', false, 10 * 1024 * 1024);
+export const uploadMessageMedia = createUploader('messages', true, 80 * 1024 * 1024, true);
+export const uploadPostMedia = createUploader('posts', true, 80 * 1024 * 1024);
+export const uploadChronicleMedia = createUploader('chronicles', true, 100 * 1024 * 1024);
+export const uploadInsightMedia = createUploader('insights', true, 100 * 1024 * 1024);
+export const uploadAudioTrack = createUploader('audio', false, 25 * 1024 * 1024, true, true);
+export const uploadBadgeScreenshot = createUploader('badges', false, 10 * 1024 * 1024);
 
-export function getMediaKindFromMime(mime: string): 'image' | 'video' | 'audio' {
-  if (mime.startsWith('video/')) return 'video';
-  if (mime.startsWith('audio/')) return 'audio';
+export function getMediaKindFromMime(mime: string, filenameOrExt = ''): 'image' | 'video' | 'audio' {
+  const cleanMime = normalizeMime(mime);
+  if (cleanMime.startsWith('video/') || cleanMime === 'application/mp4' || cleanMime === 'application/x-matroska') {
+    return 'video';
+  }
+  if (cleanMime.startsWith('audio/')) return 'audio';
+  const ext = path.extname(filenameOrExt || '').toLowerCase();
+  if (VIDEO_EXT_SET.has(ext)) return 'video';
   return 'image';
 }
 

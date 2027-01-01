@@ -50,13 +50,13 @@ router.get('/info', requireAuth, (req: AuthedRequest, res) => {
     ownerUsername: 'arnold_chirchir',
     ownerDisplayName: 'Arnold Chirchir',
     starterPrompts: [
+      'First president of Kenya',
+      'Latest Kenya & world news',
+      'Today in history',
       'Who is the owner?',
+      'Explain Nanogram architecture',
       'Daily briefing',
-      'Give me a riddle',
-      'Translate hello to Swahili',
       'Time in Nairobi',
-      'Coding tip',
-      'Creator tip',
       'My stats',
     ],
   });

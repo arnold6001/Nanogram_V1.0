@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { buildPublicUrl } from '../lib/appUrl';
 import {
   AtSign,
   Check,
   Download,
   Link2,
+  Loader2,
   PlusCircle,
   Repeat2,
   Search,
@@ -16,6 +18,7 @@ import { apiRequest } from '../lib/api';
 import { downloadWatermarkedMedia } from '../lib/watermark';
 import type { PostItem, UserSummary } from '../types';
 import { Avatar } from './Avatar';
+import { SocialShareRow } from './SocialShareRow';
 
 interface ShareModalProps {
   post: PostItem;
@@ -37,6 +40,8 @@ export function ShareModal({
   const [sentIds, setSentIds] = useState<number[]>([]);
   const [copied, setCopied] = useState(false);
   const [echoed, setEchoed] = useState(false);
+  const [addingChronicle, setAddingChronicle] = useState(false);
+  const [addedToChronicle, setAddedToChronicle] = useState(false);
   const [repostedLocal, setRepostedLocal] = useState(Boolean(post.isReposted));
   const [sendingId, setSendingId] = useState<number | null>(null);
   const [error, setError] = useState('');
@@ -63,7 +68,7 @@ export function ShareModal({
   };
 
   const handleCopyLink = async () => {
-    const url = `${window.location.origin}/post/${post.id}`;
+    const url = buildPublicUrl(`/post/${post.id}`);
     try {
       await navigator.clipboard.writeText(url);
       setCopied(true);
@@ -141,8 +146,30 @@ export function ShareModal({
     }
   };
 
+  const handleAddToChronicle = async () => {
+    if (addingChronicle || addedToChronicle) return;
+    setAddingChronicle(true);
+    setError('');
+    try {
+      const res = await apiRequest<{ sharesCount: number }>(
+        `/api/chronicles/from-post/${post.id}`,
+        { method: 'POST' }
+      );
+      setAddedToChronicle(true);
+      setStatusNotice(
+        `Added ${post.postType === 'insight' ? 'Insight' : 'post'} to your Chronicles!`
+      );
+      onShared(res.sharesCount);
+      onAddToChronicle?.(post);
+    } catch (err) {
+      setError((err as Error).message || 'Could not add to Chronicles.');
+    } finally {
+      setAddingChronicle(false);
+    }
+  };
+
   const handleSystemShare = async () => {
-    const url = `${window.location.origin}/post/${post.id}`;
+    const url = buildPublicUrl(`/post/${post.id}`);
     if (typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -263,19 +290,33 @@ export function ShareModal({
           )}
         </div>
 
+        {/* Social Share to Row */}
+        <div className="border-t border-white/10 pt-3 px-4 shrink-0">
+          <SocialShareRow
+            url={buildPublicUrl(`/post/${post.id}`)}
+            text={
+              post.caption
+                ? `${post.caption.slice(0, 120)} — @${post.author.username} on Nanogram`
+                : `Check out @${post.author.username}'s ${post.postType === 'insight' ? 'Insight' : 'post'} on Nanogram`
+            }
+            onShareToChronicle={() => void handleAddToChronicle()}
+            chronicleBusy={addingChronicle}
+            chronicleAdded={addedToChronicle}
+            onNotice={setStatusNotice}
+            onExternalClick={() => void recordShare()}
+          />
+        </div>
+
         {/* Bottom horizontal quick actions bar (100% Nanogram original actions) */}
-        <div className="border-t border-white/10 pt-3.5 px-3 overflow-x-auto no-scrollbar shrink-0">
+        <div className="border-t border-white/10 pt-3 px-3 overflow-x-auto no-scrollbar shrink-0">
           <div className="flex items-start gap-3 min-w-max">
-            {onAddToChronicle && (
-              <ShareActionIcon
-                icon={PlusCircle}
-                label="Add to Chronicle"
-                onClick={() => {
-                  onAddToChronicle(post);
-                  onClose();
-                }}
-              />
-            )}
+            <ShareActionIcon
+              icon={addingChronicle ? Loader2 : addedToChronicle ? Check : PlusCircle}
+              label={addingChronicle ? 'Adding...' : addedToChronicle ? 'Added!' : 'Add to Chronicles'}
+              active={addedToChronicle}
+              spin={addingChronicle}
+              onClick={() => void handleAddToChronicle()}
+            />
             <ShareActionIcon
               icon={copied ? Check : Link2}
               label={copied ? 'Copied!' : 'Copy link'}
@@ -322,12 +363,14 @@ function ShareActionIcon({
   onClick,
   active = false,
   accent = false,
+  spin = false,
 }: {
   icon: typeof Link2;
   label: string;
   onClick: () => void;
   active?: boolean;
   accent?: boolean;
+  spin?: boolean;
 }) {
   return (
     <button
@@ -344,7 +387,7 @@ function ShareActionIcon({
               : 'bg-white/10 text-white hover:bg-white/20'
         }`}
       >
-        <Icon className="w-5 h-5" />
+        <Icon className={`w-5 h-5 ${spin ? 'animate-spin' : ''}`} />
       </span>
       <span className="text-[11px] leading-tight text-white/85">{label}</span>
     </button>

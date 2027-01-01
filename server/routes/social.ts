@@ -1,10 +1,13 @@
 import { Router } from 'express';
 import { z } from 'zod';
+import { triggerImmediateCloudSqlSync } from '../../src/db/cloudSync.ts';
 import { CHRONICLE_TTL_MS } from '../config.ts';
 import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { markPostgresDirty } from '../postgres.ts';
+import { emitRealtimeEvent } from '../realtime.ts';
 import { getClientIp } from '../security.ts';
 import { computeUserBadges, sanitizeProfileAccent } from '../badges.ts';
 import {
@@ -29,6 +32,7 @@ const commentSchema = z.object({
   body: z.string().trim().max(500).optional().default(''),
   parentCommentId: z.coerce.number().int().positive().nullable().optional(),
   sticker: z.string().trim().max(24).optional().default(''),
+  mediaUrl: z.string().trim().max(1000).optional().default(''),
 });
 
 const postCaptionSchema = z.object({
@@ -557,17 +561,18 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
       (SELECT COUNT(*) FROM nantags n WHERE n.following_id = u.id) AS nantaggers_count,
       (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'post' AND COALESCE(p.is_archived, 0) = 0) AS posts_count,
       (SELECT COUNT(*) FROM posts p WHERE p.user_id = u.id AND p.post_type = 'insight' AND COALESCE(p.is_archived, 0) = 0) AS insights_count,
-      (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged
+      (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = ? AND n.following_id = u.id) AS is_nantagged,
+      (SELECT COUNT(*) FROM nantags n WHERE n.follower_id = u.id AND n.following_id = ?) AS is_nantags_viewer
     FROM users u
     WHERE LOWER(u.username) = ? AND u.is_banned = 0
-  `).get(viewerId, targetUsername) as
+  `).get(viewerId, viewerId, targetUsername) as
     | {
         id: number; username: string; display_name: string; bio: string; avatar_url: string; has_badge: number;
         is_private: number; show_activity: number; last_active_at: number;
         website_url: string; profile_song_title: string; profile_song_artist: string; profile_song_url: string;
         profile_accent: string;
         created_at: number; nantag_count: number; nantaggers_count: number;
-        posts_count: number; insights_count: number; is_nantagged: number;
+        posts_count: number; insights_count: number; is_nantagged: number; is_nantags_viewer: number;
       }
     | undefined;
 
@@ -601,7 +606,7 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
   const allItems = mediaRows.map((row) => hydratePost(row, viewerId));
 
   const now = Date.now();
-  const isBotProfile = user.username.toLowerCase() === 'nano_ai' || user.username.toLowerCase() === 'nanobot';
+  const isBotProfile = ['nano_ai', 'nanobot', 'nanogram_official'].includes(user.username.toLowerCase());
   const canSeeActivity = user.show_activity !== 0;
   const isOnline = isBotProfile || (canSeeActivity && user.last_active_at > 0 && now - user.last_active_at < 120_000);
   const lastActiveAt = isBotProfile ? now : canSeeActivity && user.last_active_at > 0 ? user.last_active_at : null;
@@ -629,6 +634,7 @@ router.get('/users/:username', requireAuth, (req: AuthedRequest, res) => {
       postsCount: canViewPosts ? user.posts_count : 0,
       insightsCount: canViewPosts ? user.insights_count : 0,
       isNantagged: user.is_nantagged === 1,
+      nantagsViewer: user.id !== viewerId && user.is_nantags_viewer === 1,
       followStatus: getFollowStatus(db, viewerId, user.id),
       isSelf: user.id === viewerId,
       canViewPosts,
@@ -1734,24 +1740,24 @@ router.get('/posts/:id/analytics', requireAuth, (req: AuthedRequest, res) => {
 // POST /api/posts (Supports single photo/video or FrameStack carousel up to 6 media items)
 router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req: AuthedRequest, res) => {
   const uploadedFiles = Array.isArray(req.files) ? req.files : [];
-  if (uploadedFiles.length === 0) {
-    res.status(400).json({ error: 'Please attach a photo or video.' });
+  const caption = String(req.body.caption || '').trim().slice(0, 600);
+  if (uploadedFiles.length === 0 && !caption) {
+    res.status(400).json({ error: 'Please attach media or write text.' });
     return;
   }
 
-  const caption = String(req.body.caption || '').trim().slice(0, 600);
   const location = String(req.body.location || '').trim().slice(0, 80);
   const mediaGallery: Array<{ url: string; kind: 'image' | 'video' }> = [];
   for (const uploadedFile of uploadedFiles.slice(0, 6)) {
     const url = await saveUploadedMedia('posts', uploadedFile);
-    const kind = getMediaKindFromMime(uploadedFile.mimetype) === 'video' ? 'video' : 'image';
+    const kind = getMediaKindFromMime(uploadedFile.mimetype, uploadedFile.originalname) === 'video' ? 'video' : 'image';
     mediaGallery.push({ url, kind });
   }
-  const mediaUrl = mediaGallery[0].url;
-  const mediaKind = mediaGallery[0].kind;
+  const mediaUrl = mediaGallery.length > 0 ? mediaGallery[0].url : '';
+  const mediaKind = mediaGallery.length > 0 ? mediaGallery[0].kind : 'image';
   const now = Date.now();
 
-  const filterUsed = String(req.body.filter || req.body.filterUsed || '').trim().slice(0, 50);
+  const filterUsed = String(req.body.filter || req.body.filterUsed || req.body.bgColor || '').trim().slice(0, 120);
   const hasPhotoSlide = mediaGallery.some((m) => m.kind === 'image');
   const audioUrl = hasPhotoSlide ? sanitizeExternalAudioUrl(req.body.audioUrl) : '';
   const audioTitle = audioUrl ? String(req.body.audioTitle || 'Selected track').trim().slice(0, 80) : '';
@@ -1811,6 +1817,11 @@ router.post('/posts', requireAuth, uploadPostMedia.array('media', 6), async (req
   );
 
   const postId = Number(info.lastInsertRowid);
+  try {
+    db.prepare('UPDATE users SET xp_points = xp_points + 30 WHERE id = ?').run(req.user!.id);
+  } catch {
+    // non-fatal XP award
+  }
   syncPostHashtags(db, postId, caption);
   const rawTagged = parseJsonField<unknown>(req.body.taggedUsers);
   const taggedUsers = rawTagged
@@ -1895,7 +1906,7 @@ router.post('/insights', requireAuth, uploadInsightMedia.single('media'), async 
 
   const caption = String(req.body.caption || '').trim().slice(0, 600);
   const mediaUrl = await saveUploadedMedia('insights', req.file);
-  const mediaKind = getMediaKindFromMime(req.file.mimetype);
+  const mediaKind = getMediaKindFromMime(req.file.mimetype, req.file.originalname);
   const now = Date.now();
 
   const audioTrack = String(req.body.audioTrack || req.body.audioTitle || '').trim().slice(0, 100);
@@ -2293,6 +2304,7 @@ router.post('/posts/:id/comments', requireAuth, uploadPostMedia.single('photo'),
     body: rawBody.body,
     parentCommentId: rawBody.parentCommentId ? Number(rawBody.parentCommentId) : null,
     sticker: rawBody.sticker,
+    mediaUrl: rawBody.mediaUrl,
   });
   const uploadedPhoto = req.file;
   if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
@@ -2302,11 +2314,16 @@ router.post('/posts/:id/comments', requireAuth, uploadPostMedia.single('photo'),
 
   const commentBody = parsed.data.body.trim();
   const commentSticker = parsed.data.sticker.trim();
-  if (!commentBody && !commentSticker && !uploadedPhoto) {
-    res.status(400).json({ error: 'Write a comment, pick a sticker, or attach a photo.' });
+  const rawMediaUrl = parsed.data.mediaUrl.trim();
+  const safeExternalMediaUrl =
+    rawMediaUrl && (/^https:\/\//i.test(rawMediaUrl) || /^\/uploads\/posts\/[\w.-]+$/.test(rawMediaUrl))
+      ? rawMediaUrl
+      : '';
+  if (!commentBody && !commentSticker && !uploadedPhoto && !safeExternalMediaUrl) {
+    res.status(400).json({ error: 'Write a comment, pick a GIF or sticker, or attach a photo.' });
     return;
   }
-  if (uploadedPhoto && getMediaKindFromMime(uploadedPhoto.mimetype) !== 'image') {
+  if (uploadedPhoto && getMediaKindFromMime(uploadedPhoto.mimetype, uploadedPhoto.originalname) !== 'image') {
     res.status(400).json({ error: 'Only image files can be attached to comments.' });
     return;
   }
@@ -2343,8 +2360,14 @@ router.post('/posts/:id/comments', requireAuth, uploadPostMedia.single('photo'),
     }
   }
 
-  const mediaUrl = uploadedPhoto ? await saveUploadedMedia('posts', uploadedPhoto) : '';
-  const notifText = commentBody || (commentSticker ? `Sent a sticker ${commentSticker}` : 'Shared a photo');
+  const mediaUrl = uploadedPhoto ? await saveUploadedMedia('posts', uploadedPhoto) : safeExternalMediaUrl;
+  const notifText =
+    commentBody ||
+    (commentSticker
+      ? `Sent a sticker ${commentSticker}`
+      : safeExternalMediaUrl
+        ? 'Commented with a GIF'
+        : 'Shared a photo');
 
   const now = Date.now();
   const targetType = post.post_type === 'insight' ? 'insight' : 'post';
@@ -2723,7 +2746,7 @@ router.post('/shared-chronicles/:threadId/invite', requireAuth, (req: AuthedRequ
       actorId: viewerId,
       type: 'share',
       title: `@${req.user!.username} added you to "${thread.title}"`,
-      body: 'Open Chronicles to post your own slide to this shared story.',
+      body: 'Open Chronicles to post your own slide to this shared Chronicle.',
       targetUrl: '/',
     });
   }
@@ -2778,6 +2801,7 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     SELECT c.id, c.user_id, c.caption, c.media_url, c.media_kind,
            c.audio_url, c.audio_title, c.audio_artist,
            c.editor_meta, c.audience, c.prompt_id, c.prompt_text, c.shared_thread_id,
+           c.unlock_at, c.teaser_caption,
            c.expires_at, c.created_at,
            u.username, u.display_name, u.avatar_url, u.has_badge,
            (SELECT COUNT(*) FROM chronicle_comments cc WHERE cc.chronicle_id = c.id) AS comments_count,
@@ -2785,6 +2809,9 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
            CASE WHEN EXISTS (
              SELECT 1 FROM chronicle_views cv2 WHERE cv2.chronicle_id = c.id AND cv2.viewer_id = ?
            ) THEN 1 ELSE 0 END AS has_viewed,
+           CASE WHEN EXISTS (
+             SELECT 1 FROM chronicle_unlock_subscriptions cus WHERE cus.chronicle_id = c.id AND cus.user_id = ?
+           ) THEN 1 ELSE 0 END AS is_unlock_subscribed,
            CASE WHEN c.prompt_id != '' THEN (
              SELECT COUNT(*) FROM chronicles cp WHERE cp.prompt_id = c.prompt_id AND cp.expires_at > ?
            ) ELSE 0 END AS prompt_count
@@ -2814,13 +2841,16 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
            OR (b.blocker_id = u.id AND b.blocked_id = ?)
       )
     ORDER BY c.created_at ASC
-  `).all(viewerId, now, now, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Array<{
+  `).all(viewerId, viewerId, now, now, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId, viewerId) as Array<{
     id: number; user_id: number; caption: string; media_url: string;
     media_kind: 'image' | 'video';
     audio_url: string; audio_title: string; audio_artist: string;
     editor_meta: string; audience: 'public' | 'close_friends';
     prompt_id: string; prompt_text: string; prompt_count: number;
     shared_thread_id: number | null;
+    unlock_at: number | null;
+    teaser_caption: string;
+    is_unlock_subscribed: number;
     expires_at: number; created_at: number;
     username: string; display_name: string; avatar_url: string; has_badge: number;
     comments_count: number;
@@ -2897,6 +2927,10 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
         authorDisplayName: string;
         authorAvatarUrl: string;
         poll: ReturnType<typeof getChroniclePoll>;
+        unlockAt?: number | null;
+        teaserCaption?: string;
+        isLocked?: boolean;
+        isUnlockSubscribed?: boolean;
         expiresAt: number; createdAt: number;
         reactionsCount: number; commentsCount: number; myReaction: string | null;
         viewsCount: number;
@@ -2921,6 +2955,7 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     const sharedThread = row.shared_thread_id ? sharedThreadMap.get(row.shared_thread_id) || null : null;
     const key = sharedThread ? `shared:${sharedThread.id}` : `user:${row.user_id}`;
     const isOwner = row.user_id === viewerId;
+    const isLocked = Boolean(row.unlock_at && row.unlock_at > now);
     const viewerAvatars = isOwner
       ? (ownerViewerStmt.all(row.id) as Array<{ id: number; avatar_url: string; display_name: string }>).map(
           (v) => ({
@@ -2954,13 +2989,13 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     }
     grouped.get(key)!.items.push({
       id: row.id,
-      caption: row.caption,
-      mediaUrl: row.media_url,
+      caption: isLocked && !isOwner ? row.teaser_caption || 'Time-Capsule locked' : row.caption,
+      mediaUrl: isLocked && !isOwner ? '' : row.media_url,
       mediaKind: row.media_kind,
-      audioUrl: row.audio_url || '',
-      audioTitle: row.audio_title || '',
-      audioArtist: row.audio_artist || '',
-      editorMeta: parseJsonField<Record<string, unknown>>(row.editor_meta),
+      audioUrl: isLocked && !isOwner ? '' : row.audio_url || '',
+      audioTitle: isLocked && !isOwner ? '' : row.audio_title || '',
+      audioArtist: isLocked && !isOwner ? '' : row.audio_artist || '',
+      editorMeta: isLocked && !isOwner ? null : parseJsonField<Record<string, unknown>>(row.editor_meta),
       audience: row.audience === 'close_friends' ? 'close_friends' : 'public',
       promptId: row.prompt_id || '',
       promptText: row.prompt_text || '',
@@ -2969,7 +3004,11 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
       authorUsername: row.username,
       authorDisplayName: row.display_name,
       authorAvatarUrl: row.avatar_url,
-      poll: getChroniclePoll(db, row.id, viewerId),
+      poll: isLocked && !isOwner ? null : getChroniclePoll(db, row.id, viewerId),
+      unlockAt: row.unlock_at ?? null,
+      teaserCaption: row.teaser_caption || '',
+      isLocked,
+      isUnlockSubscribed: row.is_unlock_subscribed === 1,
       expiresAt: row.expires_at,
       createdAt: row.created_at,
       reactionsCount: reactions.reactionsCount,
@@ -2982,8 +3021,22 @@ router.get('/chronicles', requireAuth, (req: AuthedRequest, res) => {
     });
   }
 
+  const sortedGroups = Array.from(grouped.values()).sort((a, b) => {
+    const aIsSelf = !a.sharedThread && a.user.id === viewerId ? 0 : 1;
+    const bIsSelf = !b.sharedThread && b.user.id === viewerId ? 0 : 1;
+    if (aIsSelf !== bIsSelf) return aIsSelf - bIsSelf;
+
+    const aAllViewed = a.items.length > 0 && a.items.every((item) => item.hasViewed) ? 1 : 0;
+    const bAllViewed = b.items.length > 0 && b.items.every((item) => item.hasViewed) ? 1 : 0;
+    if (aAllViewed !== bAllViewed) return aAllViewed - bAllViewed;
+
+    const aLatest = a.items[a.items.length - 1]?.createdAt || 0;
+    const bLatest = b.items[b.items.length - 1]?.createdAt || 0;
+    return bLatest - aLatest;
+  });
+
   res.json({
-    groups: Array.from(grouped.values()),
+    groups: sortedGroups,
     sharedThreads: Array.from(sharedThreadMap.values()),
   });
 });
@@ -3001,15 +3054,19 @@ router.post(
     const mediaFile = files.media?.[0];
     const audioFile = files.audio?.[0];
 
-    if (!mediaFile) {
-      res.status(400).json({ error: 'Please choose a photo or short video clip.' });
+    const caption = String(req.body.caption || '').trim().slice(0, 200);
+    const rawEditorMeta = String(req.body.editorMeta || '').trim();
+    const parsedMeta = rawEditorMeta.length <= 16384 ? parseJsonField<Record<string, unknown>>(rawEditorMeta) : null;
+    const bgColor = String(req.body.bgColor || parsedMeta?.bgColor || '').trim();
+
+    if (!mediaFile && !caption && !bgColor) {
+      res.status(400).json({ error: 'Please choose a photo, video clip, or write text.' });
       return;
     }
 
     const db = getDb();
-    const caption = String(req.body.caption || '').trim().slice(0, 200);
-    const mediaUrl = await saveUploadedMedia('chronicles', mediaFile);
-    const mediaKind = getMediaKindFromMime(mediaFile.mimetype);
+    const mediaUrl = mediaFile ? await saveUploadedMedia('chronicles', mediaFile) : '';
+    const mediaKind = mediaFile ? getMediaKindFromMime(mediaFile.mimetype, mediaFile.originalname) : 'image';
 
     const externalAudioUrl = !audioFile ? sanitizeExternalAudioUrl(req.body.audioUrl) : '';
     const audioUrl = audioFile ? await saveUploadedMedia('chronicles', audioFile) : externalAudioUrl;
@@ -3023,9 +3080,12 @@ router.post(
 
     const audience: 'public' | 'close_friends' =
       req.body.audience === 'close_friends' ? 'close_friends' : 'public';
-    const rawEditorMeta = String(req.body.editorMeta || '').trim();
-    const parsedMeta = rawEditorMeta.length <= 16384 ? parseJsonField<Record<string, unknown>>(rawEditorMeta) : null;
-    const safeEditorMeta = parsedMeta ? JSON.stringify(parsedMeta) : '';
+    const effectiveMeta = {
+      ...(parsedMeta || {}),
+      ...(bgColor ? { bgColor } : {}),
+      ...(mediaUrl ? {} : { isTextOnly: true, text: caption }),
+    };
+    const safeEditorMeta = JSON.stringify(effectiveMeta);
 
     // Derive "Add Yours" prompt metadata either from body or from a 'prompt' sticker in editorMeta
     let promptId = String(req.body.promptId || '').trim().slice(0, 64);
@@ -3061,14 +3121,21 @@ router.post(
     }
 
     const now = Date.now();
-    const expiresAt = now + CHRONICLE_TTL_MS;
+    const rawUnlockAt = req.body.unlockAt ? Number(req.body.unlockAt) : 0;
+    const unlockAt =
+      Number.isFinite(rawUnlockAt) && rawUnlockAt > now + 30_000 && rawUnlockAt <= now + 30 * 24 * 60 * 60 * 1000
+        ? Math.floor(rawUnlockAt)
+        : null;
+    const teaserCaption = String(req.body.teaserCaption || '').trim().slice(0, 120);
+    const expiresAt = unlockAt ? unlockAt + CHRONICLE_TTL_MS : now + CHRONICLE_TTL_MS;
 
     const info = db.prepare(`
       INSERT INTO chronicles (
         user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist,
-        editor_meta, audience, prompt_id, prompt_text, shared_thread_id, expires_at, created_at
+        editor_meta, audience, prompt_id, prompt_text, shared_thread_id,
+        unlock_at, is_unlocked_notified, teaser_caption, expires_at, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
     `).run(
       req.user!.id,
       caption,
@@ -3082,11 +3149,18 @@ router.post(
       promptId,
       promptText,
       sharedThreadId,
+      unlockAt,
+      teaserCaption,
       expiresAt,
       now
     );
 
     const chronicleId = Number(info.lastInsertRowid);
+    try {
+      db.prepare('UPDATE users SET xp_points = xp_points + 20 WHERE id = ?').run(req.user!.id);
+    } catch {
+      // non-fatal XP award
+    }
 
     // Optional interactive Poll sticker stored in SQLite
     const rawPoll = parseJsonField<{ question?: unknown; optionA?: unknown; optionB?: unknown }>(req.body.poll);
@@ -3117,16 +3191,57 @@ router.post(
           .filter((s) => s && s.type === 'mention' && typeof s.text === 'string')
           .map((s) => String(s.text).replace(/^@+/, '').trim())
       : [];
+    const mentionedNames = [...extractMentions(caption), ...stickerMentions];
     notifyMentionedUsers(
       db,
-      [...extractMentions(caption), ...stickerMentions],
+      mentionedNames,
       { id: req.user!.id, username: req.user!.username },
       {
         contextLabel: 'in a Chronicle',
         bodyPreview: caption || 'Tap to view the Chronicle.',
-        targetUrl: '/',
+        targetUrl: `/?chronicle=${chronicleId}`,
       }
     );
+
+    // Notify nantaggers (or Inner Circle members for close_friends Chronicles)
+    try {
+      const mentionedLower = new Set(mentionedNames.map((n) => n.toLowerCase()));
+      const nantaggerRows =
+        audience === 'close_friends'
+          ? (db
+              .prepare(`
+                SELECT l.target_user_id AS recipient_id, u.username
+                FROM user_lists l
+                JOIN users u ON u.id = l.target_user_id
+                WHERE l.owner_user_id = ? AND l.list_type = 'inner_circle' AND u.is_banned = 0
+                LIMIT 200
+              `)
+              .all(req.user!.id) as Array<{ recipient_id: number; username: string }>)
+          : (db
+              .prepare(`
+                SELECT n.follower_id AS recipient_id, u.username
+                FROM nantags n
+                JOIN users u ON u.id = n.follower_id
+                WHERE n.following_id = ? AND u.is_banned = 0
+                LIMIT 200
+              `)
+              .all(req.user!.id) as Array<{ recipient_id: number; username: string }>);
+
+      for (const row of nantaggerRows) {
+        if (row.recipient_id === req.user!.id) continue;
+        if (mentionedLower.has(row.username.toLowerCase())) continue;
+        createAndPushNotification({
+          recipientId: row.recipient_id,
+          actorId: req.user!.id,
+          type: 'nantag',
+          title: `${req.user!.username} posted a Chronicle`,
+          body: caption ? caption.slice(0, 120) : 'Tap to view their new 24h Chronicle.',
+          targetUrl: `/?chronicle=${chronicleId}`,
+        });
+      }
+    } catch {
+      // ignore non-critical notification failures
+    }
 
     recordActivityLog({
       level: 'info',
@@ -3161,6 +3276,10 @@ router.post(
         authorDisplayName: req.user!.display_name,
         authorAvatarUrl: req.user!.avatar_url,
         poll: savedPoll,
+        unlockAt,
+        teaserCaption,
+        isLocked: Boolean(unlockAt && unlockAt > now),
+        isUnlockSubscribed: false,
         expiresAt,
         createdAt: now,
         reactionsCount: 0,
@@ -3172,19 +3291,245 @@ router.post(
   }
 );
 
+// POST /api/chronicles/:id/notify-unlock — subscribe to OneSignal push when a Time-Capsule Chronicle unlocks
+router.post('/chronicles/:id/notify-unlock', requireAuth, (req: AuthedRequest, res) => {
+  const chronicleId = Number(req.params.id);
+  if (!Number.isInteger(chronicleId) || chronicleId <= 0) {
+    res.status(400).json({ error: 'Invalid chronicle id.' });
+    return;
+  }
+  const db = getDb();
+  const row = db
+    .prepare('SELECT id, unlock_at FROM chronicles WHERE id = ?')
+    .get(chronicleId) as { id: number; unlock_at: number | null } | undefined;
+  if (!row || !row.unlock_at) {
+    res.status(404).json({ error: 'Time-Capsule Chronicle not found.' });
+    return;
+  }
+  db.prepare(`
+    INSERT OR IGNORE INTO chronicle_unlock_subscriptions (chronicle_id, user_id, created_at)
+    VALUES (?, ?, ?)
+  `).run(chronicleId, req.user!.id, Date.now());
+  res.json({ ok: true, subscribed: true, unlockAt: row.unlock_at });
+});
+
+// POST /api/chronicles/from-post/:postId — one-tap add a Post or Insight directly to Chronicles
+router.post('/chronicles/from-post/:postId', requireAuth, (req: AuthedRequest, res) => {
+  const postId = Number(req.params.postId);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    res.status(400).json({ error: 'Invalid post id.' });
+    return;
+  }
+
+  const db = getDb();
+  const post = db
+    .prepare(`
+      SELECT
+        p.id,
+        p.user_id,
+        p.post_type,
+        p.caption,
+        p.media_url,
+        p.media_kind,
+        p.filter_used,
+        p.audio_url,
+        p.audio_title,
+        p.audio_artist,
+        p.is_archived,
+        p.shares_count,
+        u.username AS author_username,
+        u.is_banned AS author_banned
+      FROM posts p
+      JOIN users u ON u.id = p.user_id
+      WHERE p.id = ?
+    `)
+    .get(postId) as
+    | {
+        id: number;
+        user_id: number;
+        post_type: 'post' | 'insight';
+        caption: string;
+        media_url: string;
+        media_kind: 'image' | 'video';
+        filter_used?: string;
+        audio_url: string;
+        audio_title: string;
+        audio_artist: string;
+        is_archived: number;
+        shares_count: number;
+        author_username: string;
+        author_banned: number;
+      }
+    | undefined;
+
+  if (!post || post.author_banned || (post.is_archived && post.user_id !== req.user!.id)) {
+    res.status(404).json({ error: 'Post or Insight not found.' });
+    return;
+  }
+
+  const now = Date.now();
+  const expiresAt = now + CHRONICLE_TTL_MS;
+  const rawCaption = (post.caption || '').trim();
+  const prefix =
+    post.user_id === req.user!.id
+      ? ''
+      : `${post.post_type === 'insight' ? 'Insight' : 'Post'} by @${post.author_username}`;
+  const caption = (prefix
+    ? rawCaption
+      ? `${prefix} — ${rawCaption}`
+      : prefix
+    : rawCaption
+  ).slice(0, 200);
+
+  const audioUrl = post.audio_url || '';
+  const hasAudio = Boolean(audioUrl);
+  const audioTitle = hasAudio ? post.audio_title || 'Original audio' : '';
+  const audioArtist = hasAudio ? post.audio_artist || `@${post.author_username}` : '';
+
+  const isTextOnlyPost = !post.media_url || post.media_url === '';
+  const effectiveBgColor = post.filter_used || (isTextOnlyPost ? 'linear-gradient(135deg, #06b6d4 0%, #2563eb 60%, #4f46e5 100%)' : '');
+  const editorMetaObj = isTextOnlyPost || effectiveBgColor ? {
+    bgColor: effectiveBgColor,
+    isTextOnly: isTextOnlyPost,
+    text: post.caption,
+  } : {};
+  const editorMetaJson = Object.keys(editorMetaObj).length > 0 ? JSON.stringify(editorMetaObj) : '';
+
+  const info = db
+    .prepare(`
+      INSERT INTO chronicles (
+        user_id, caption, media_url, media_kind, audio_url, audio_title, audio_artist,
+        editor_meta, audience, prompt_id, prompt_text, shared_thread_id, expires_at, created_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'public', '', '', NULL, ?, ?)
+    `)
+    .run(
+      req.user!.id,
+      caption,
+      post.media_url || '',
+      post.media_kind || 'image',
+      audioUrl,
+      audioTitle,
+      audioArtist,
+      editorMetaJson,
+      expiresAt,
+      now
+    );
+
+  const chronicleId = Number(info.lastInsertRowid);
+
+  // Increment shares count on the original post/insight
+  db.prepare('UPDATE posts SET shares_count = shares_count + 1 WHERE id = ?').run(post.id);
+  const updatedShares =
+    (
+      db.prepare('SELECT shares_count FROM posts WHERE id = ?').get(post.id) as
+        | { shares_count: number }
+        | undefined
+    )?.shares_count ?? post.shares_count + 1;
+
+  // Notify original author if someone else reshared their post/insight to Chronicles
+  if (post.user_id !== req.user!.id) {
+    createAndPushNotification({
+      recipientId: post.user_id,
+      actorId: req.user!.id,
+      type: 'share',
+      title: `${req.user!.username} shared to Chronicles`,
+      body: caption.slice(0, 120) || 'Added your post to their 24h Chronicle.',
+      postId: post.id,
+      targetUrl: `/?chronicle=${chronicleId}`,
+    });
+  }
+
+  // Notify nantaggers about the new Chronicle
+  try {
+    const nantaggerRows = db
+      .prepare(`
+        SELECT n.follower_id AS recipient_id
+        FROM nantags n
+        JOIN users u ON u.id = n.follower_id
+        WHERE n.following_id = ? AND u.is_banned = 0
+        LIMIT 200
+      `)
+      .all(req.user!.id) as Array<{ recipient_id: number }>;
+
+    for (const row of nantaggerRows) {
+      if (row.recipient_id === req.user!.id || row.recipient_id === post.user_id) continue;
+      createAndPushNotification({
+        recipientId: row.recipient_id,
+        actorId: req.user!.id,
+        type: 'nantag',
+        title: `${req.user!.username} posted a Chronicle`,
+        body: caption ? caption.slice(0, 120) : 'Tap to view their new 24h Chronicle.',
+        targetUrl: `/?chronicle=${chronicleId}`,
+      });
+    }
+  } catch {
+    // ignore non-critical notification failures
+  }
+
+  recordActivityLog({
+    level: 'info',
+    category: 'content',
+    action: 'chronicle_created_from_post',
+    actorUsername: req.user!.username,
+    targetLabel: `chronicle:${chronicleId}`,
+    details: `Added ${post.post_type}:${post.id} to Chronicles.`,
+    ipAddress: getClientIp(req),
+  });
+
+  res.status(201).json({
+    chronicle: {
+      id: chronicleId,
+      caption,
+      mediaUrl: post.media_url,
+      mediaKind: post.media_kind,
+      audioUrl,
+      audioTitle,
+      audioArtist,
+      audience: 'public',
+      expiresAt,
+      createdAt: now,
+      hasViewed: false,
+    },
+    sharesCount: updatedShares,
+  });
+});
+
 function recordChronicleView(
   db: ReturnType<typeof getDb>,
   chronicleId: number,
   ownerId: number,
   viewerId: number,
   now = Date.now()
-): void {
-  if (ownerId === viewerId) return;
+): { viewsCount: number; recorded: boolean } {
+  if (ownerId === viewerId) {
+    const countRow = db
+      .prepare('SELECT COUNT(*) AS cnt FROM chronicle_views WHERE chronicle_id = ?')
+      .get(chronicleId) as { cnt: number };
+    return { viewsCount: countRow?.cnt ?? 0, recorded: false };
+  }
   db.prepare(`
     INSERT INTO chronicle_views (chronicle_id, viewer_id, viewed_at)
     VALUES (?, ?, ?)
     ON CONFLICT(chronicle_id, viewer_id) DO UPDATE SET viewed_at = excluded.viewed_at
   `).run(chronicleId, viewerId, now);
+
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM chronicle_views WHERE chronicle_id = ?')
+    .get(chronicleId) as { cnt: number };
+  const viewsCount = countRow?.cnt ?? 0;
+
+  emitRealtimeEvent([ownerId], 'chronicle:viewed', {
+    chronicleId,
+    ownerId,
+    viewerId,
+    viewsCount,
+    viewedAt: now,
+  });
+  triggerImmediateCloudSqlSync();
+  markPostgresDirty();
+
+  return { viewsCount, recorded: true };
 }
 
 // POST /api/chronicles/:id/poll/vote — Vote or switch vote on an interactive Chronicle poll sticker
@@ -3515,11 +3860,8 @@ router.post('/chronicles/:id/view', requireAuth, (req: AuthedRequest, res) => {
     res.status(404).json({ error: 'Chronicle not found.' });
     return;
   }
-  recordChronicleView(db, chronicleId, row.user_id, req.user!.id);
-  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM chronicle_views WHERE chronicle_id = ?').get(chronicleId) as {
-    cnt: number;
-  };
-  res.json({ ok: true, viewsCount: countRow.cnt });
+  const result = recordChronicleView(db, chronicleId, row.user_id, req.user!.id);
+  res.json({ ok: true, viewsCount: result.viewsCount, hasViewed: true });
 });
 
 // GET /api/chronicles/:id/viewers — owner-only "Who viewed your Chronicle" list

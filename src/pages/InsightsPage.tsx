@@ -20,6 +20,7 @@ import {
   Repeat2,
   Send,
   SlidersHorizontal,
+  Smile,
   Sparkles,
   Trash2,
   Volume2,
@@ -30,15 +31,17 @@ import {
 import { Avatar } from '../components/Avatar';
 import { downloadWatermarkedMedia } from '../lib/watermark';
 import { CommentThreadList } from '../components/CommentThread';
+import { GiphyPickerSheet } from '../components/GiphyPickerSheet';
 import { MediaFrame } from '../components/MediaFrame';
 import { ShareModal } from '../components/ShareModal';
+import { SponsoredAdCard } from '../components/SponsoredAdCard';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../context/AuthContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { apiRequest } from '../lib/api';
 import { formatCount, formatRelativeTime } from '../lib/format';
 import { useGlobalSound } from '../lib/mediaSound';
-import type { CommentItem, PostItem } from '../types';
+import type { AdItem, CommentItem, PostItem } from '../types';
 
 interface InsightsPageProps {
   refreshKey: number;
@@ -52,6 +55,8 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const { user } = useAuth();
   const { preferences, matchesHiddenWords } = usePreferences();
   const [insights, setInsights] = useState<PostItem[]>([]);
+  const [insightAds, setInsightAds] = useState<AdItem[]>([]);
+  const [insightAdFreq, setInsightAdFreq] = useState(4);
   const [feedTab, setFeedTab] = useState<'all' | 'friends'>('all');
   const [sortMode, setSortMode] = useState<'latest' | 'liked' | 'discussed'>('latest');
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
@@ -62,6 +67,10 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [loadingComments, setLoadingComments] = useState(false);
   const [commentBody, setCommentBody] = useState('');
+  const [commentSticker, setCommentSticker] = useState('');
+  const [commentGifUrl, setCommentGifUrl] = useState('');
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const [gifPickerOpen, setGifPickerOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState<{ id: number; username: string } | null>(null);
   const [forceExpandParentId, setForceExpandParentId] = useState<number | null>(null);
   const [globalSoundOn, setGlobalSound] = useGlobalSound();
@@ -236,8 +245,13 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     if (isManual) setRefreshing(true);
     else setLoading(true);
     try {
-      const res = await apiRequest<{ insights: PostItem[] }>('/api/insights');
+      const [res, adsRes] = await Promise.all([
+        apiRequest<{ insights: PostItem[] }>('/api/insights'),
+        apiRequest<{ ads: AdItem[]; frequencyEvery: number }>('/api/ads/feed?placement=insight').catch(() => ({ ads: [] as AdItem[], frequencyEvery: 4 })),
+      ]);
       setInsights(res.insights);
+      setInsightAds(adsRes.ads);
+      setInsightAdFreq(Math.max(2, adsRes.frequencyEvery || 4));
     } catch {
       // ignore
     } finally {
@@ -564,23 +578,42 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
     }
   };
 
-  const submitComment = async (e: FormEvent) => {
+  const submitComment = async (
+    e: FormEvent,
+    stickerOverride?: string,
+    mediaUrlOverride?: string
+  ) => {
     e.preventDefault();
-    if (!commentPost || !commentBody.trim()) return;
+    const trimmed = commentBody.trim();
+    const stickerToSend = (stickerOverride ?? commentSticker).trim();
+    const gifUrlToSend = (mediaUrlOverride ?? commentGifUrl).trim();
+    if (!commentPost || (!trimmed && !stickerToSend && !gifUrlToSend)) return;
     const parentId = replyingTo?.id ?? null;
     try {
+      const payload: {
+        body: string;
+        parentCommentId?: number;
+        sticker?: string;
+        mediaUrl?: string;
+      } = { body: trimmed };
+      if (parentId) payload.parentCommentId = parentId;
+      if (stickerToSend) payload.sticker = stickerToSend;
+      if (gifUrlToSend) payload.mediaUrl = gifUrlToSend;
+
       const res = await apiRequest<{ comment: CommentItem; commentsCount: number }>(
         `/api/posts/${commentPost.id}/comments`,
         {
           method: 'POST',
-          body: parentId
-            ? { body: commentBody.trim(), parentCommentId: parentId }
-            : { body: commentBody.trim() },
+          body: payload,
         }
       );
       setComments((prev) => [...prev, res.comment]);
       if (parentId) setForceExpandParentId(parentId);
       setCommentBody('');
+      setCommentSticker('');
+      setCommentGifUrl('');
+      setStickerPickerOpen(false);
+      setGifPickerOpen(false);
       setReplyingTo(null);
       setInsights((prev) =>
         prev.map((i) =>
@@ -744,13 +777,18 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
           ref={scrollContainerRef}
           className="h-full overflow-y-auto snap-y snap-mandatory no-scrollbar flex flex-col items-center py-0 lg:py-6 gap-0 lg:gap-6"
         >
-          {visibleInsights.map((item) => {
+          {visibleInsights.map((item, idx) => {
             const isCurrent = item.id === activeInsightId;
             const isUnmuted = isCurrent && globalSoundOn;
             const friendHighlight = item.friendActivity?.[0];
+            const showAdAfter =
+              insightAds.length > 0 && (idx + 1) % insightAdFreq === 0;
+            const insightAd = showAdAfter
+              ? insightAds[Math.floor(idx / insightAdFreq) % insightAds.length]
+              : null;
             return (
+              <div key={item.id} className="contents">
               <section
-                key={item.id}
                 data-insight-id={item.id}
                 className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-black border-0 lg:border ng-border"
               >
@@ -961,6 +999,12 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                   </button>
                 </div>
               </section>
+              {insightAd && (
+                <div className="snap-center shrink-0 w-full h-[calc(100vh-110px)] lg:w-[420px] lg:h-[calc(100vh-48px)] lg:max-h-[820px] lg:rounded-3xl overflow-hidden relative bg-black border-0 lg:border ng-border">
+                  <SponsoredAdCard ad={insightAd} variant="insight" onNavigate={onNavigate} />
+                </div>
+              )}
+              </div>
             );
           })}
         </div>
@@ -1406,7 +1450,86 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                   </button>
                 </div>
               )}
-              <form onSubmit={submitComment} className="flex gap-2">
+              {stickerPickerOpen && (
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1.5 px-1 border-t ng-border">
+                  {['🔥', '❤️', '😂', '👏', '😍', '😮', '💯', '🙌', '🎉', '⚽', '👑', '✨', '😎', '🤝'].map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        if (commentBody.trim()) {
+                          setCommentSticker(emoji);
+                          setStickerPickerOpen(false);
+                        } else {
+                          const fakeEvent = { preventDefault: () => {} } as FormEvent;
+                          void submitComment(fakeEvent, emoji);
+                        }
+                      }}
+                      className="w-8 h-8 rounded-lg hover:bg-white/10 flex items-center justify-center text-xl shrink-0 transition-transform active:scale-90"
+                      aria-label={`Send ${emoji} sticker`}
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {(commentSticker || commentGifUrl) && (
+                <div className="flex items-center gap-2 pt-1">
+                  {commentGifUrl && (
+                    <div className="relative h-14 max-w-[110px] rounded-lg overflow-hidden border ng-border bg-black/15 shrink-0">
+                      <img src={commentGifUrl} alt="Selected GIF or sticker" className="h-full w-auto object-contain" />
+                      <button
+                        type="button"
+                        onClick={() => setCommentGifUrl('')}
+                        aria-label="Remove GIF"
+                        className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/80 text-white flex items-center justify-center"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  )}
+                  {commentSticker && (
+                    <div className="relative px-2 py-1 rounded-lg border ng-border ng-surface-alt text-2xl leading-none">
+                      {commentSticker}
+                      <button
+                        type="button"
+                        onClick={() => setCommentSticker('')}
+                        aria-label="Remove sticker"
+                        className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-black/80 text-white flex items-center justify-center"
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <form onSubmit={(e) => void submitComment(e)} className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStickerPickerOpen((v) => !v);
+                    setGifPickerOpen(false);
+                  }}
+                  aria-label="Add emoji sticker"
+                  title="Emoji stickers"
+                  className="p-2 rounded-xl border ng-border ng-surface-alt ng-muted hover:opacity-100 shrink-0"
+                  style={stickerPickerOpen ? { color: 'var(--ng-brand-blue)' } : undefined}
+                >
+                  <Smile className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGifPickerOpen((v) => !v);
+                    setStickerPickerOpen(false);
+                  }}
+                  aria-label="Comment with GIF or Sticker"
+                  title="GIFs & Stickers"
+                  className="px-2 py-2.5 rounded-xl border ng-border ng-surface-alt text-[11px] font-extrabold ng-muted hover:opacity-100 shrink-0"
+                  style={gifPickerOpen ? { color: 'var(--ng-brand-blue)', borderColor: 'var(--ng-brand-blue)' } : undefined}
+                >
+                  GIF
+                </button>
                 <input
                   ref={commentInputRef}
                   type="text"
@@ -1414,17 +1537,35 @@ export function InsightsPage({ refreshKey, onNavigate, onOpenCreate }: InsightsP
                   onChange={(e) => setCommentBody(e.target.value)}
                   placeholder={replyingTo ? `Reply to @${replyingTo.username}...` : 'Write a comment...'}
                   maxLength={500}
-                  className="flex-1 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
+                  className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border ng-border ng-surface-alt text-sm outline-none"
                   style={{ color: 'var(--ng-text)' }}
                 />
                 <button
                   type="submit"
-                  disabled={!commentBody.trim()}
-                  className="px-4 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-40"
+                  disabled={!commentBody.trim() && !commentSticker && !commentGifUrl}
+                  className="px-4 py-2.5 rounded-xl text-sm font-semibold ng-btn-primary disabled:opacity-40 shrink-0"
                 >
                   {replyingTo ? 'Reply' : 'Post'}
                 </button>
               </form>
+              {gifPickerOpen && (
+                <div className="pt-2 border-t ng-border">
+                  <GiphyPickerSheet
+                    selectedUrl={commentGifUrl}
+                    onClear={() => setCommentGifUrl('')}
+                    onClose={() => setGifPickerOpen(false)}
+                    onSelect={(gifUrl) => {
+                      if (commentBody.trim()) {
+                        setCommentGifUrl(gifUrl);
+                        setGifPickerOpen(false);
+                      } else {
+                        const fakeEvent = { preventDefault: () => {} } as FormEvent;
+                        void submitComment(fakeEvent, undefined, gifUrl);
+                      }
+                    }}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>

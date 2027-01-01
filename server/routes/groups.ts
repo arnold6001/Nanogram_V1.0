@@ -5,6 +5,7 @@ import { getDb } from '../db.ts';
 import { recordActivityLog } from '../logger.ts';
 import { requireAuth, type AuthedRequest } from '../middleware.ts';
 import { createAndPushNotification } from '../notifications.ts';
+import { emitRealtimeEvent } from '../realtime.ts';
 import { getClientIp } from '../security.ts';
 
 const router = Router();
@@ -1216,6 +1217,16 @@ router.post('/:groupId/messages', requireAuth, (req: AuthedRequest, res) => {
       targetUrl: `/messages?group=${groupId}`,
     });
   }
+
+  const allMemberIds = (
+    db.prepare('SELECT user_id FROM group_members WHERE group_id = ?').all(groupId) as Array<{ user_id: number }>
+  ).map((m) => m.user_id);
+  emitRealtimeEvent(allMemberIds, 'group:new', {
+    groupId,
+    messageId,
+    senderId,
+    createdAt: now,
+  });
 
   res.status(201).json({ messageId });
 });

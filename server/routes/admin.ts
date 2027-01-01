@@ -1279,6 +1279,27 @@ router.put('/app-update', requireAdmin, (req: AuthedRequest, res) => {
       updated_at = excluded.updated_at
   `).run(version, message, downloadUrl, isPublished ? 1 : 0, now);
 
+  let notifiedCount = 0;
+  if (isPublished) {
+    const recipients = db
+      .prepare("SELECT id FROM users WHERE is_banned = 0 AND LOWER(username) NOT IN ('nano_ai', 'nanobot')")
+      .all() as Array<{ id: number }>;
+    const updateTitle = `Nanogram Update v${version} Available`;
+    const updateBody =
+      message || `Version ${version} is ready with the latest fixes and features. Tap to update Nanogram now!`;
+    for (const recipient of recipients) {
+      const notifId = createAndPushNotification({
+        recipientId: recipient.id,
+        actorId: null,
+        type: 'system',
+        title: updateTitle,
+        body: updateBody,
+        targetUrl: '/notifications',
+      });
+      if (notifId !== null) notifiedCount += 1;
+    }
+  }
+
   recordActivityLog({
     level: 'info',
     category: 'admin',
@@ -1286,13 +1307,14 @@ router.put('/app-update', requireAdmin, (req: AuthedRequest, res) => {
     actorUsername: req.user?.username || 'admin',
     targetLabel: version || 'draft',
     details: isPublished
-      ? `Published app update v${version} (${downloadUrl}).`
+      ? `Published app update v${version} (${downloadUrl}) and sent push alerts to ${notifiedCount} users.`
       : 'Saved/unpublished app update banner.',
     ipAddress: getClientIp(req),
   });
 
   res.json({
     ok: true,
+    notifiedCount,
     update: {
       version,
       message,
